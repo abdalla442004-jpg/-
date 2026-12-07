@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "social-publisher"
+version = "1.0.0"
+description = "أداة نشر على مواقع التواصل (إنستجرام، تيك توك، يوتيوب، فيسبوك، سناب) تتحكم فيها من Claude"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=2.3,<3",
+    "instagrapi[video]>=3.2,<4",
+    "pillow>=10",
+    "playwright>=1.45",
+    "cryptography>=42",
+    "httpx[socks]>=0.27",
+    "tzdata",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+social-publisher = "social_publisher.cli:main"
+sp = "social_publisher.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+social_publisher = ["*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

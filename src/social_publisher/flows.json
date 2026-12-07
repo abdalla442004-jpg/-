@@ -1,0 +1,187 @@
+{
+  "tiktok": {
+    "display_name": "تيك توك",
+    "post_types": ["video", "photo", "carousel"],
+    "base_url": "https://www.tiktok.com",
+    "profile_url": "https://www.tiktok.com/@{username}",
+    "timeout": 90,
+    "logged_in": {
+      "url": "https://www.tiktok.com/tiktokstudio/upload?from=webapp",
+      "cookie": "sessionid",
+      "not_url_contains": ["/login"]
+    },
+    "login": [
+      {"do": "goto", "url": "https://www.tiktok.com/login/phone-or-email/email"},
+      {"do": "click", "selector": ["button:has-text('Decline optional cookies')", "button:has-text('رفض ملفات تعريف الارتباط الاختيارية')"], "optional": true, "timeout": 4},
+      {"do": "fill", "selector": ["input[name='username']", "input[type='text']"], "value": "$username"},
+      {"do": "fill", "selector": ["input[type='password']"], "value": "$password"},
+      {"do": "click", "selector": ["button[data-e2e='login-button']", "button[type='submit']"]},
+      {"do": "wait_url", "contains": ["tiktok.com/foryou", "tiktok.com/@", "tiktok.com/?", "tiktokstudio"], "timeout": 25, "optional": true}
+    ],
+    "publish": {
+      "video": [
+        {"do": "goto", "url": "https://www.tiktok.com/tiktokstudio/upload?from=webapp"},
+        {"do": "upload", "selector": ["input[type='file'][accept*='video']", "input[type='file']"], "files": "$files", "first_only": true},
+        {"do": "wait", "selector": ["div[contenteditable='true']", ".public-DraftEditor-content"], "timeout": 120},
+        {"do": "wait_text", "text": ["Uploaded", "تم التحميل", "تم الرفع"], "timeout": 600, "optional": true},
+        {"do": "type", "selector": ["div[contenteditable='true']", ".public-DraftEditor-content"], "value": "$caption"},
+        {"do": "sleep", "seconds": 2},
+        {"do": "click", "selector": ["div[role='dialog'] button:has-text('Got it')"], "optional": true, "timeout": 2},
+        {"do": "wait_enabled", "selector": ["button[data-e2e='post_video_button']", "button:has-text('Post')", "button:has-text('نشر')"], "timeout": 600},
+        {"do": "click", "selector": ["button[data-e2e='post_video_button']", "button:has-text('Post')", "button:has-text('نشر')"]},
+        {"do": "click", "selector": ["button:has-text('Post now')", "button:has-text('النشر الآن')", "button:has-text('انشر الآن')"], "optional": true, "timeout": 8},
+        {"do": "wait_url", "contains": ["tiktokstudio/content", "tiktokstudio/manage"], "timeout": 120, "optional": true},
+        {"do": "sleep", "seconds": 3}
+      ],
+      "photo": [
+        {"do": "goto", "url": "https://www.tiktok.com/tiktokstudio/upload?from=webapp"},
+        {"do": "upload", "selector": ["input[type='file'][accept*='image']", "input[type='file']"], "files": "$files"},
+        {"do": "wait", "selector": ["div[contenteditable='true']", ".public-DraftEditor-content"], "timeout": 120},
+        {"do": "type", "selector": ["div[contenteditable='true']", ".public-DraftEditor-content"], "value": "$caption"},
+        {"do": "sleep", "seconds": 2},
+        {"do": "wait_enabled", "selector": ["button[data-e2e='post_video_button']", "button:has-text('Post')", "button:has-text('نشر')"], "timeout": 300},
+        {"do": "click", "selector": ["button[data-e2e='post_video_button']", "button:has-text('Post')", "button:has-text('نشر')"]},
+        {"do": "click", "selector": ["button:has-text('Post now')", "button:has-text('النشر الآن')"], "optional": true, "timeout": 8},
+        {"do": "wait_url", "contains": ["tiktokstudio/content", "tiktokstudio/manage"], "timeout": 120, "optional": true}
+      ]
+    },
+    "publish_aliases": {"carousel": "photo"}
+  },
+
+  "youtube": {
+    "display_name": "يوتيوب",
+    "post_types": ["video"],
+    "timeout": 120,
+    "note": "YouTube Shorts: لازم الفيديو يكون طولي ومدته 3 دقايق أو أقل علشان يتصنف Short.",
+    "logged_in": {
+      "url": "https://studio.youtube.com/",
+      "not_url_contains": ["accounts.google.com", "ServiceLogin"],
+      "selector": ["#avatar-btn", "ytcp-button#create-icon", "#create-icon"],
+      "timeout": 20
+    },
+    "login": [
+      {"do": "goto", "url": "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fstudio.youtube.com%2F"},
+      {"do": "fill", "selector": ["input[type='email']"], "value": "$username"},
+      {"do": "click", "selector": ["#identifierNext button", "#identifierNext"]},
+      {"do": "fill", "selector": ["input[type='password'][name='Passwd']", "input[type='password']"], "value": "$password", "timeout": 20},
+      {"do": "click", "selector": ["#passwordNext button", "#passwordNext"]},
+      {"do": "wait_url", "contains": ["studio.youtube.com"], "timeout": 30, "optional": true}
+    ],
+    "publish": {
+      "video": [
+        {"do": "goto", "url": "https://www.youtube.com/upload"},
+        {"do": "upload", "selector": ["input[type='file']"], "files": "$files", "first_only": true},
+        {"do": "wait", "selector": ["#title-textarea #textbox", "ytcp-social-suggestions-textbox#title-textarea #textbox"], "timeout": 120},
+        {"do": "sleep", "seconds": 2},
+        {"do": "type", "selector": ["#title-textarea #textbox"], "value": "$title"},
+        {"do": "type", "selector": ["#description-textarea #textbox"], "value": "$caption"},
+        {"do": "click", "selector": ["tp-yt-paper-radio-button[name='VIDEO_MADE_FOR_KIDS_NOT_MFK']", "[name='VIDEO_MADE_FOR_KIDS_NOT_MFK']"]},
+        {"do": "repeat", "times": 3, "steps": [
+          {"do": "click", "selector": ["#next-button"]},
+          {"do": "sleep", "seconds": 2}
+        ]},
+        {"do": "click", "selector": ["tp-yt-paper-radio-button[name='PUBLIC']", "[name='PUBLIC']"]},
+        {"do": "capture", "selector": ["span.video-url-fadeable a", "a.ytcp-video-info", "ytcp-video-info a"], "attr": "href", "as": "url", "optional": true},
+        {"do": "wait_enabled", "selector": ["#done-button"], "timeout": 900},
+        {"do": "click", "selector": ["#done-button"]},
+        {"do": "click", "selector": ["ytcp-button#close-button", "#close-button"], "optional": true, "timeout": 30},
+        {"do": "sleep", "seconds": 3}
+      ]
+    }
+  },
+
+  "facebook": {
+    "display_name": "فيسبوك",
+    "post_types": ["video", "photo", "carousel", "story"],
+    "profile_url": "https://www.facebook.com/",
+    "timeout": 90,
+    "note": "بينشر على الحساب/الصفحة اللي متفعّلة في المتصفح الداخلي وقت تسجيل الدخول.",
+    "logged_in": {
+      "url": "https://www.facebook.com/",
+      "cookie": "c_user",
+      "not_url_contains": ["/login", "checkpoint"]
+    },
+    "login": [
+      {"do": "goto", "url": "https://www.facebook.com/login"},
+      {"do": "click", "selector": ["button[data-cookiebanner='accept_only_essential_button']", "div[aria-label='Decline optional cookies']", "div[aria-label='رفض ملفات تعريف الارتباط الاختيارية']"], "optional": true, "timeout": 4},
+      {"do": "fill", "selector": ["input#email", "input[name='email']"], "value": "$username"},
+      {"do": "fill", "selector": ["input#pass", "input[name='pass']"], "value": "$password"},
+      {"do": "click", "selector": ["button[name='login']", "button[type='submit']"]},
+      {"do": "sleep", "seconds": 5}
+    ],
+    "publish": {
+      "default": [
+        {"do": "goto", "url": "https://www.facebook.com/"},
+        {"do": "click", "selector": [
+          "div[role='button']:has-text(\"What's on your mind\")",
+          "div[role='button']:has-text('بم تفكر')",
+          "div[role='button']:has-text('بماذا تفكر')",
+          "div[role='button']:has-text('اكتب شيئًا')"
+        ]},
+        {"do": "wait", "selector": ["div[role='dialog'] div[contenteditable='true'][role='textbox']"]},
+        {"do": "if_visible", "selector": ["div[role='dialog'] input[type='file']"], "state": "attached", "timeout": 1, "else": [
+          {"do": "click", "selector": ["div[role='dialog'] div[aria-label='Photo/video']", "div[role='dialog'] div[aria-label='صورة/فيديو']", "div[role='dialog'] div[aria-label='صورة/مقطع فيديو']"], "optional": true}
+        ]},
+        {"do": "upload", "selector": ["div[role='dialog'] input[type='file'][multiple]", "div[role='dialog'] input[type='file']"], "files": "$files"},
+        {"do": "sleep", "seconds": 3},
+        {"do": "type", "selector": ["div[role='dialog'] div[contenteditable='true'][role='textbox']"], "value": "$caption"},
+        {"do": "click", "selector": ["div[role='dialog'] div[aria-label='Next'][role='button']", "div[role='dialog'] div[aria-label='التالي'][role='button']"], "optional": true, "timeout": 5},
+        {"do": "wait_enabled", "selector": ["div[role='dialog'] div[aria-label='Post'][role='button']", "div[role='dialog'] div[aria-label='نشر'][role='button']"], "timeout": 600},
+        {"do": "click", "selector": ["div[role='dialog'] div[aria-label='Post'][role='button']", "div[role='dialog'] div[aria-label='نشر'][role='button']"]},
+        {"do": "wait_hidden", "selector": ["div[role='dialog'] div[aria-label='Post'][role='button']", "div[role='dialog'] div[aria-label='نشر'][role='button']"], "timeout": 600},
+        {"do": "sleep", "seconds": 3}
+      ],
+      "story": [
+        {"do": "goto", "url": "https://www.facebook.com/stories/create"},
+        {"do": "upload", "selector": ["input[type='file'][accept*='image']", "input[type='file']"], "files": "$files", "first_only": true},
+        {"do": "wait_enabled", "selector": ["div[aria-label='Share to story'][role='button']", "div[aria-label='المشاركة في القصة'][role='button']", "div[role='button']:has-text('Share to story')", "div[role='button']:has-text('مشاركة في القصة')"], "timeout": 300},
+        {"do": "click", "selector": ["div[aria-label='Share to story'][role='button']", "div[aria-label='المشاركة في القصة'][role='button']", "div[role='button']:has-text('Share to story')", "div[role='button']:has-text('مشاركة في القصة')"]},
+        {"do": "sleep", "seconds": 8}
+      ]
+    }
+  },
+
+  "snapchat": {
+    "display_name": "سناب شات",
+    "post_types": ["video", "photo", "story"],
+    "profile_url": "https://www.snapchat.com/add/{username}",
+    "timeout": 90,
+    "note": "النشر على سناب من الويب (my.snapchat.com) لسه تجريبي وهيتظبط وقت الاختبار على جهازك.",
+    "logged_in": {
+      "url": "https://my.snapchat.com/",
+      "not_url_contains": ["accounts.snapchat.com"],
+      "selector": ["input[type='file']", "button:has-text('Post')", "button:has-text('نشر')"],
+      "timeout": 20
+    },
+    "login": [
+      {"do": "goto", "url": "https://accounts.snapchat.com/accounts/v2/login?continue=https%3A%2F%2Fmy.snapchat.com%2F"},
+      {"do": "fill", "selector": ["input#accountIdentifier", "input[name='accountIdentifier']", "input[type='text']"], "value": "$username"},
+      {"do": "click", "selector": ["button[type='submit']"]},
+      {"do": "fill", "selector": ["input#password", "input[type='password']"], "value": "$password", "timeout": 20},
+      {"do": "click", "selector": ["button[type='submit']"]},
+      {"do": "wait_url", "contains": ["my.snapchat.com"], "timeout": 30, "optional": true}
+    ],
+    "publish": {
+      "default": [
+        {"do": "goto", "url": "https://my.snapchat.com/"},
+        {"do": "upload", "selector": ["input[type='file']"], "files": "$files", "first_only": true},
+        {"do": "sleep", "seconds": 5},
+        {"do": "type", "selector": ["textarea", "div[contenteditable='true']"], "value": "$caption", "optional": true, "timeout": 15},
+        {"do": "click", "selector": ["label:has-text('Spotlight')", "button:has-text('Spotlight')", "label:has-text('الأضواء')"], "optional": true, "timeout": 5},
+        {"do": "wait_enabled", "selector": ["button:has-text('Post to Snapchat')", "button:has-text('Post')", "button:has-text('نشر')"], "timeout": 600},
+        {"do": "click", "selector": ["button:has-text('Post to Snapchat')", "button:has-text('Post')", "button:has-text('نشر')"]},
+        {"do": "sleep", "seconds": 8}
+      ],
+      "story": [
+        {"do": "goto", "url": "https://my.snapchat.com/"},
+        {"do": "upload", "selector": ["input[type='file']"], "files": "$files", "first_only": true},
+        {"do": "sleep", "seconds": 5},
+        {"do": "click", "selector": ["label:has-text('Public Story')", "label:has-text('Story')", "label:has-text('القصة')"], "optional": true, "timeout": 5},
+        {"do": "click", "selector": ["label:has-text('Spotlight') input:checked"], "optional": true, "timeout": 2},
+        {"do": "wait_enabled", "selector": ["button:has-text('Post to Snapchat')", "button:has-text('Post')", "button:has-text('نشر')"], "timeout": 600},
+        {"do": "click", "selector": ["button:has-text('Post to Snapchat')", "button:has-text('Post')", "button:has-text('نشر')"]},
+        {"do": "sleep", "seconds": 8}
+      ]
+    }
+  }
+}
