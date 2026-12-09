@@ -5,7 +5,9 @@ import { TX_TYPES } from '../core/constants.js';
 
 export const BACKUP_APP = 'mizan';
 export const BACKUP_FORMAT = 1;
-export const KDF_ITERATIONS = 210000;
+export const KDF_ITERATIONS = 600000; // OWASP guidance for PBKDF2-HMAC-SHA256 (files store their own count)
+export const MIN_PASSWORD_LENGTH = 8;
+const MAX_KDF_ITERATIONS = 2000000; // a hostile file must not be able to stall decryption
 
 const ERR = {
   notJson: 'الملف ليس ملف نسخة احتياطية صالحًا (JSON).',
@@ -16,6 +18,7 @@ const ERR = {
   badEncrypted: 'الملف المشفّر تالف أو غير مكتمل.',
   noCrypto: 'التشفير غير مدعوم في هذا المتصفح. افتح التطبيق من اتصال آمن أو استخدم متصفحًا حديثًا.',
   noPassword: 'اكتب كلمة سر للتشفير.',
+  shortPassword: 'كلمة السر لازم تكون 8 حروف على الأقل.',
 };
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -93,6 +96,27 @@ function subtle() {
   return c;
 }
 
+const DIGITS = { '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4', '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9',
+  '۰': '0', '۱': '1', '۲': '2', '۳': '3', '۴': '4', '۵': '5', '۶': '6', '۷': '7', '۸': '8', '۹': '9' };
+
+/** Same password typed with different keyboards/digit sets: NFKC + Arabic-Indic and Persian digits to ASCII. */
+function normalizePassword(password) {
+  return String(password).normalize('NFKC').replace(/[٠-٩۰-۹]/g, (d) => DIGITS[d]);
+}
+
+/** Header bound to the ciphertext as AES-GCM additional data (files with pwNorm: 1), in a fixed key order. */
+function headerAad(h) {
+  return new TextEncoder().encode(JSON.stringify({
+    app: h.app,
+    format: h.format,
+    encrypted: true,
+    kdf: { name: h.kdf.name, hash: h.kdf.hash, iterations: h.kdf.iterations },
+    pwNorm: 1,
+    iv: h.iv,
+    salt: h.salt,
+  }));
+}
+
 async function deriveKey(c, password, salt, iterations, usage) {
   const material = await c.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
   return c.subtle.deriveKey(
@@ -107,20 +131,24 @@ async function deriveKey(c, password, salt, iterations, usage) {
 /** Encrypts backup text with a password. Resolves with the JSON text of the encrypted wrapper. */
 export async function encryptBackup(text, password) {
   if (!password) throw new Error(ERR.noPassword);
+  if ([...String(password)].length < MIN_PASSWORD_LENGTH) throw new Error(ERR.shortPassword);
   const c = subtle();
   const salt = c.getRandomValues(new Uint8Array(16));
   const iv = c.getRandomValues(new Uint8Array(12));
-  const key = await deriveKey(c, password, salt, KDF_ITERATIONS, 'encrypt');
-  const cipher = new Uint8Array(await c.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(text)));
-  return JSON.stringify({
+  const header = {
     app: BACKUP_APP,
     format: BACKUP_FORMAT,
     encrypted: true,
     kdf: { name: 'PBKDF2', hash: 'SHA-256', iterations: KDF_ITERATIONS },
+    pwNorm: 1, // password normalized and header authenticated (older files have neither)
     iv: toBase64(iv),
     salt: toBase64(salt),
-    data: toBase64(cipher),
-  });
+  };
+  const key = await deriveKey(c, normalizePassword(password), salt, KDF_ITERATIONS, 'encrypt');
+  const cipher = new Uint8Array(await c.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData: headerAad(header) }, key, new TextEncoder().encode(text),
+  ));
+  return JSON.stringify({ ...header, data: toBase64(cipher) });
 }
 
 /** Resolves { ok: true, text } or { ok: false, error } (wrong password, damaged or not encrypted). */
@@ -131,7 +159,7 @@ export async function decryptBackup(text, password) {
   if (!obj.encrypted) return { ok: false, error: ERR.badEncrypted };
   const iterations = obj.kdf?.iterations;
   if (obj.kdf?.name !== 'PBKDF2' || obj.kdf?.hash !== 'SHA-256' || !Number.isInteger(iterations)
-    || iterations < 1000 || iterations > 5000000
+    || iterations < 1000 || iterations > MAX_KDF_ITERATIONS
     || typeof obj.iv !== 'string' || typeof obj.salt !== 'string' || typeof obj.data !== 'string') {
     return { ok: false, error: ERR.badEncrypted };
   }
@@ -141,8 +169,11 @@ export async function decryptBackup(text, password) {
   try { iv = fromBase64(obj.iv); salt = fromBase64(obj.salt); data = fromBase64(obj.data); } catch { return { ok: false, error: ERR.badEncrypted }; }
   if (iv.length !== 12 || salt.length < 8 || data.length < 16) return { ok: false, error: ERR.badEncrypted };
   try {
-    const key = await deriveKey(c, String(password ?? ''), salt, iterations, 'decrypt');
-    const plain = await c.subtle.decrypt({ name: 'AES-GCM', iv }, key, data);
+    const modern = obj.pwNorm === 1;
+    const pw = String(password ?? '');
+    const key = await deriveKey(c, modern ? normalizePassword(pw) : pw, salt, iterations, 'decrypt');
+    const params = modern ? { name: 'AES-GCM', iv, additionalData: headerAad(obj) } : { name: 'AES-GCM', iv };
+    const plain = await c.subtle.decrypt(params, key, data);
     return { ok: true, text: new TextDecoder().decode(plain) };
   } catch {
     return { ok: false, error: ERR.badPassword }; // AES-GCM authentication failed

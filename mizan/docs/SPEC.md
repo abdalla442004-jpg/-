@@ -383,6 +383,16 @@ Actions (`{ type, ...payload }`):
 | `state/replace` | `{ state }` | migrate + validateState; throw ValidationError listing the first errors |
 | `state/reset` | `{}` | createEmptyState |
 
+Entity input is validated, never silently coerced: a field that is present must be valid (account `openingBalance` integer,
+`type`/enums known, dates ISO, pcts 0–100, holding quantities/costs/prices finite and >= 0, goal `targetAmount` integer,
+debt `kind`/dates, zakat record figures integers >= 0 and rate 0–100, no duplicate `hawlEnd`); absent fields take defaults.
+Amounts above 1e13 minor units (quantities above 1e12) are refused so sums never lose precision. `settings/update` accepts
+only keys of `DEFAULT_SETTINGS`, with type checks (booleans, currency string, customAllocation 0–100 summing to 100, ...).
+Ledger consistency: after `tx/add` (sell, repay), `tx/update`, `tx/delete`, `holding/update` and `debt/update` the whole ledger is
+re-checked (`ledgerViolations` in schema.js): no holding may be sold beyond what is held (replayed chronologically, buys before
+sells within a day) and no debt may be repaid beyond what is owed. Only NEW violations are refused, so already inconsistent
+data can be repaired step by step.
+
 Tx validation (Arabic messages): amount positive integer; valid date; account exists and not archived; income/expense
 category exists with matching kind (missing → fallback category); transfer to a different existing account; buy/sell/
 profit holding exists; buy/sell quantity > 0; sell quantity ≤ position quantity (+1e-6) as of the sale date; debt types:
@@ -400,22 +410,45 @@ createStore({ storage, env? }) → {
 ```
 env defaults: `{ uid, now: () => new Date().toISOString(), today: () => todayISO() }` (functions, called per action).
 Saves are debounced (400 ms) and serialized; on failure keep the state in memory, set `error` (Arabic) and retry on the
-next dispatch. Undo stack: 30 states. Destructive actions (`state/replace`, `state/reset`) save a backup first.
+next dispatch. Undo stack: 30 states.
+Data safety (the store never writes over data it could not read or that changed under it):
+- A failed initial load (retried `loadRetries` times for non-corrupt errors), corrupt/invalid stored data, or a degraded storage
+  (`storage.degraded`) makes the store read-only (`status().readOnly`): edits stay in memory but nothing is written. `dispatch`
+  does not release it; only `state/replace` / `state/reset` (explicit import or reset), `startFresh()` or a successful `reload()`.
+  Corrupt text is preserved first (`storage.saveRawBackup(text, 'corrupt')`, or `saveBackup(raw, 'corrupt')` for parsed data).
+  Stored data must pass `validateState` (ledger-consistency errors tolerated); otherwise it is treated as corrupt, and the
+  start-up maintenance is wrapped so the app always boots (`status().warning` on failure). No auto backup while read-only.
+- Destructive actions (`state/replace`, `state/reset`) take a safety backup first; the new state is NOT persisted until that
+  backup succeeded (retried on the next save; failure sets `status().error`, and `undo()` returns to the backed-up state).
+- Multi-tab: before each save the store compares `storage.lastSavedAt()` with the value it last loaded/saved; a mismatch (or an
+  `onExternalSave` event while there are unsaved local changes) sets `status().stale` and refuses `dispatch`/saves until
+  `reload()`. An external save with no local changes is adopted silently (`{ type: 'state/external' }` to subscribers).
+- Extra API: `startFresh() → boolean`, `reload() → Promise<boolean>`, `dispose()`. `status()` also has `readOnly`, `stale`, `warning`.
+- The daily auto backup compares calendar days in the zone of `today` (the backup meta keeps `day`).
 
 ## 8. Data layer (`src/data/*`)
 
-- `storage.js`: `openStorage({ name = 'mizan' }) → Promise<Storage>` tries IndexedDB, then localStorage, then memory.
-  `Storage = { kind: 'indexeddb'|'localstorage'|'memory', load(), save(state), saveBackup(state, reason),
-  listBackups() → [{ id, createdAt, reason, size }], loadBackup(id), deleteBackup(id), clear(),
-  requestPersistence() → Promise<boolean> }`; keep the newest 10 backups. `createMemoryStorage(initial)` for tests.
+- `storage.js`: `openStorage({ name = 'mizan' }) → Promise<Storage>` tries IndexedDB (3 attempts, 10 s timeout each), then
+  localStorage, then memory. A transient IndexedDB failure falls back with `storage.degraded = true` and `fallbackReason`
+  (the real data probably lives in IndexedDB; the store goes read-only); a definitive one (no indexedDB, SecurityError) does not.
+  `Storage = { kind: 'indexeddb'|'localstorage'|'memory', degraded, fallbackReason, load(), lastSavedAt(), save(state),
+  saveBackup(state, reason, { day }?), saveRawBackup(text, reason), listBackups() → [{ id, createdAt, reason, size, day? }],
+  loadBackup(id), loadRawBackup(id), deleteBackup(id), clear(), requestPersistence() → Promise<boolean>,
+  onExternalSave(fn) }`. `load()` returns null only when nothing is stored; an unreadable record (also a malformed
+  localStorage envelope) throws `{ corrupt: true, rawJson }`. Backups are pruned per reason: newest 7 `auto`, 5 each of
+  `before-replace`, `before-reset`, `corrupt`, and `MAX_BACKUPS` (10) for any other reason. After a versionchange the
+  IndexedDB handle is reopened on demand; if that fails, writes reject with `{ reloadNeeded: true }`. `createMemoryStorage(initial)` for tests.
   Must work on `file://` in Chromium/Edge. Broadcast saves on a `BroadcastChannel('mizan')` when available.
-- `filelink.js` (optional File System Access API, Chrome/Edge desktop): `fileLinkSupported()`, `linkDataFile()`,
+- `filelink.js` (optional File System Access API, Chrome/Edge desktop): `fileLinkSupported()`, `linkDataFile()` (a picked file
+  that already has content is not linked: resolves `{ ok: false, needsDecision, existing: state|null, mtime }`; then
+  `confirmLinkDataFile()` links/overwrites it or `cancelPendingLink()`; writes are serialized and aborted on failure),
   `unlinkDataFile()`, `linkedFileInfo() → { linked, name, permission }`, `ensurePermission()`, `writeLinkedFile(text)`,
   `openDataFile() → text`. Handle stored in IndexedDB. Everything degrades gracefully when unsupported.
 - `backup.js`: `serializeBackup(state, now) → string` (wrapper `{ app: 'mizan', format: 1, exportedAt, schemaVersion,
   state }`), `parseBackup(text) → { ok, state, warnings } | { ok: false, error }` (accepts wrapper, raw state, or an
   encrypted wrapper → `{ ok: false, encrypted: true }`), `encryptBackup(text, password)` / `decryptBackup(text, password)`
-  (WebCrypto PBKDF2 + AES-GCM; works in Node 22 via globalThis.crypto), `transactionsToCSV(state, txs?) → string`
+  (WebCrypto PBKDF2-SHA256 600000 iterations + AES-GCM, password >= 8 chars, NFKC + Arabic digit normalization and an
+  authenticated header for `pwNorm: 1` files; older files still decrypt; max 2,000,000 iterations on decrypt; works in Node 22 via globalThis.crypto), `transactionsToCSV(state, txs?) → string`
   (UTF-8 BOM, Arabic headers: التاريخ، النوع، المبلغ، الحساب، إلى حساب، التصنيف، الاستثمار، الكمية، ملاحظة),
   `backupFileName(today)`, `downloadText(filename, text, mime)` (browser only).
 - `demo.js`: `buildDemoState({ today = '2026-12-09' } = {}) → state` deterministic realistic Egyptian household with
@@ -526,3 +559,110 @@ emergency fund, zakat approaching, a goal behind schedule.
 As built: two extra accounts (an old conventional bank account that receives riba interest, and a cash "حصّالة العمرة"
 linked to the umra goal); the gold holding is linked to the car goal; net worth is ~303,000 EGP, below the gold nisab
 (85 g × 24K ≈ 561,000) but above the silver nisab (595 g × ~78 ≈ 46,400), so the demo uses `nisabBasis: 'silver'`.
+
+## 14. Running inside Claude (artifact mode)
+
+The same single-file `index.html` is published as a private Claude artifact. Inside Claude the page keeps the user's data
+in the artifact database (`db` capability) under the viewer's private subtree, so it follows the user to every device,
+and Claude itself (in any chat) can read the numbers and queue entries. Outside Claude (file://, http) nothing changes.
+
+### 14.1 Mode detection and boot (`src/claude/runtime.js`, `src/main.js`)
+- `isClaudeHost()` → `typeof window.claude?.use === 'function'` (never read any other `window.claude` member).
+- `useCapability(name, { timeoutMs = 20000 })` → `Promise<namespace|null>`: `await window.claude.use(name)` raced with a timer;
+  `null` on timeout, rejection or absence. Memoized per name.
+- `claudeErrorMessage(code)` → Arabic copy for db/sample/dictation/downloads error codes (`not_granted`, `rate_limited`,
+  `quota_exceeded`, `resource_exhausted`, `revoked`, `unavailable`, `session_expired`, `refused`, `invalid_json`, …).
+- Boot in Claude mode: render the shell's loading screen at once ("بنفتح بياناتك من حسابك في Claude…"); `db = useCapability('db')`,
+  `user = useCapability('user')`, `uid = await user?.id()`. With `db` and `uid`: `openDbStorage(...)` (§14.2). Otherwise fall back
+  to `openStorage()` (local) and show a persistent banner: "البيانات محفوظة على الجهاز ده بس — سجّل دخولك في Claude عشان تتحفظ في حسابك".
+  Device id: `localStorage['mizan-device']` best-effort, else a fresh `uid('dev')` per load.
+- Claude mode differences: no service worker; downloads go through the `downloads` capability (`downloads.save({ filename, data })`,
+  only on an explicit click; handle rejection with a toast); the router writes plain `#route` hashes (the artifact URL only
+  carries a plain `#name`); route params live in memory (`#/route?k=v` is still accepted when read). The File System Access
+  "linked file" feature is hidden.
+
+### 14.2 `src/data/dbstorage.js` — the `db` Storage adapter
+`openDbStorage({ db, uid, deviceId, now? }) → Promise<Storage>` with `kind: 'claude'`, implementing the full Storage interface of
+§8 (`load, lastSavedAt, save, saveBackup, saveRawBackup, listBackups, loadBackup, loadRawBackup, deleteBackup, clear,
+requestPersistence, onExternalSave, degraded:false, fallbackReason:null`) so `createStore` works unchanged.
+Layout (all paths under `P = 'data/users/' + uid`; segment parity per the db grammar):
+- `P/profile` (doc) → `{ app: 'mizan', format: 1, schemaVersion, meta, settings, budgets, savedAt, writer, docs }` where
+  `docs` maps every data doc id to the `savedAt` of its last write (`{ accounts: '…', 'tx:2026-12': '…', … }`).
+- `P/accounts`, `P/categories`, `P/holdings`, `P/recurring`, `P/goals`, `P/debts`, `P/zakatRecords`, `P/snapshots` (docs) →
+  `{ items: [...], savedAt, writer }` (`fxRates` live in `settings`).
+- Transactions: collection `P/lists/tx`, one doc per month of `tx.date`: id `YYYY-MM` → `{ month, items: Tx[] (sorted by date,
+  createdAt), savedAt, writer }`. A month whose serialized doc would exceed 200,000 bytes is split into `YYYY-MM`, `YYYY-MM_2`,
+  `YYYY-MM_3`… (readers merge every doc whose id starts with the month). Empty months are deleted.
+- `writer` is the device id; `savedAt` is the ISO time of the save that wrote the doc.
+Rules:
+- **load()**: read `P/profile`. Missing with `metadata.fromCache === false` → `null` (first run). Missing but `fromCache` true, or
+  any read error → throw a transient error (never report "nothing stored" unless the server said so). Then read the 8 entity docs
+  and `P/lists/tx` (one collection `get()`), and assemble the state object (top-level keys exactly as §4). Consistency: if a doc
+  is newer than `profile.docs` records (another device is mid-save), wait ~400 ms and re-read (up to 5 tries), then use what was
+  read. A doc whose body is not the expected shape throws `{ corrupt: true, rawJson }` with the raw text.
+- **save(state)**: serialize each doc; compare with the JSON last loaded/written for that doc and write only the changed ones
+  (`set`), one at a time, awaiting each; delete docs that no longer have data; write `P/profile` LAST (with the new `docs` map and
+  `savedAt`). Resolve with `savedAt`. Any rejection maps to an Arabic Error (`quota_exceeded` → "مساحة بيانات ميزان في Claude
+  اتملت…", `revoked`/`not_granted` → read-only message, `invalid_argument` on size → split or a clear message). Never write
+  during `load()`, from a snapshot callback, or with unchanged content.
+- **lastSavedAt()**: one `get()` of `P/profile` → `savedAt` (null if missing). Cheap: the store calls it before every save.
+- **onExternalSave(fn)**: ONE `onSnapshot` on `P/profile`; a delivery with `hasPendingWrites === false` and a `savedAt` different
+  from the last one this adapter loaded or wrote calls `fn({ savedAt })` (debounced 300 ms). Returns unsubscribe. The store
+  already adopts external saves when it has no local changes and marks itself stale otherwise (§7.2).
+- **Backups** live in the db too (local browser storage is unreliable inside Claude): collection `P/lists/backups`; meta doc `<id>`
+  `{ createdAt, reason, size, day?, chunks }` + chunk docs `<id>.0`, `<id>.1`… each holding ≤ 200,000 chars of the backup JSON
+  string (`{ part, text }`). Quotas per reason: `auto` 2, `before-replace` 2, `before-reset` 2, `corrupt` 2, any other 3 (oldest
+  deleted with their chunks). `saveRawBackup` stores the raw text the same way. `listBackups()` reads only meta docs
+  (`where('kind', '==', 'meta')`).
+- **clear()** deletes the profile, entity docs, tx docs and backups of this uid only. `requestPersistence()` → true.
+- 10 s loading rule: `openDbStorage` resolves at once; `load()` rejects after 15 s without a server answer (transient), so the
+  store goes read-only with a retry banner instead of hanging. Never reload the page to recover.
+- Tests use `tests/unit/_fakedb.js`: an in-memory implementation of the db surface used (`doc/collection/get/set/update/delete/
+  where/orderBy/limit/onSnapshot`, frozen snapshots with `exists`, `data()`, `metadata { fromCache, hasPendingWrites }`, path
+  parity checks, 256 KiB body limit, error injection, a `fromCache` mode). Cover: first run, round trip of the demo state,
+  diff saves (only changed docs written), month chunking and merge, deletes, external save detection (and echo suppression),
+  mid-save consistency retry, corrupt doc, quota error mapping, backups with chunks and quotas, clear().
+
+### 14.3 Claude in chat: summary + inbox (`src/claude/summary.js`, `src/claude/inbox.js`)
+- **Summary doc** `P/summary`: the page writes a compact, human-readable snapshot of what it computed, so Claude in any chat answers
+  with the app's own numbers: `{ updatedAt, today, baseCurrency, fx, netWorth, accounts: [{ id, name, type, currency, balance,
+  balanceBase }], month: { key, income, expenses, net, savingsRatePct, topCategories: [{ id, name, amount }] }, budgets: [...],
+  liquidity: { available, target, idle, deficit, emergency: { current, target, coverageMonths } }, zakat: { status, due,
+  remaining, hawlEnd, nisab }, purification: { remaining }, goals: [{ id, name, current, target, pct, targetDate }], debts: [...],
+  upcoming: [...next 30 days], insights: [{ severity, title }] (top 5), categories: [{ id, name, kind }], holdings: [{ id, name,
+  assetClass, currency, value }] }` (amounts in minor units, each with its currency). `buildClaudeSummary(state, d, today)` is pure
+  (tested); the app writes it debounced (5 s) only when its JSON changed, never more than once a minute.
+- **Inbox** collection `P/lists/inbox`: Claude (from a chat) adds one doc per request: `{ id, createdAt, source: 'claude', note,
+  status: 'pending', action: { type, payload } }` where `action` is a reducer action (§7.1) from this whitelist: `tx/add`,
+  `tx/update`, `tx/delete`, `account/add`, `account/update`, `holding/add`, `holding/update`, `holding/setPrice`, `goal/add`,
+  `goal/update`, `debt/add`, `debt/update`, `recurring/add`, `recurring/update`, `budget/set`, `settings/update` (only
+  `metalPrices`, `metalPricesUpdatedAt`) and the currency actions of §13 (`fx/setRate`) — use the reducer's real action names.
+  `createInboxProcessor({ db, uid, store, toast })`: subscribes to `P/lists/inbox` where `status == 'pending'`; when the store is
+  writable and initialized it dispatches each pending action in `createdAt` order through `store.dispatch` (full validation),
+  then updates that doc to `status: 'applied'|'rejected'`, `error` (Arabic, from ValidationError), `appliedAt`, `resultId` (id
+  of the created entity when any). Never applies an action twice (marks the doc first in memory by id; skips ids already handled
+  this session). Applied/rejected docs older than 30 days are deleted (at most 20 per run). The app shows one toast
+  "سجّلت N عمليات من Claude" with an undo action for the batch and lists them in Settings → "ميزان مع Claude".
+- `docs/claude-guide.md` explains to Claude (and the user) how to find the artifact, get the uid (`db_whoami`), read `P/summary`
+  first, read raw docs for detail, and queue inbox actions with exact payload shapes, minor units, ISO dates and real ids.
+  A copy is written by Claude after publishing to the shared doc `guide/claude`.
+
+### 14.4 Claude features in the page (`src/claude/smartEntry.js`, `src/claude/assistant.js`)
+Hidden when `sample` resolves null or a call rejects `not_granted`/`sampling_disabled`; never called in a loop or a timer.
+- **Smart entry** ("اكتبها بكلامك"): in the quick-add sheet, a text box + mic (`dictation`, when available). On "حلّل",
+  `sample.json(prompt, { modelTier: 'quick' })` with today's date, base currency, accounts `{id, name, type, currency}`,
+  categories `{id, name, kind}`, holdings, open debts, goals and the user's text; the answer is a JSON array of drafts
+  `{ type, amount (major units, string or number), currency, accountId, toAccountId?, toAmount?, categoryId?, holdingId?,
+  debtId?, date, note }`. `parseEntryDrafts(json, state, today)` (pure, tested) validates and normalizes each draft into a tx
+  payload (`parseAmount`, ids must exist, currency must match the account, defaults: today, the most used account, uncategorized
+  → null with a flag) and returns `{ drafts: [{ payload, warnings }], dropped }`. The UI shows editable confirm cards; nothing is
+  saved without the user's confirmation (each card opens `openTxForm` prefilled, or "حفظ الكل").
+- **Ask Mizan** ("اسأل ميزان", route `assistant`): a chat. First user turn = fixed instructions (Egyptian Arabic, short, use the
+  numbers given, amounts with their currency, Sharia-compliant guidance only, never recommend riba/haram instruments, add the
+  disclaimer for fiqh questions and refer complex cases to a scholar or Dar al-Ifta) + `buildAssistantContext(state, d, today)`
+  (compact text built from the summary data, ≤ 12,000 chars). Tools (`assistantTools(ctx)`, small JSON results ≤ 32 KB):
+  `getTransactions({ from, to, type?, categoryId?, accountId?, limit ≤ 50 })`, `getMonthSummary({ month })`,
+  `getCategoryBreakdown({ from, to })`, `getHolding({ id })`, `getZakatDetails()`, `getLiquidityPlan()`,
+  `draftTransaction({...})` (returns a draft that the UI shows as a confirm card; it never writes). `cache: false`,
+  `modelTier: 'default'`, Stop button, "Thinking…" until text streams, errors mapped with `claudeErrorMessage`. The page keeps
+  the last 20 turns (drops the oldest, never the instructions turn).

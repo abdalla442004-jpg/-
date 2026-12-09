@@ -5,6 +5,7 @@
 // Imports cleanly in Node.
 
 import { openIdb, idbRun } from './storage.js';
+import { parseBackup } from './backup.js';
 
 const DB_NAME = 'mizan-filelink';
 const STORE = 'handles';
@@ -15,8 +16,12 @@ const MSG_UNSUPPORTED = 'متصفحك لا يدعم ربط ملف على الج�
 const MSG_NO_LINK = 'لا يوجد ملف مربوط.';
 const MSG_DENIED = 'لم تُمنح صلاحية الكتابة على الملف المربوط.';
 const MSG_WRITE = 'تعذّرت الكتابة على الملف المربوط.';
+const MSG_EXISTING = 'الملف اللي اخترته فيه بيانات. لو ربطناه هنكتب فوقها. اختار تحميل البيانات منه أو الكتابة فوقه.';
+const MSG_BAD_TEXT = 'النص المطلوب كتابته مش نسخة احتياطية صالحة، فمكتبناش حاجة في الملف.';
 
 let cachedHandle = null;
+let pendingHandle = null; // picked file that already has content: linked only after the user decides
+let writeQueue = Promise.resolve(); // writes are serialized so two writables never overlap
 
 function g(key) {
   try { return globalThis[key]; } catch { return undefined; }
@@ -66,19 +71,59 @@ async function permissionOf(handle, request) {
   } catch { return 'denied'; }
 }
 
-/** Asks the user to pick (or create) the data file. Resolves { ok, name } or { ok: false, error, cancelled? }. */
+/**
+ * Asks the user to pick (or create) the data file. Resolves { ok, name } or { ok: false, error, cancelled? }.
+ * If the picked file already has content it is NOT linked (the next save would overwrite it unread):
+ * resolves { ok: false, needsDecision: true, name, mtime, existing: state | null, encrypted?, error } instead.
+ * The UI then either loads `existing` (state/replace, which takes its own safety backup) and/or calls
+ * confirmLinkDataFile() to link the file (and overwrite it), or cancelPendingLink().
+ */
 export async function linkDataFile() {
   if (!fileLinkSupported()) return { ok: false, error: MSG_UNSUPPORTED };
+  let handle;
   try {
-    const handle = await g('showSaveFilePicker')({ suggestedName: 'mizan-data.json', types: FILE_TYPES });
-    await storeHandle(handle);
-    cachedHandle = handle;
-    return { ok: true, name: handle.name };
+    handle = await g('showSaveFilePicker')({ suggestedName: 'mizan-data.json', types: FILE_TYPES });
   } catch (e) {
     if (isAbort(e)) return { ok: false, cancelled: true, error: 'تم إلغاء اختيار الملف.' };
     return { ok: false, error: 'تعذّر ربط الملف.' };
   }
+  try {
+    const file = typeof handle.getFile === 'function' ? await handle.getFile() : null;
+    if (file && file.size > 0) {
+      const text = await file.text();
+      const parsed = parseBackup(text);
+      pendingHandle = handle;
+      return {
+        ok: false,
+        needsDecision: true,
+        name: handle.name,
+        mtime: Number.isFinite(file.lastModified) ? new Date(file.lastModified).toISOString() : null,
+        existing: parsed.ok ? parsed.state : null,
+        encrypted: !!parsed.encrypted,
+        error: MSG_EXISTING,
+      };
+    }
+  } catch { /* unreadable: fall through and treat it as a new file only when empty is certain */ return { ok: false, error: 'تعذّر قراءة الملف المختار.' }; }
+  return finishLink(handle);
 }
+
+async function finishLink(handle) {
+  try {
+    await storeHandle(handle);
+    cachedHandle = handle;
+    pendingHandle = null;
+    return { ok: true, name: handle.name };
+  } catch { return { ok: false, error: 'تعذّر ربط الملف.' }; }
+}
+
+/** Links the file picked by the last linkDataFile() that reported needsDecision. */
+export async function confirmLinkDataFile() {
+  if (!pendingHandle) return { ok: false, error: MSG_NO_LINK };
+  return finishLink(pendingHandle);
+}
+
+/** Drops the file picked by a linkDataFile() that reported needsDecision. */
+export function cancelPendingLink() { pendingHandle = null; }
 
 /** Forgets the linked file (the file itself is not touched). */
 export async function unlinkDataFile() {
@@ -102,20 +147,35 @@ export async function ensurePermission() {
   return (await permissionOf(handle, true)) === 'granted';
 }
 
-/** Writes the text to the linked file. Resolves { ok } or { ok: false, error, needsPermission? }. */
-export async function writeLinkedFile(text) {
-  if (!fileLinkSupported()) return { ok: false, error: MSG_UNSUPPORTED };
+async function writeNow(text) {
   const handle = await getHandle();
   if (!handle) return { ok: false, error: MSG_NO_LINK };
   if ((await permissionOf(handle, false)) !== 'granted') {
     return { ok: false, needsPermission: true, error: MSG_DENIED };
   }
+  let writable = null;
   try {
-    const writable = await handle.createWritable();
+    writable = await handle.createWritable();
     await writable.write(text);
     await writable.close(); // the browser swaps the file atomically on close
     return { ok: true };
-  } catch { return { ok: false, error: MSG_WRITE }; }
+  } catch {
+    // an unclosed writable keeps the swap file locked and makes later createWritable() calls fail
+    try { if (writable && typeof writable.abort === 'function') await writable.abort(); } catch { /* ignore */ }
+    return { ok: false, error: MSG_WRITE };
+  }
+}
+
+/**
+ * Writes the text to the linked file. Calls are serialized (the last call wins, in call order) and the
+ * text must be valid JSON (a backup wrapper, plain or encrypted). Resolves { ok } or { ok: false, error, needsPermission? }.
+ */
+export async function writeLinkedFile(text) {
+  if (!fileLinkSupported()) return { ok: false, error: MSG_UNSUPPORTED };
+  try { JSON.parse(String(text).replace(/^﻿/, '')); } catch { return { ok: false, error: MSG_BAD_TEXT }; }
+  const run = writeQueue.then(() => writeNow(text), () => writeNow(text));
+  writeQueue = run.catch(() => {});
+  return run;
 }
 
 /** Lets the user pick a data file and returns its text; null when cancelled or unsupported. */

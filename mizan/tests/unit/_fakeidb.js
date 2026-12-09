@@ -24,11 +24,13 @@ export function createFakeIdb(opts = {}) {
   }
 
   function makeDb(stores) {
-    return {
+    const db = {
       closed: false,
       objectStoreNames: { contains: (n) => stores.has(n) },
       createObjectStore: (n, o = {}) => { stores.set(n, { keyPath: o.keyPath || null, data: new Map() }); },
       transaction(names) {
+        if (db.failNextWith) { const name = db.failNextWith; db.failNextWith = null; throw Object.assign(new Error(name), { name }); }
+        if (db.closed) throw Object.assign(new Error('closed'), { name: 'InvalidStateError' });
         const tx = {};
         tx.objectStore = (n) => {
           if (!stores.has(n)) throw new Error(`no store ${n}`);
@@ -40,10 +42,13 @@ export function createFakeIdb(opts = {}) {
       },
       close() { this.closed = true; },
     };
+    return db;
   }
 
   return {
     databases,
+    opts, // mutable: tests may flip error/blocked/... between opens
+    lastDb: null,
     openCalls: [],
     open(name, version) {
       this.openCalls.push([name, version]);
@@ -57,6 +62,7 @@ export function createFakeIdb(opts = {}) {
         const fresh = !stores;
         if (fresh) { stores = new Map(); databases.set(name, stores); }
         req.result = makeDb(stores);
+        this.lastDb = req.result;
         if (fresh) req.onupgradeneeded?.();
         req.onsuccess?.();
       }, 0);

@@ -284,3 +284,228 @@ test('filelink link / write / permission / unlink flow with fake File System Acc
     }
   }
 });
+
+// ---------------------------------------------------------------------------
+// Review fixes F2, F4, F11, F14, F16
+// ---------------------------------------------------------------------------
+
+import { BACKUP_QUOTAS } from '../../src/data/storage.js';
+import { confirmLinkDataFile, cancelPendingLink } from '../../src/data/filelink.js';
+import { serializeBackup } from '../../src/data/backup.js';
+import { createEmptyState } from '../../src/core/schema.js';
+
+test('F2: saveRawBackup keeps text verbatim (not re-stringified) and loadRawBackup returns it', async () => {
+  for (const st of [createMemoryStorage(null, { now }), await openStorage({ idb: null, ls: createFakeLocalStorage(), now })]) {
+    const text = '{"schemaVersion":1,"acc';
+    const id = await st.saveRawBackup(text, 'corrupt');
+    assert.equal(await st.loadRawBackup(id), text);
+    assert.equal(await st.loadBackup(id), null, 'not valid JSON: loadBackup cannot parse it');
+    assert.equal((await st.listBackups())[0].reason, 'corrupt');
+    st.close();
+  }
+});
+
+test('F2/F3: corrupt errors from IndexedDB and localStorage carry the raw text', async () => {
+  const idb = createFakeIdb();
+  const st = await openStorage({ idb, ls: null, now });
+  const stores = idb.databases.get('mizan');
+  stores.get('kv').data.set('state', { savedAt: 'x', json: '{"bad' });
+  await assert.rejects(() => st.load(), (e) => e.corrupt === true && e.rawJson === '{"bad');
+  st.close();
+});
+
+test('F4: a transient IndexedDB failure is retried, then falls back flagged as degraded', async () => {
+  for (const opts of [{ neverOpen: true }, { blocked: true }, { error: true }]) {
+    const idb = createFakeIdb(opts);
+    const st = await openStorage({ idb, ls: createFakeLocalStorage(), timeoutMs: 20, attempts: 3, now });
+    assert.equal(st.kind, 'localstorage');
+    assert.equal(st.degraded, true, JSON.stringify(opts));
+    assert.equal(typeof st.fallbackReason, 'string');
+    assert.ok(st.fallbackReason.length > 0);
+    assert.equal(idb.openCalls.length, 3, 'retried');
+    st.close();
+  }
+});
+
+test('F4: a slow IndexedDB open that succeeds on a later attempt is used (no fallback)', async () => {
+  const real = createFakeIdb();
+  let calls = 0;
+  const idb = { open: (...a) => { calls += 1; return calls === 1 ? createFakeIdb({ neverOpen: true }).open(...a) : real.open(...a); } };
+  const st = await openStorage({ idb, ls: createFakeLocalStorage(), timeoutMs: 20, now });
+  assert.equal(st.kind, 'indexeddb');
+  assert.equal(st.degraded, false);
+  st.close();
+});
+
+test('F4: a definitive failure (no indexedDB, SecurityError) falls back silently without retrying', async () => {
+  const noIdb = await openStorage({ idb: undefined, ls: createFakeLocalStorage(), now });
+  assert.equal(noIdb.degraded, false);
+  let calls = 0;
+  const secure = { open() { calls += 1; throw Object.assign(new Error('denied'), { name: 'SecurityError' }); } };
+  const st = await openStorage({ idb: secure, ls: createFakeLocalStorage(), attempts: 3, now });
+  assert.equal(st.kind, 'localstorage');
+  assert.equal(st.degraded, false);
+  assert.equal(calls, 1);
+  st.close();
+});
+
+test('F11: pruning is reason-aware: automatic backups never evict safety copies', async () => {
+  const st = createMemoryStorage(null, { now });
+  const safety = await st.saveBackup(sample(1), 'before-replace');
+  const reset = await st.saveBackup(sample(2), 'before-reset');
+  const corrupt = await st.saveRawBackup('junk', 'corrupt');
+  for (let i = 0; i < 30; i += 1) await st.saveBackup(sample(100 + i), 'auto');
+  const list = await st.listBackups();
+  assert.equal(list.filter((b) => b.reason === 'auto').length, BACKUP_QUOTAS.auto);
+  for (const id of [safety, reset, corrupt]) assert.ok(list.some((b) => b.id === id), 'safety copy survived');
+  // each safety reason keeps its own newest N
+  for (let i = 0; i < 9; i += 1) await st.saveBackup(sample(i), 'before-replace');
+  const after = await st.listBackups();
+  assert.equal(after.filter((b) => b.reason === 'before-replace').length, BACKUP_QUOTAS['before-replace']);
+  assert.equal(after.filter((b) => b.reason === 'auto').length, BACKUP_QUOTAS.auto);
+  assert.equal(after.filter((b) => b.reason === 'before-reset').length, 1);
+});
+
+test('F11: under quota pressure automatic backups are sacrificed before safety copies', async () => {
+  const ls = createFakeLocalStorage({ quotaChars: 2600 });
+  const st = await openStorage({ idb: null, ls, now });
+  const big = { pad: 'x'.repeat(300) };
+  const safety = await st.saveBackup(big, 'before-replace');
+  await st.saveBackup(big, 'auto');
+  await st.saveBackup(big, 'auto');
+  await st.saveBackup(big, 'auto');
+  await st.saveBackup(big, 'auto');
+  await st.saveBackup(big, 'auto');
+  const list = await st.listBackups();
+  assert.ok(list.some((b) => b.id === safety), 'the safety copy is still there');
+  st.close();
+});
+
+test('F11: the backup day, when given, is stored in the meta', async () => {
+  const st = createMemoryStorage(null, { now });
+  await st.saveBackup(sample(1), 'auto', { day: '2026-12-09' });
+  assert.equal((await st.listBackups())[0].day, '2026-12-09');
+  await st.saveBackup(sample(2), 'auto');
+  assert.equal((await st.listBackups()).filter((b) => b.day === undefined).length, 1);
+});
+
+test('F16: a versionchange closes the connection but the next operation reopens it', async () => {
+  const idb = createFakeIdb();
+  const st = await openStorage({ idb, ls: null, now });
+  await st.save(sample(1));
+  const dbs = idb.openCalls.length;
+  // simulate another tab upgrading the database: the browser fires versionchange on the open handle
+  const handle = idb.lastDb;
+  assert.ok(handle && typeof handle.onversionchange === 'function');
+  handle.onversionchange();
+  assert.equal(handle.closed, true);
+  await st.save(sample(2));
+  assert.deepEqual(await st.load(), sample(2));
+  assert.equal(idb.openCalls.length, dbs + 1, 'reopened on demand');
+  st.close();
+});
+
+test('F16: if the database cannot be reopened the save fails with a dedicated reload-needed error', async () => {
+  const idb = createFakeIdb();
+  const st = await openStorage({ idb, ls: null, now });
+  await st.save(sample(1));
+  idb.lastDb.onversionchange();
+  idb.opts.error = true; // the new version cannot be opened by this old code
+  await assert.rejects(() => st.save(sample(2)), (e) => e.reloadNeeded === true && /أعد تحميل/.test(e.message));
+  st.close();
+});
+
+test('F16: an operation on a connection that was closed under us reopens once and retries', async () => {
+  const idb = createFakeIdb();
+  const st = await openStorage({ idb, ls: null, now });
+  await st.save(sample(1));
+  idb.lastDb.failNextWith = 'InvalidStateError';
+  await st.save(sample(2));
+  assert.deepEqual(await st.load(), sample(2));
+  st.close();
+});
+
+function fileHandle({ content = '', lastModified = 1765000000000, writes = [], failFirstWrite = false, log = [] } = {}) {
+  let fail = failFirstWrite;
+  return {
+    name: 'mizan-data.json',
+    queryPermission: async () => 'granted',
+    createWritable: async () => {
+      let aborted = false;
+      const w = { chunks: [] };
+      log.push('open');
+      return {
+        write: async (t) => { await new Promise((r) => setTimeout(r, 5)); if (fail) { fail = false; throw new Error('disk'); } w.chunks.push(t); },
+        close: async () => { log.push('close'); writes.push(w.chunks.join('')); },
+        abort: async () => { aborted = true; log.push('abort'); void aborted; },
+      };
+    },
+    getFile: async () => ({ size: content.length, lastModified, text: async () => content }),
+  };
+}
+
+async function withFakeFs(handle, fn) {
+  const g = globalThis;
+  const saved = { idb: g.indexedDB, save: g.showSaveFilePicker, open: g.showOpenFilePicker };
+  g.indexedDB = createFakeIdb();
+  g.showSaveFilePicker = async () => handle;
+  g.showOpenFilePicker = async () => [handle];
+  try { await unlinkDataFile(); await fn(); } finally {
+    await unlinkDataFile();
+    for (const [k, v] of [['indexedDB', saved.idb], ['showSaveFilePicker', saved.save], ['showOpenFilePicker', saved.open]]) {
+      if (v === undefined) delete g[k]; else g[k] = v;
+    }
+  }
+}
+
+test('F14: linking an existing data file does not link it (and so never overwrites it) until the user decides', async () => {
+  const stateText = serializeBackup(createEmptyState({ now: '2026-12-01T00:00:00.000Z' }), '2026-12-01T00:00:00.000Z');
+  const writes = [];
+  await withFakeFs(fileHandle({ content: stateText, writes }), async () => {
+    const r = await linkDataFile();
+    assert.equal(r.ok, false);
+    assert.equal(r.needsDecision, true);
+    assert.ok(r.existing && Array.isArray(r.existing.accounts), 'the existing state is returned for the UI');
+    assert.equal(r.mtime, new Date(1765000000000).toISOString());
+    assert.equal((await linkedFileInfo()).linked, false);
+    assert.equal((await writeLinkedFile('{"a":1}')).ok, false, 'nothing is written');
+    assert.deepEqual(writes, []);
+    // the user chooses to overwrite
+    assert.deepEqual(await confirmLinkDataFile(), { ok: true, name: 'mizan-data.json' });
+    assert.equal((await writeLinkedFile('{"a":1}')).ok, true);
+    assert.deepEqual(writes, ['{"a":1}']);
+  });
+});
+
+test('F14: cancelling a pending link, unreadable and encrypted existing files', async () => {
+  await withFakeFs(fileHandle({ content: 'not a backup' }), async () => {
+    const r = await linkDataFile();
+    assert.equal(r.needsDecision, true);
+    assert.equal(r.existing, null);
+    cancelPendingLink();
+    assert.equal((await confirmLinkDataFile()).ok, false);
+  });
+  await withFakeFs(fileHandle({ content: JSON.stringify({ app: 'mizan', format: 1, encrypted: true }) }), async () => {
+    const r = await linkDataFile();
+    assert.equal(r.needsDecision, true);
+    assert.equal(r.encrypted, true);
+  });
+  await withFakeFs(fileHandle({ content: '' }), async () => {
+    assert.deepEqual(await linkDataFile(), { ok: true, name: 'mizan-data.json' });
+  });
+});
+
+test('F14: writes are serialized (no overlapping writables, last call wins) and failed writes abort', async () => {
+  const log = [];
+  const writes = [];
+  await withFakeFs(fileHandle({ writes, log, failFirstWrite: true }), async () => {
+    await linkDataFile();
+    const results = await Promise.all([writeLinkedFile('{"n":1}'), writeLinkedFile('{"n":2}'), writeLinkedFile('{"n":3}')]);
+    assert.deepEqual(results.map((r) => r.ok), [false, true, true]);
+    assert.deepEqual(writes, ['{"n":2}', '{"n":3}'], 'in call order, last wins');
+    assert.deepEqual(log, ['open', 'abort', 'open', 'close', 'open', 'close'], 'one writable at a time, aborted on failure');
+    const bad = await writeLinkedFile('not json');
+    assert.equal(bad.ok, false);
+    assert.equal(writes.length, 2, 'invalid text is never written');
+  });
+});

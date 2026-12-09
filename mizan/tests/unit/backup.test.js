@@ -64,13 +64,13 @@ test('parseBackup rejects non-Mizan, broken and invalid input with Arabic errors
 
 test('encrypted wrapper has the documented shape and parseBackup flags it as encrypted', async () => {
   const plain = serializeBackup(sampleState(), NOW);
-  const enc = await encryptBackup(plain, 'سر 123');
+  const enc = await encryptBackup(plain, 'سر سري 123');
   const w = JSON.parse(enc);
   assert.equal(w.app, 'mizan');
   assert.equal(w.format, 1);
   assert.equal(w.encrypted, true);
-  assert.deepEqual(w.kdf, { name: 'PBKDF2', hash: 'SHA-256', iterations: 210000 });
-  assert.equal(KDF_ITERATIONS, 210000);
+  assert.deepEqual(w.kdf, { name: 'PBKDF2', hash: 'SHA-256', iterations: 600000 });
+  assert.equal(KDF_ITERATIONS, 600000);
   assert.equal(Buffer.from(w.salt, 'base64').length, 16);
   assert.equal(Buffer.from(w.iv, 'base64').length, 12);
   assert.ok(Buffer.from(w.data, 'base64').length > plain.length, 'ciphertext + GCM tag');
@@ -110,7 +110,7 @@ test('encrypt/decrypt round trip, random salt and iv, wrong password and tamperi
 
 test('large backups encrypt and decrypt (chunked base64)', async () => {
   const big = 'x'.repeat(300000) + 'ميزان';
-  const r = await decryptBackup(await encryptBackup(big, 'p'), 'p');
+  const r = await decryptBackup(await encryptBackup(big, 'password1'), 'password1');
   assert.equal(r.ok, true);
   assert.equal(r.text, big);
 });
@@ -207,4 +207,59 @@ test('downloadText builds an anchor download in a browser-like environment', () 
     URL.revokeObjectURL = origRevoke;
     if (saved.document === undefined) delete g.document; else g.document = saved.document;
   }
+});
+
+// ---- F15: encryption hardening ---------------------------------------------
+
+test('F15: new files use 600000 PBKDF2 iterations, a password length floor and a pwNorm flag', async () => {
+  const plain = serializeBackup(sampleState(), NOW);
+  await assert.rejects(() => encryptBackup(plain, 'short'), /8 حروف/);
+  const w = JSON.parse(await encryptBackup(plain, 'password1'));
+  assert.equal(w.kdf.iterations, 600000);
+  assert.equal(w.pwNorm, 1);
+});
+
+test('F15: the same password typed with Arabic-Indic digits or compatibility forms decrypts', async () => {
+  const plain = serializeBackup(sampleState(), NOW);
+  const enc = await encryptBackup(plain, 'كلمة سر 123456');
+  assert.equal((await decryptBackup(enc, 'كلمة سر ١٢٣٤٥٦')).ok, true);
+  assert.equal((await decryptBackup(enc, 'كلمة سر ۱۲۳۴۵۶')).ok, true);
+  const enc2 = await encryptBackup(plain, 'ｐａｓｓｗｏｒｄ1'); // full-width letters
+  assert.equal((await decryptBackup(enc2, 'password١')).ok, true);
+  assert.equal((await decryptBackup(enc, 'كلمة سر 123457')).ok, false);
+});
+
+test('F15: the header is authenticated (changing kdf, flags, iv or salt breaks decryption)', async () => {
+  const plain = serializeBackup(sampleState(), NOW);
+  const w = JSON.parse(await encryptBackup(plain, 'password1'));
+  assert.equal((await decryptBackup(JSON.stringify(w), 'password1')).ok, true);
+  // lowering the count changes the derived key anyway; the flag change is what only the AAD can catch
+  assert.equal((await decryptBackup(JSON.stringify({ ...w, format: 1, extra: 1 }), 'password1')).ok, true, 'unknown extra fields are not covered');
+  const { pwNorm, ...legacyShape } = w;
+  void pwNorm;
+  assert.equal((await decryptBackup(JSON.stringify(legacyShape), 'password1')).ok, false, 'dropping pwNorm fails');
+});
+
+test('F15: files written by the previous format (210000 iterations, no pwNorm, no AAD) still open', async () => {
+  const c = globalThis.crypto;
+  const plain = serializeBackup(sampleState(), NOW);
+  const salt = c.getRandomValues(new Uint8Array(16));
+  const iv = c.getRandomValues(new Uint8Array(12));
+  const material = await c.subtle.importKey('raw', new TextEncoder().encode('old pass'), 'PBKDF2', false, ['deriveKey']);
+  const key = await c.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 210000 }, material,
+    { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+  const data = Buffer.from(await c.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(plain)));
+  const legacy = JSON.stringify({
+    app: 'mizan', format: 1, encrypted: true, kdf: { name: 'PBKDF2', hash: 'SHA-256', iterations: 210000 },
+    iv: Buffer.from(iv).toString('base64'), salt: Buffer.from(salt).toString('base64'), data: data.toString('base64'),
+  });
+  assert.deepEqual(await decryptBackup(legacy, 'old pass'), { ok: true, text: plain });
+});
+
+test('F15: iteration counts above 2,000,000 are refused without deriving a key', async () => {
+  const w = JSON.parse(await encryptBackup(serializeBackup(sampleState(), NOW), 'password1'));
+  const t0 = Date.now();
+  const r = await decryptBackup(JSON.stringify({ ...w, kdf: { ...w.kdf, iterations: 2000001 } }), 'password1');
+  assert.equal(r.ok, false);
+  assert.ok(Date.now() - t0 < 500);
 });

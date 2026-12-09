@@ -545,3 +545,197 @@ test('state/replace migrates and validates; state/reset empties', () => {
   assert.deepEqual(Object.keys(z), Object.keys(createEmptyState({ now: NOW })));
   assert.ok(f);
 });
+
+// ---------------- review fixes F7, F8, F12, F13 ----------------
+
+const SELL_MSG = /كمية البيع أكبر من المتاح/;
+const DEBT_MSG = /المبلغ المسدّد أكبر من الدين/;
+
+function goldLedger() {
+  const b = base();
+  const { run, cash, env } = b;
+  let s = run(b.state, { type: 'holding/add', holding: { name: 'ذهب', assetClass: 'gold', unit: 'gram', karat: 21 } });
+  const h = s.holdings[0];
+  const tx = (state, t) => run(state, { type: 'tx/add', tx: { accountId: cash.id, holdingId: h.id, ...t } });
+  s = tx(s, { type: 'buy', amount: egp(100), quantity: 10, date: '2026-10-01' });
+  s = tx(s, { type: 'sell', amount: egp(120), quantity: 10, date: '2026-11-01' });
+  void env;
+  return { ...b, s, h, tx };
+}
+
+test('F7: deleting or changing the buy that backs a later sell is refused', () => {
+  const { run, s, h } = goldLedger();
+  const buy = s.transactions.find((t) => t.type === 'buy');
+  assert.throws(() => run(s, { type: 'tx/delete', id: buy.id }), (e) => e instanceof ValidationError && SELL_MSG.test(e.message));
+  assert.throws(() => run(s, { type: 'tx/update', id: buy.id, patch: { quantity: 4 } }), SELL_MSG);
+  assert.throws(() => run(s, { type: 'tx/update', id: buy.id, patch: { date: '2026-12-01' } }), SELL_MSG);
+});
+
+test('F7: inserting an earlier-dated sell that starves a later sell is refused', () => {
+  const { run, s, h, cash, tx } = goldLedger();
+  const s2 = tx(s, { type: 'buy', amount: egp(50), quantity: 5, date: '2026-10-15' }); // 15 bought, 10 sold on 11-01
+  // selling 10 on 10-20 passes its own date check (15 held) but leaves the 11-01 sell 5 short
+  assert.throws(() => tx(s2, { type: 'sell', amount: egp(1), quantity: 10, date: '2026-10-20' }), (e) => e instanceof ValidationError && SELL_MSG.test(e.message));
+  // a sell that keeps every later sell covered is fine
+  assert.doesNotThrow(() => tx(s2, { type: 'sell', amount: egp(1), quantity: 5, date: '2026-10-20' }));
+  void h; void cash;
+});
+
+test('F7: lowering a holding opening quantity below what was sold is refused; repairing is allowed', () => {
+  const b = base();
+  const { run, cash } = b;
+  let s = run(b.state, { type: 'holding/add', holding: { name: 'ذهب', assetClass: 'gold', openingQuantity: 10, openingCost: egp(1000), openingDate: '2026-01-01' } });
+  const h = s.holdings[0];
+  s = run(s, { type: 'tx/add', tx: { type: 'sell', amount: egp(100), quantity: 10, holdingId: h.id, accountId: cash.id, date: '2026-05-01' } });
+  assert.throws(() => run(s, { type: 'holding/update', id: h.id, patch: { openingQuantity: 0 } }), SELL_MSG);
+  assert.throws(() => run(s, { type: 'holding/update', id: h.id, patch: { openingQuantity: 9 } }), SELL_MSG);
+  assert.doesNotThrow(() => run(s, { type: 'holding/update', id: h.id, patch: { openingQuantity: 12 } }));
+});
+
+test('F7: a same-day buy and sell is consistent regardless of entry order', () => {
+  const b = base();
+  const { run, cash } = b;
+  let s = run(b.state, { type: 'holding/add', holding: { name: 'ذهب', assetClass: 'gold' } });
+  const h = s.holdings[0];
+  s = run(s, { type: 'tx/add', tx: { type: 'buy', amount: egp(100), quantity: 3, holdingId: h.id, accountId: cash.id, date: '2026-05-01' } });
+  s = run(s, { type: 'tx/add', tx: { type: 'sell', amount: egp(100), quantity: 3, holdingId: h.id, accountId: cash.id, date: '2026-05-01' } });
+  assert.equal(s.transactions.length, 2);
+});
+
+function debtLedger() {
+  const b = base();
+  const { run, cash } = b;
+  let s = run(b.state, { type: 'debt/add', debt: { person: 'أحمد', direction: 'owed_to_me' }, cash: { accountId: cash.id, amount: 5000, date: '2026-10-01' } });
+  const d = s.debts[0];
+  s = run(s, { type: 'tx/add', tx: { type: 'repay_in', amount: 5000, debtId: d.id, accountId: cash.id, date: '2026-11-01' } });
+  return { ...b, s, d };
+}
+
+test('F7: deleting or shrinking the lend behind a repayment, or the debt opening amount, is refused', () => {
+  const { run, s, d } = debtLedger();
+  const lend = s.transactions.find((t) => t.type === 'lend');
+  assert.equal(debtBalances(s)[d.id].outstanding, 0);
+  assert.throws(() => run(s, { type: 'tx/delete', id: lend.id }), (e) => e instanceof ValidationError && DEBT_MSG.test(e.message));
+  assert.throws(() => run(s, { type: 'tx/update', id: lend.id, patch: { amount: 1 } }), DEBT_MSG);
+  // a debt with an opening amount repaid in full cannot have the opening amount zeroed
+  let s2 = run(base().state, { type: 'debt/add', debt: { person: 'سعيد', direction: 'i_owe', openingAmount: 5000 } });
+  const d2 = s2.debts[0];
+  s2 = run(s2, { type: 'tx/add', tx: { type: 'repay_out', amount: 5000, debtId: d2.id, accountId: s2.accounts[0]?.id || 'x', date: '2026-11-01' } });
+  assert.throws(() => run(s2, { type: 'debt/update', id: d2.id, patch: { openingAmount: 0 } }), DEBT_MSG);
+});
+
+test('F7: ledger checks only block NEW inconsistencies (already inconsistent data can be repaired)', () => {
+  const f = fixture();
+  const cash = f.account({ name: 'كاش', type: 'cash', openingBalance: egp(1000) });
+  const h = f.holding({ name: 'ذهب', assetClass: 'gold' });
+  const sell = f.tx({ type: 'sell', amount: 100, quantity: 5, holdingId: h.id, accountId: cash.id, date: '2026-05-01' });
+  const note = f.tx({ type: 'expense', amount: 100, accountId: cash.id, categoryId: 'exp_food', date: '2026-05-02' });
+  const env = () => ({ uid: f.uid, now: NOW, today: f.today });
+  // unrelated edits keep working on legacy inconsistent data
+  assert.doesNotThrow(() => reduce(f.state, { type: 'tx/delete', id: note.id }, env()));
+  // and the user can fix it by deleting the orphan sell
+  assert.doesNotThrow(() => reduce(f.state, { type: 'tx/delete', id: sell.id }, env()));
+});
+
+test('F8: account amounts and enums are validated, never silently coerced', () => {
+  const { run, state, cash } = base();
+  for (const bad of [123.45, '5000', null, NaN, Number.MAX_SAFE_INTEGER]) {
+    assert.throws(() => run(state, { type: 'account/update', id: cash.id, patch: { openingBalance: bad } }), (e) => e instanceof ValidationError && e.field === 'openingBalance', String(bad));
+    assert.throws(() => run(state, { type: 'account/add', account: { name: 'س', openingBalance: bad } }), (e) => e instanceof ValidationError && e.field === 'openingBalance');
+  }
+  bad(() => run(state, { type: 'account/add', account: { name: 'س', type: 'bogus' } }), 'type');
+  bad(() => run(state, { type: 'account/add', account: { name: 'س', type: 'savings', expectedReturnPct: 150 } }), 'expectedReturnPct');
+  bad(() => run(state, { type: 'account/add', account: { name: 'س', openingDate: '2026-13-45' } }), 'openingDate');
+  // valid values (including omitted ones and negative balances) still work
+  assert.equal(run(state, { type: 'account/update', id: cash.id, patch: { openingBalance: 12345 } }).accounts[0].openingBalance, 12345);
+  assert.equal(run(state, { type: 'account/add', account: { name: 'س' } }).accounts.at(-1).openingBalance, 0);
+  assert.equal(run(state, { type: 'account/add', account: { name: 'س', openingBalance: -500 } }).accounts.at(-1).openingBalance, -500);
+});
+
+test('F8: holding fields are validated', () => {
+  const { run, state } = base();
+  const add = (h) => run(state, { type: 'holding/add', holding: { name: 'ذهب', assetClass: 'gold', ...h } });
+  bad(() => add({ openingQuantity: -5 }), 'openingQuantity');
+  bad(() => add({ openingQuantity: '5' }), 'openingQuantity');
+  bad(() => add({ openingCost: 12.5 }), 'openingCost');
+  bad(() => add({ price: -3 }), 'price');
+  bad(() => add({ assetClass: 'nope' }), 'assetClass');
+  bad(() => add({ unit: 'parsec' }), 'unit');
+  bad(() => add({ liquidity: 'sometimes' }), 'liquidity');
+  bad(() => add({ shariaStatus: 'maybe' }), 'shariaStatus');
+  bad(() => add({ zakatablePct: 150 }), 'zakatablePct');
+  bad(() => add({ purificationPct: -1 }), 'purificationPct');
+  bad(() => add({ expectedReturnPct: 101 }), 'expectedReturnPct');
+  bad(() => add({ openingDate: 'garbage' }), 'openingDate');
+  const ok = add({ openingQuantity: 2.5, openingCost: egp(100), price: 123.5, expectedReturnPct: null, maturityDate: null });
+  assert.equal(ok.holdings[0].price, 123.5);
+  assert.equal(ok.holdings[0].openingQuantity, 2.5);
+  bad(() => run(ok, { type: 'holding/update', id: ok.holdings[0].id, patch: { price: -1 } }), 'price');
+});
+
+test('F8: debt and goal fields are validated', () => {
+  const { run, state } = base();
+  bad(() => run(state, { type: 'debt/add', debt: { person: 'أحمد', kind: 'weird' } }), 'kind');
+  bad(() => run(state, { type: 'debt/add', debt: { person: 'أحمد', dueDate: 'soon' } }), 'dueDate');
+  bad(() => run(state, { type: 'debt/add', debt: { person: 'أحمد', date: '2026-02-30' } }), 'date');
+  const s = run(state, { type: 'debt/add', debt: { person: 'أحمد', openingAmount: 100 } });
+  bad(() => run(s, { type: 'debt/update', id: s.debts[0].id, patch: { kind: 'x' } }), 'kind');
+  bad(() => run(state, { type: 'goal/add', goal: { name: 'هدف', targetAmount: 100.5 } }), 'targetAmount');
+  bad(() => run(state, { type: 'goal/add', goal: { name: 'هدف', targetAmount: '100' } }), 'targetAmount');
+  bad(() => run(state, { type: 'goal/add', goal: { name: 'هدف', targetAmount: 100, priority: 7 } }), 'priority');
+  bad(() => run(state, { type: 'goal/add', goal: { name: 'هدف', targetAmount: 100, targetDate: 'later' } }), 'targetDate');
+  const g = run(state, { type: 'goal/add', goal: { name: 'هدف', targetAmount: 100 } });
+  bad(() => run(g, { type: 'goal/update', id: g.goals[0].id, patch: { targetAmount: -5 } }), 'targetAmount');
+});
+
+test('F8: tx amounts and quantities above the sanity cap are refused', () => {
+  const { run, state, cash } = base();
+  bad(() => run(state, { type: 'tx/add', tx: { type: 'income', amount: Number.MAX_SAFE_INTEGER, accountId: cash.id, categoryId: 'inc_salary', date: '2026-12-01' } }), 'amount');
+  const s = run(state, { type: 'holding/add', holding: { name: 'ذهب', assetClass: 'gold' } });
+  bad(() => run(s, { type: 'tx/add', tx: { type: 'buy', amount: 100, quantity: 1e308, holdingId: s.holdings[0].id, accountId: cash.id, date: '2026-12-01' } }), 'quantity');
+  assert.doesNotThrow(() => run(state, { type: 'tx/add', tx: { type: 'income', amount: 1e13, accountId: cash.id, categoryId: 'inc_salary', date: '2026-12-01' } }));
+});
+
+test('F12: settings/update rejects unknown keys and wrong types', () => {
+  const { run, state } = base();
+  const patch = (p) => () => run(state, { type: 'settings/update', patch: p });
+  bad(patch({ evil: { x: 1 } }), 'evil');
+  bad(patch(JSON.parse('{"__proto__": {"polluted": true}}')), '__proto__');
+  bad(patch({ currency: 123 }), 'currency');
+  bad(patch({ hideAmounts: 'yes' }), 'hideAmounts');
+  bad(patch({ zakatDeductDebts: null }), 'zakatDeductDebts');
+  bad(patch({ purifyCapitalGains: 1 }), 'purifyCapitalGains');
+  bad(patch({ metalPricesUpdatedAt: 'yesterday' }), 'metalPricesUpdatedAt');
+  bad(patch({ riskAnswers: 'a' }), 'riskAnswers');
+  bad(patch({ customAllocation: 'x' }), 'customAllocation');
+  bad(patch({ customAllocation: { gold: 50, stocks: 20 } }), 'customAllocation');
+  bad(patch({ customAllocation: { gold: 150 } }), 'customAllocation');
+  bad(patch({ backupReminderDays: -1 }), 'backupReminderDays');
+  bad(patch({ lastBackupAt: 'sometime' }), 'lastBackupAt');
+  const s = run(state, { type: 'settings/update', patch: { hideAmounts: true, currency: 'EGP', zakatDeductDebts: false, customAllocation: { gold: 40, stocks: 60 }, lastBackupAt: '2026-12-09T10:00:00.000Z', riskAnswers: { q1: 2 } } });
+  assert.equal(s.settings.hideAmounts, true);
+  assert.equal(s.settings.customAllocation.stocks, 60);
+  assert.equal(run(s, { type: 'settings/update', patch: { customAllocation: null, riskAnswers: null } }).settings.customAllocation, null);
+  assert.equal('evil' in s.settings, false);
+});
+
+test('F13: zakat/closeHawl validates figures, rate, dates and refuses a duplicate hawl', () => {
+  const { run, state } = base();
+  const close = (st, record) => run(st, { type: 'zakat/closeHawl', record });
+  const rec = { hawlStart: '2025-12-01', hawlEnd: '2026-12-01', nisab: 1000, zakatable: 5000, deductions: 0, net: 5000, due: 125, rate: 2.5 };
+  bad(() => close(state, { ...rec, due: 12.5 }), 'due');
+  bad(() => close(state, { ...rec, net: 'abc' }), 'net');
+  bad(() => close(state, { ...rec, net: -1 }), 'net');
+  bad(() => close(state, { ...rec, rate: -5 }), 'rate');
+  bad(() => close(state, { ...rec, rate: 101 }), 'rate');
+  bad(() => close(state, { ...rec, hawlStart: '2027-01-01' }), 'hawlStart');
+  bad(() => close(state, { ...rec, hawlStart: 'x' }), 'hawlStart');
+  const s = close(state, rec);
+  assert.equal(s.zakatRecords[0].due, 125);
+  assert.equal(s.settings.hawlStartDate, '2026-12-01');
+  bad(() => close(s, rec), 'hawlEnd');
+  // a different hawl is fine
+  assert.equal(close(s, { ...rec, hawlStart: '2026-12-01', hawlEnd: '2027-11-20' }).zakatRecords.length, 2);
+  // omitted figures still default (older callers)
+  assert.equal(close(state, { hawlEnd: '2026-12-01' }).zakatRecords[0].net, 0);
+});

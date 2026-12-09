@@ -111,10 +111,17 @@ test('corrupt storage keeps raw data in a backup and does not overwrite until th
   assert.match(store.status().error, /[؀-ۿ]/);
   await sleep(40);
   assert.equal(storage.saves.length, 0);
+  // F1: a user action does NOT release the hold; only an explicit start-fresh does
   store.dispatch({ type: 'account/add', account: { name: 'جديد' } });
+  assert.equal(await store.flush(), false);
+  await sleep(40);
+  assert.equal(storage.saves.length, 0);
+  assert.equal(store.status().readOnly, true);
+  assert.equal(store.startFresh(), true);
   await store.flush();
   assert.equal(storage.saves.length, 1);
   assert.equal(store.status().error, null); // cleared by the first good save
+  assert.equal(store.status().readOnly, false);
 });
 
 test('non-JSON junk through real memory storage is reported as corrupt', async () => {
@@ -451,4 +458,229 @@ test('default env works (uid, real clock) with a plain memory storage', async ()
   await s2.init();
   assert.equal(s2.getState().accounts[0].name, 'كاش');
   await s2.flush();
+});
+
+// ---------------------------------------------------------------------------
+// Review fixes F1, F2, F5, F6, F10, F11
+// ---------------------------------------------------------------------------
+
+import { openStorage } from '../../src/data/storage.js';
+import { createFakeLocalStorage } from './_fakeidb.js';
+
+const arabicText = /[؀-ۿ]/;
+
+test('F1: a transient load failure is retried and a later success loads the real data', async () => {
+  const storage = spyStorage(seeded());
+  let calls = 0;
+  const real = storage.load;
+  storage.load = async () => { calls += 1; if (calls === 1) throw new Error('IDB hiccup'); return real(); };
+  const store = await started(storage, { store: { loadRetryDelayMs: 1 } });
+  assert.equal(calls, 2);
+  assert.equal(store.getState().accounts[0].id, 'acc_cash');
+  assert.equal(store.status().error, null);
+  assert.equal(store.status().readOnly, false);
+});
+
+test('F1: a persistent load failure never lets a user action overwrite the stored data', async () => {
+  const storage = spyStorage(seeded());
+  storage.load = async () => { throw new Error('IDB down'); };
+  const store = await started(storage, { store: { loadRetryDelayMs: 1 } });
+  assert.equal(store.status().readOnly, true);
+  assert.match(store.status().error, arabicText);
+  store.dispatch({ type: 'account/add', account: { name: 'أول' } });
+  store.dispatch({ type: 'account/add', account: { name: 'جديد' } });
+  assert.equal(await store.flush(), false);
+  await sleep(40);
+  assert.equal(storage.saves.length, 0, 'the real record was never replaced');
+  assert.equal(store.undo(), true);
+  await sleep(40);
+  assert.equal(storage.saves.length, 0, 'undo does not release the hold either');
+  // no automatic backup of the empty fallback state
+  assert.equal(storage.backups.filter((b) => b.reason === 'auto').length, 0);
+  // an explicit restore (state/replace) takes over the slot
+  store.dispatch({ type: 'state/replace', state: seeded() });
+  await store.flush();
+  assert.equal(storage.saves.length, 1);
+  assert.equal(store.status().readOnly, false);
+  assert.equal(store.status().error, null);
+});
+
+test('F2: corrupt stored text is preserved verbatim in a backup before anything else happens', async () => {
+  const ls = createFakeLocalStorage();
+  const truncated = '{"savedAt":"x","json":"{\\"schemaVersion\\":1,\\"acc';
+  ls.setItem('mizan:state', truncated);
+  const storage = await openStorage({ idb: null, ls, now: () => `${TODAY}T08:00:00.000Z` });
+  const store = await started(storage);
+  const backups = await storage.listBackups();
+  const corrupt = backups.filter((b) => b.reason === 'corrupt');
+  assert.equal(corrupt.length, 1);
+  assert.equal(await storage.loadRawBackup(corrupt[0].id), truncated);
+  assert.equal(store.status().readOnly, true);
+  store.dispatch({ type: 'account/add', account: { name: 'جديد' } });
+  await store.flush();
+  assert.equal(ls.getItem('mizan:state'), truncated, 'the damaged record is untouched');
+  assert.equal(backups.filter((b) => b.reason === 'auto').length, 0);
+});
+
+test('F2: corrupt JSON inside a valid envelope is preserved too', async () => {
+  const ls = createFakeLocalStorage();
+  const rec = JSON.stringify({ savedAt: 'x', json: '{"schemaVersion":1,"acc' });
+  ls.setItem('mizan:state', rec);
+  const storage = await openStorage({ idb: null, ls });
+  await started(storage);
+  const corrupt = (await storage.listBackups()).filter((b) => b.reason === 'corrupt');
+  assert.equal(corrupt.length, 1);
+  assert.equal(await storage.loadRawBackup(corrupt[0].id), '{"schemaVersion":1,"acc');
+});
+
+test('F10: JSON-valid but malformed stored data never prevents boot and is kept as a backup', async () => {
+  for (const patch of [{ transactions: [null] }, { debts: [null] }, { snapshots: [null] }, { accounts: [{ id: 'a' }] }]) {
+    const bad = { ...seeded(), ...patch };
+    const storage = spyStorage(bad);
+    const store = await started(storage);
+    assert.equal(store.status().readOnly, true, JSON.stringify(Object.keys(patch)));
+    assert.equal(store.getState().transactions.length, 0);
+    assert.equal(storage.backups.filter((b) => b.reason === 'corrupt').length, 1);
+    await sleep(30);
+    assert.equal(storage.saves.length, 0);
+  }
+});
+
+test('F10: legacy data that is only ledger-inconsistent still loads (and can be repaired)', async () => {
+  const stored = seeded((s, env) => {
+    s.holdings.push({ id: 'h1', name: 'ذهب', assetClass: 'gold', openingQuantity: 0, openingCost: 0, openingDate: '2026-01-01' });
+    s.transactions.push(
+      { id: 't1', type: 'sell', date: '2026-02-01', amount: 100, accountId: 'acc_cash', holdingId: 'h1', quantity: 5, createdAt: env.now },
+    );
+    return s;
+  });
+  const store = await started(spyStorage(stored));
+  assert.equal(store.status().readOnly, false);
+  assert.equal(store.getState().transactions.length, 1);
+});
+
+test('F5: a failed safety backup keeps the destructive result out of storage and reports the error', async () => {
+  const storage = spyStorage(seeded());
+  const store = await started(storage);
+  storage.saveBackup = async () => { throw new Error('no space'); };
+  store.dispatch({ type: 'state/reset' });
+  assert.equal(store.getState().accounts.length, 0);
+  assert.equal(await store.flush(), false);
+  assert.equal(storage.saves.length, 0, 'the reset was not persisted without a backup');
+  assert.equal(store.status().kind, 'error');
+  assert.match(store.status().error, /نسخة احتياطية/);
+  // undo returns to the state the stored copy already has
+  assert.equal(store.undo(), true);
+  assert.equal(store.getState().accounts[0].id, 'acc_cash');
+  await store.flush();
+  assert.equal(store.status().error, null);
+});
+
+test('F5: when the backup succeeds on retry the destructive result is persisted', async () => {
+  const storage = spyStorage(seeded());
+  const store = await started(storage);
+  const realBackup = storage.saveBackup;
+  storage.saveBackup = async () => { throw new Error('transient'); };
+  store.dispatch({ type: 'state/reset' });
+  assert.equal(await store.flush(), false);
+  storage.saveBackup = realBackup;
+  assert.equal(await store.flush(), true);
+  assert.equal(storage.saves.at(-1).accounts.length, 0);
+  assert.equal(storage.backups.at(-1).reason, 'before-reset');
+});
+
+test('F5: the destructive result is saved only after the backup has been written', async () => {
+  const storage = spyStorage(seeded());
+  const store = await started(storage);
+  const order = [];
+  const realBackup = storage.saveBackup;
+  storage.saveBackup = async (st, reason) => { await sleep(30); order.push('backup'); return realBackup(st, reason); };
+  const realSave = storage.save;
+  storage.save = async (st) => { order.push('save'); return realSave(st); };
+  store.dispatch({ type: 'state/reset' });
+  await store.flush();
+  assert.deepEqual(order, ['backup', 'save']);
+});
+
+function sharedStorages() {
+  let clock = 0;
+  const inner = createMemoryStorage(seeded(), { now: () => new Date(Date.UTC(2026, 11, 9, 8, 0, clock++)).toISOString() });
+  const listeners = new Set();
+  const wrap = () => ({
+    kind: 'memory',
+    load: () => inner.load(),
+    lastSavedAt: () => inner.lastSavedAt(),
+    save: (st) => inner.save(st),
+    saveBackup: (st, r, o) => inner.saveBackup(st, r, o),
+    listBackups: () => inner.listBackups(),
+    onExternalSave: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
+  });
+  return { inner, wrap, emit: (msg) => listeners.forEach((fn) => fn(msg)) };
+}
+
+test('F6: a second tab cannot silently overwrite what the first tab saved (compare-and-swap)', async () => {
+  const sh = sharedStorages();
+  const a = await started(sh.wrap());
+  const b = await started(sh.wrap());
+  a.dispatch({ type: 'account/add', account: { name: 'من التاب أ' } });
+  assert.equal(await a.flush(), true);
+  b.dispatch({ type: 'account/add', account: { name: 'من التاب ب' } });
+  assert.equal(await b.flush(), false);
+  assert.equal(b.status().stale, true);
+  assert.match(b.status().error, arabicText);
+  const stored = await sh.inner.load();
+  assert.deepEqual(stored.accounts.map((x) => x.name).sort(), ['كاش', 'من التاب أ'].sort(), 'tab B did not erase tab A');
+  assert.throws(() => addExpense(b, 1), ValidationError, 'a stale tab refuses further edits');
+  // reloading adopts the stored state and lets the tab work again
+  assert.equal(await b.reload(), true);
+  assert.equal(b.status().stale, false);
+  assert.equal(b.getState().accounts.length, 2);
+  addExpense(b, 5);
+  assert.equal(await b.flush(), true);
+});
+
+test('F6: an external save is adopted silently when there are no local unsaved changes', async () => {
+  const sh = sharedStorages();
+  const a = await started(sh.wrap());
+  await a.flush();
+  const b = await started(sh.wrap());
+  await b.flush();
+  const seen = [];
+  b.subscribe((st, action) => seen.push(action.type));
+  a.dispatch({ type: 'account/add', account: { name: 'من التاب أ' } });
+  await a.flush();
+  sh.emit({ type: 'saved', savedAt: await sh.inner.lastSavedAt() });
+  await sleep(20);
+  assert.equal(b.getState().accounts.length, 2);
+  assert.ok(seen.includes('state/external'));
+  assert.equal(b.status().stale, false);
+  assert.equal(b.canUndo(), false);
+});
+
+test('F6: an external save while this tab has unsaved changes marks it stale instead of merging', async () => {
+  const sh = sharedStorages();
+  const a = await started(sh.wrap());
+  const b = await started(sh.wrap());
+  b.dispatch({ type: 'account/add', account: { name: 'محلي' } });
+  a.dispatch({ type: 'account/add', account: { name: 'من التاب أ' } });
+  await a.flush();
+  sh.emit({ type: 'saved', savedAt: await sh.inner.lastSavedAt() });
+  assert.equal(b.status().stale, true);
+  await sleep(40);
+  assert.deepEqual((await sh.inner.load()).accounts.map((x) => x.name).sort(), ['كاش', 'من التاب أ'].sort());
+});
+
+test('F11: the daily auto-backup compares days in one zone, so a timestamp from the previous UTC day does not repeat it', async () => {
+  const storage = createMemoryStorage(seeded(), { now: () => '2026-12-08T22:30:00.000Z' }); // 00:30 on 2026-12-09 in Egypt
+  for (let i = 0; i < 5; i += 1) await started(storage);
+  const autos = (await storage.listBackups()).filter((b) => b.reason === 'auto');
+  assert.equal(autos.length, 1);
+  assert.equal(autos[0].day, TODAY);
+});
+
+test('F11: the daily auto-backup is skipped while the state is the empty fallback of a failed load', async () => {
+  const storage = spyStorage(seeded());
+  storage.load = async () => { const e = new Error('x'); e.corrupt = true; throw e; };
+  await started(storage);
+  assert.equal(storage.backups.filter((b) => b.reason === 'auto').length, 0);
 });

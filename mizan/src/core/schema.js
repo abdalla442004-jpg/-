@@ -562,9 +562,10 @@ export function validateState(state) {
     const t = r.template;
     if (!TX_TYPES[t.type]) err(`${p}.template.type`, 'نوع معاملة غير معروف');
     if (!isInt(t.amount) || t.amount < 0 || t.amount > MAX_MINOR) err(`${p}.template.amount`, 'مبلغ غير صحيح');
-    if (t.accountId && !idSets.accounts.has(t.accountId)) err(`${p}.template.accountId`, 'مرتبط بحساب غير موجود');
-    if (t.toAccountId && !idSets.accounts.has(t.toAccountId)) err(`${p}.template.toAccountId`, 'مرتبط بحساب غير موجود');
-    if (t.debtId && !idSets.debts.has(t.debtId)) err(`${p}.template.debtId`, 'مرتبط بدين غير موجود');
+    // dangling references only make the rule unpostable (it is skipped and left for the user): a warning
+    if (t.accountId && !idSets.accounts.has(t.accountId)) warn(`${p}.template.accountId`, 'مرتبط بحساب غير موجود');
+    if (t.toAccountId && !idSets.accounts.has(t.toAccountId)) warn(`${p}.template.toAccountId`, 'مرتبط بحساب غير موجود');
+    if (t.debtId && !idSets.debts.has(t.debtId)) warn(`${p}.template.debtId`, 'مرتبط بدين غير موجود');
     if (t.categoryId && !idSets.categories.has(t.categoryId)) warn(`${p}.template.categoryId`, 'تصنيف غير موجود');
     if (!isInt(r.interval) || r.interval < 1) err(`${p}.interval`, 'فاصل التكرار غير صحيح');
     for (const k of ['startDate', 'nextDate']) if (!isValidISO(r[k])) err(`${p}.${k}`, 'تاريخ غير صحيح');
