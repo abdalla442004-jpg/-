@@ -292,3 +292,239 @@ test('F10: validateState never throws on malformed items', () => {
     assert.equal(validate(s).ok, false, JSON.stringify(Object.keys(patch)));
   }
 });
+
+// ---------------- SPEC §13: currencies (constants, formatting, entities, migration, validation) ----------------
+
+import { SCHEMA_VERSION, DEFAULT_SETTINGS, UNITS, CURRENCY } from '../../src/core/constants.js';
+import { CURRENCY_SYMBOL } from '../../src/core/money.js';
+import {
+  makeAccount, makeGoal, makeDebt, makeRecurring, makeZakatRecord, makeSnapshot, txCurrencyIssue, settingsPatchErrors,
+} from '../../src/core/schema.js';
+import { sar, sarRates } from './_helpers.js';
+
+const ENV = { today: '2026-12-01', now: '2026-12-01T00:00:00.000Z' };
+
+test('currencies: constants and defaults', () => {
+  assert.equal(SCHEMA_VERSION, 2);
+  assert.equal(DEFAULT_SETTINGS.currency, 'EGP');
+  assert.deepEqual(DEFAULT_SETTINGS.fxRates, []);
+  assert.equal(DEFAULT_SETTINGS.metalPricesCurrency, 'EGP');
+  assert.deepEqual(CURRENCY, { code: 'EGP', symbol: 'ج.م', name: 'جنيه مصري' }, 'old export kept');
+  assert.equal(CURRENCY_SYMBOL, 'ج.م');
+  assert.ok(UNITS.money && UNITS.money.ofCurrency);
+  assert.ok(UNITS.egp && UNITS.egp.legacy, "'egp' kept for old data, flagged legacy");
+  assert.equal(ASSET_CLASSES.islamic_savings.unit, 'money');
+  assert.equal(ASSET_CLASSES.islamic_deposit.unit, 'money');
+  const s = createEmptyState(ENV);
+  assert.equal(s.schemaVersion, 2);
+  assert.notEqual(s.settings.fxRates, DEFAULT_SETTINGS.fxRates, 'a fresh array per state');
+});
+
+test('formatMoney: currency false, true (= EGP) or a code', () => {
+  assert.equal(strip(formatMoney(1250000, { currency: 'SAR' })), '12,500 ر.س');
+  assert.equal(strip(formatMoney(125050, { currency: 'EGP' })), '1,250.50 ج.م');
+  assert.equal(strip(formatMoney(1250000, { currency: true })), '12,500 ج.م');
+  assert.equal(strip(formatMoney(-150, { currency: 'SAR', sign: true })), '-1.50 ر.س');
+  assert.equal(strip(formatMoney(1250000, { currency: 'SAR', compact: true })), '12.5 ألف ر.س');
+  assert.equal(strip(formatMoney(1250000, { currency: false })), '12,500');
+  assert.equal(strip(formatMoney(1250000, { currency: 'XYZ' })), '12,500 ج.م', 'an unknown code falls back to the old symbol');
+});
+
+test('currencies: factories default to env.currency (the base), keep a valid given code, ignore an unknown one', () => {
+  const sarEnv = { ...ENV, currency: 'SAR' };
+  for (const make of [makeAccount, makeHolding, makeGoal, makeDebt, makeZakatRecord]) {
+    assert.equal(make({}, ENV).currency, 'EGP', `${make.name}: EGP without a base`);
+    assert.equal(make({}, sarEnv).currency, 'SAR', `${make.name}: the base currency`);
+    assert.equal(make({ currency: 'EGP' }, sarEnv).currency, 'EGP', `${make.name}: a given code`);
+    assert.equal(make({ currency: 'USD' }, sarEnv).currency, 'SAR', `${make.name}: an unknown code`);
+  }
+  assert.equal(makeAccount({}, { ...ENV, settings: { currency: 'SAR' } }).currency, 'SAR', 'env.settings.currency also works');
+  assert.equal(makeSnapshot({ month: '2026-11' }).currency, 'EGP');
+  assert.equal(makeSnapshot({ month: '2026-11' }, sarEnv).currency, 'SAR');
+  assert.equal(makeSnapshot({ month: '2026-11', currency: 'EGP' }, sarEnv).currency, 'EGP');
+});
+
+test('currencies: toAmount is kept only on transfers, as a positive integer', () => {
+  const t = (d) => makeTransaction({ type: 'transfer', amount: sar(3000), accountId: 'a', toAccountId: 'b', ...d }, ENV);
+  assert.equal(t({ toAmount: 4200000 }).toAmount, 4200000);
+  for (const bad of [0, -5, 1.5, '4200000', null, undefined, NaN]) assert.equal('toAmount' in t({ toAmount: bad }), false, String(bad));
+  assert.equal('toAmount' in makeTransaction({ type: 'expense', amount: 5, accountId: 'a', toAmount: 7 }, ENV), false);
+  const rec = (template) => makeRecurring({ name: 'تحويل', template }, ENV).template;
+  assert.equal(rec({ type: 'transfer', amount: 300000, accountId: 'a', toAccountId: 'b', toAmount: 4200000 }).toAmount, 4200000);
+  assert.equal('toAmount' in rec({ type: 'transfer', amount: 300000, accountId: 'a', toAccountId: 'b' }), false, 'may be omitted');
+  assert.equal('toAmount' in rec({ type: 'expense', amount: 300000, accountId: 'a', toAmount: 5 }), false);
+});
+
+test('currencies: holdings: purification unknown (null) for stocks and equity funds; unit egp becomes money', () => {
+  assert.equal(makeHolding({ assetClass: 'stock' }, ENV).purificationPct, null);
+  assert.equal(makeHolding({ assetClass: 'equity_fund' }, ENV).purificationPct, null);
+  assert.equal(makeHolding({ assetClass: 'stock', purificationPct: 3.5 }, ENV).purificationPct, 3.5);
+  assert.equal(makeHolding({ assetClass: 'stock', purificationPct: 150 }, ENV).purificationPct, 100);
+  assert.equal(makeHolding({ assetClass: 'stock', purificationPct: 0 }, ENV).purificationPct, 0, 'a declared 0 stays 0');
+  assert.equal(makeHolding({ assetClass: 'gold' }, ENV).purificationPct, 0);
+  assert.equal(makeHolding({ assetClass: 'sukuk' }, ENV).purificationPct, 0);
+  assert.equal(makeHolding({ assetClass: 'islamic_deposit', unit: 'egp' }, ENV).unit, 'money');
+  assert.equal(makeHolding({ assetClass: 'islamic_deposit' }, ENV).unit, 'money');
+  assert.equal(makeHolding({ assetClass: 'gold', unit: 'gram' }, ENV).unit, 'gram');
+});
+
+/** A state as saved before currencies existed (schema 1). */
+function v1State() {
+  return {
+    schemaVersion: 1,
+    meta: { createdAt: '2026-01-01T00:00:00.000Z' },
+    settings: { currency: 'EGP', emergencyMonths: 6 },
+    accounts: [{ id: 'acc1', name: 'كاش', type: 'cash', openingBalance: 100000, openingDate: '2026-01-01' }],
+    holdings: [{ id: 'h1', name: 'شهادة', assetClass: 'islamic_deposit', unit: 'egp', openingQuantity: 1000, openingCost: 100000, openingDate: '2026-01-01' }],
+    debts: [{ id: 'd1', person: 'أحمد', direction: 'owed_to_me', kind: 'qard', openingAmount: 5000, date: '2026-01-01' }],
+    goals: [{ id: 'g1', name: 'سيارة', targetAmount: 100000, priority: 2 }],
+    zakatRecords: [{ id: 'z1', hawlEnd: '2026-06-01', nisab: 0, zakatable: 0, deductions: 0, net: 0, due: 0, rate: 2.5 }],
+    snapshots: [{ month: '2026-05', date: '2026-05-31', netWorth: 1, cash: 1, investments: 0, receivables: 0, liabilities: 0 }],
+    transactions: [],
+  };
+}
+
+test('currencies: migrate 1 -> 2 fills every currency with the base, renames unit egp, cleans fxRates; idempotent', () => {
+  const m = migrate(v1State());
+  assert.equal(m.schemaVersion, 2);
+  for (const c of ['accounts', 'holdings', 'debts', 'goals', 'zakatRecords', 'snapshots']) assert.equal(m[c][0].currency, 'EGP', c);
+  assert.equal(m.holdings[0].unit, 'money');
+  assert.deepEqual(m.settings.fxRates, []);
+  assert.equal(m.settings.metalPricesCurrency, 'EGP');
+  assert.equal(m.settings.emergencyMonths, 6);
+  assert.equal(validateState(m).ok, true, JSON.stringify(validateState(m).errors));
+  assert.deepEqual(migrate(m), m, 'idempotent');
+  assert.deepEqual(migrate(JSON.parse(JSON.stringify(m))), m);
+
+  // a base currency of SAR: data without a currency is in it; a present currency is kept
+  const raw = v1State();
+  raw.settings.currency = 'SAR';
+  raw.accounts.push({ id: 'acc2', name: 'الأهلي', type: 'bank', currency: 'EGP', openingBalance: 0, openingDate: '2026-01-01' });
+  raw.settings.fxRates = [{ date: '2026-12-07', currency: 'SAR', rate: '14.33' }, { date: 'x', currency: 'SAR', rate: 1 }, { date: '2026-11-01', currency: 'SAR', rate: 14.2 }];
+  const m2 = migrate(raw);
+  assert.equal(m2.accounts[0].currency, 'SAR');
+  assert.equal(m2.accounts[1].currency, 'EGP');
+  assert.deepEqual(m2.settings.fxRates, [{ date: '2026-11-01', currency: 'SAR', rate: 14.2 }, { date: '2026-12-07', currency: 'SAR', rate: 14.33 }]);
+  // an unknown base becomes EGP; an unknown item currency is left for validateState to report
+  const raw3 = v1State();
+  raw3.settings.currency = 'USD';
+  raw3.settings.metalPricesCurrency = 'XAU';
+  raw3.accounts[0].currency = 'USD';
+  const m3 = migrate(raw3);
+  assert.equal(m3.settings.currency, 'EGP');
+  assert.equal(m3.settings.metalPricesCurrency, 'EGP');
+  assert.equal(m3.accounts[0].currency, 'USD');
+  assert.ok(validateState(m3).errors.some((e) => e.path === 'accounts[0].currency'));
+});
+
+test('currencies: validateState: unknown currency codes are errors on every entity', () => {
+  rejects((s) => { s.accounts[0].currency = 'USD'; }, 'accounts[0].currency');
+  rejects((s) => { s.holdings[0].currency = 'usd'; }, 'holdings[0].currency');
+  rejects((s) => { s.debts[0].currency = 5; }, 'debts[0].currency');
+  rejects((s) => { s.goals[0].currency = ''; }, 'goals[0].currency');
+  rejects((s) => { s.zakatRecords.push({ id: 'z1', hawlEnd: '2026-01-01', nisab: 0, zakatable: 0, deductions: 0, net: 0, due: 0, rate: 2.5, currency: 'XYZ' }); }, 'zakatRecords[0].currency');
+  rejects((s) => { s.snapshots = [{ month: '2026-05', currency: 'XYZ' }]; }, 'snapshots[0].currency');
+  rejects((s) => { s.settings.currency = 'USD'; }, 'settings.currency');
+  rejects((s) => { s.settings.metalPricesCurrency = 'XAU'; }, 'settings.metalPricesCurrency');
+  rejects((s) => { s.settings.fxRates = [{ date: '2026-12-07', currency: 'SAR', rate: 14.33 }, { date: '2026-12-08', currency: 'EGP', rate: 1 }]; }, 'settings.fxRates[1]');
+  rejects((s) => { s.settings.fxRates = 'x'; }, 'settings.fxRates');
+  const s = goodState();
+  s.accounts[0].currency = 'SAR';
+  s.holdings[0].currency = 'SAR';
+  s.debts.forEach((d) => { d.currency = 'SAR'; });
+  s.settings.fxRates = sarRates();
+  assert.equal(validate(s).ok, true, JSON.stringify(validate(s).errors));
+  delete s.goals[0].currency;
+  assert.equal(validate(s).ok, true, 'a missing currency means the base currency');
+});
+
+test('currencies: validateState: purificationPct null is "unknown"; toAmount shape', () => {
+  const s = goodState();
+  s.holdings[0].purificationPct = null;
+  assert.equal(validate(s).ok, true);
+  rejects((x) => { x.holdings[0].purificationPct = 'abc'; }, 'purificationPct');
+  rejects((x) => { x.recurring.push({ id: 'r1', name: 'x', frequency: 'monthly', interval: 1, startDate: '2026-01-01', nextDate: '2026-01-01', template: { type: 'transfer', amount: 5, toAmount: -1 } }); }, 'template.toAmount');
+  const w = goodState();
+  w.transactions.find((t) => t.type === 'income').toAmount = 50;
+  const r = validate(w);
+  assert.equal(r.ok, true, 'toAmount on a non-transfer is only a warning');
+  assert.ok(r.warnings.some((x) => x.path.endsWith('toAmount')));
+});
+
+/** goodState() plus a SAR account and a SAR holding/debt; rates saved. */
+function twoCurrencyState() {
+  const s = goodState();
+  s.settings.fxRates = sarRates();
+  s.accounts.push({ ...s.accounts[0], id: 'rajhi', name: 'الراجحي', currency: 'SAR', openingBalance: sar(10000) });
+  s.holdings.push({ ...s.holdings[0], id: 'fundSar', name: 'صندوق', assetClass: 'money_market', unit: 'unit', currency: 'SAR', openingQuantity: 0, openingCost: 0 });
+  s.debts.push({ ...s.debts[0], id: 'debtSar', person: 'خالد', currency: 'SAR', openingAmount: sar(100) });
+  return s;
+}
+const addTx = (s, t) => { s.transactions.push({ id: `t${s.transactions.length}`, date: '2026-06-01', createdAt: '2026-06-01T00:00:00.000Z', ...t }); return s.transactions.length - 1; };
+
+test('currencies: transaction currency rules are ledger errors (tolerated on load), never fatal shapes', () => {
+  const ok = twoCurrencyState();
+  const egpId = ok.accounts[0].id; // كاش, EGP
+  addTx(ok, { type: 'transfer', amount: sar(1000), toAmount: 1433000, accountId: 'rajhi', toAccountId: egpId });
+  addTx(ok, { type: 'transfer', amount: 5000, toAmount: 350, accountId: egpId, toAccountId: 'rajhi' }); // 50 EGP -> 3.50 SAR
+  addTx(ok, { type: 'buy', amount: sar(500), quantity: 50, accountId: 'rajhi', holdingId: 'fundSar' });
+  addTx(ok, { type: 'repay_in', amount: sar(50), accountId: 'rajhi', debtId: 'debtSar' });
+  addTx(ok, { type: 'expense', amount: 100, accountId: 'rajhi', categoryId: 'exp_food' });
+  addTx(ok, { type: 'zakat', amount: 100, accountId: 'rajhi' });
+  assert.equal(validate(ok).ok, true, JSON.stringify(validate(ok).errors));
+  assert.deepEqual(ledgerViolations(ok).currency, []);
+
+  const cases = [
+    ['transfer_to_amount_missing', 'toAmount', () => ({ type: 'transfer', amount: sar(1000), accountId: 'rajhi', toAccountId: egpId })],
+    ['transfer_to_amount_mismatch', 'toAmount', (s) => {
+      s.accounts.push({ ...s.accounts[0], id: 'acc_x', name: 'تاني' });
+      return { type: 'transfer', amount: 5000, toAmount: 4000, accountId: egpId, toAccountId: 'acc_x' };
+    }],
+    ['holding_currency', 'accountId', () => ({ type: 'buy', amount: 5000, quantity: 5, accountId: egpId, holdingId: 'fundSar' })],
+    ['holding_currency', 'accountId', (s) => ({ type: 'profit', amount: 500, accountId: 'rajhi', holdingId: s.holdings[0].id })],
+    ['debt_currency', 'accountId', () => ({ type: 'lend', amount: 5000, accountId: egpId, debtId: 'debtSar' })],
+  ];
+  for (const [code, field, build] of cases) {
+    const s = twoCurrencyState();
+    const i = addTx(s, build(s));
+    const r = validate(s);
+    assert.equal(r.ok, false, code);
+    assert.deepEqual(r.errors.map((e) => e.path), [`transactions[${i}].${field}`], code);
+    assert.ok(r.errors.every((e) => e.ledger === true && e.currency === true && /[؀-ۿ]/.test(e.message)), code);
+    assert.ok(!r.errors.some((e) => !e.ledger), `${code}: tolerated by the store on load`);
+    assert.deepEqual(ledgerViolations(s).currency, [s.transactions[i].id], code);
+    assert.equal(txCurrencyIssue(s, s.transactions[i]).code, code);
+    assert.equal(parse(serialize(s, '2026-12-09T00:00:00.000Z')).ok, false, `${code}: a backup with it is refused`);
+  }
+  // the debt message names the debt, the holding message the investment
+  assert.match(txCurrencyIssue(ok, { type: 'lend', accountId: egpId, debtId: 'debtSar' }).message, /عملة الدين/);
+  assert.match(txCurrencyIssue(ok, { type: 'buy', accountId: egpId, holdingId: 'fundSar' }).message, /عملة الاستثمار/);
+});
+
+test('currencies: txCurrencyIssue: unknown references and free types are not its business; lookup maps work', () => {
+  const s = twoCurrencyState();
+  const egpId = s.accounts[0].id;
+  assert.equal(txCurrencyIssue(s, { type: 'buy', accountId: 'ghost', holdingId: 'fundSar' }), null);
+  assert.equal(txCurrencyIssue(s, { type: 'buy', accountId: egpId, holdingId: 'ghost' }), null);
+  assert.equal(txCurrencyIssue(s, { type: 'transfer', accountId: egpId, toAccountId: 'ghost', amount: 5 }), null);
+  for (const type of ['income', 'expense', 'zakat', 'charity', 'adjust']) assert.equal(txCurrencyIssue(s, { type, accountId: 'rajhi', amount: 5 }), null, type);
+  assert.equal(txCurrencyIssue(s, null), null);
+  assert.equal(txCurrencyIssue(null, { type: 'buy' }), null);
+  const lookup = { accounts: new Map(s.accounts.map((a) => [a.id, a])), holdings: new Map(s.holdings.map((h) => [h.id, h])), debts: new Map(s.debts.map((d) => [d.id, d])) };
+  assert.equal(txCurrencyIssue(s, { type: 'buy', accountId: egpId, holdingId: 'fundSar' }, lookup).code, 'holding_currency');
+  // an entity without a currency is in the base currency
+  delete s.holdings.find((h) => h.id === 'fundSar').currency;
+  assert.equal(txCurrencyIssue(s, { type: 'buy', accountId: egpId, holdingId: 'fundSar' }), null);
+  assert.equal(txCurrencyIssue(s, { type: 'buy', accountId: 'rajhi', holdingId: 'fundSar' }).code, 'holding_currency');
+});
+
+test('currencies: settingsPatchErrors: base and metal currencies must be catalog codes; fxRates entries valid', () => {
+  assert.deepEqual(settingsPatchErrors({ currency: 'SAR' }), []);
+  assert.deepEqual(settingsPatchErrors({ currency: 'USD' }).map((e) => e.path), ['currency']);
+  assert.deepEqual(settingsPatchErrors({ metalPricesCurrency: 'SAR' }), []);
+  assert.deepEqual(settingsPatchErrors({ metalPricesCurrency: 'gold' }).map((e) => e.path), ['metalPricesCurrency']);
+  assert.deepEqual(settingsPatchErrors({ fxRates: sarRates() }), []);
+  assert.deepEqual(settingsPatchErrors({ fxRates: {} }).map((e) => e.path), ['fxRates']);
+  assert.deepEqual(settingsPatchErrors({ fxRates: [...sarRates(), { date: '2026-12-08', currency: 'SAR', rate: -1 }] }).map((e) => e.path), ['fxRates[3]']);
+});
+
