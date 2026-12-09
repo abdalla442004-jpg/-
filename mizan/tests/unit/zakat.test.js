@@ -425,6 +425,24 @@ test('computeZakat: warnings for an unset hawl and wealth below the nisab', () =
   assert.match(z.warnings[1].message, /أقل من النصاب/);
   assert.equal(z.currentHawlKey, null);
   assert.equal(z.hawl.status, 'not_set');
+
+  // once the hawl date has passed, the message speaks about that date
+  const due = zf({ hawlStartDate: '2025-12-20' }); // due 2026-12-09 = today
+  due.account({ type: 'cash', openingBalance: egp(1000), openingDate: '2026-01-01' });
+  const zd = computeZakat(due.state, due.today);
+  assert.deepEqual(codes(zd), ['below_nisab']);
+  assert.match(zd.warnings[0].message, /في موعد الحول كان أقل من النصاب/);
+});
+
+test('computeZakat: real estate held for sale is zakatable at market value', () => {
+  const f = zf();
+  const plot = f.holding({
+    name: 'أرض للبيع', assetClass: 'real_estate', zakatablePct: 100, price: egp(300000),
+    openingQuantity: 1, openingCost: egp(250000), openingDate: '2025-01-01',
+  });
+  const item = byId(computeZakat(f.state, f.today), plot.id);
+  assert.equal(item.zakatable, egp(300000));
+  assert.match(item.note, /عروض تجارة/);
 });
 
 // ---------------------------------------------------------------------------

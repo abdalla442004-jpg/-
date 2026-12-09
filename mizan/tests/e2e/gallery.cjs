@@ -1,9 +1,10 @@
 // Screenshots gallery.html in 4 variants (390x844 / 1280x800, light / dark), plus modal + toast states.
 // Exits non-zero on any console/page error.
-const { startServer, openPage, shot, close, errorsOf } = require('./harness.cjs');
+const { startServer, openPage, shot, closeAll, errorsOf } = require('./harness.cjs');
 
 (async () => {
-  const { url } = await startServer(Number(process.env.PORT) || 5199);
+  const server = await startServer();
+  const url = server.url('').replace(/\/$/, '');
   let failed = 0;
   const variants = [
     ['mobile', { width: 390, height: 844 }],
@@ -48,7 +49,7 @@ const { startServer, openPage, shot, close, errorsOf } = require('./harness.cjs'
     console.error(e);
     failed += 1;
   } finally {
-    await close();
+    await closeAll();
   }
   console.log(failed ? `gallery e2e FAILED (${failed})` : 'gallery e2e OK');
   process.exit(failed ? 1 : 0);

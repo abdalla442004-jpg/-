@@ -1,0 +1,165 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { fixture, egp } from './_helpers.js';
+import { makeCategory } from '../../src/core/schema.js';
+import { computePurification } from '../../src/domain/purification.js';
+
+function deepFreeze(o) {
+  if (o && typeof o === 'object' && !Object.isFrozen(o)) {
+    Object.freeze(o);
+    for (const v of Object.values(o)) deepFreeze(v);
+  }
+  return o;
+}
+
+function base() {
+  const f = fixture({ today: '2026-12-09' });
+  const bank = f.account({ type: 'bank', name: 'بنك', openingBalance: egp(100000), openingDate: '2025-01-01' });
+  return { f, bank };
+}
+
+test('empty state: nothing to purify', () => {
+  const f = fixture();
+  assert.deepEqual(computePurification(f.state, f.today), { items: [], total: 0, paid: 0, remaining: 0 });
+});
+
+test('riba interest is disposed of in full; normal income is untouched', () => {
+  const { f, bank } = base();
+  f.tx({ type: 'income', amount: egp(10000), accountId: bank.id, categoryId: 'inc_salary', date: '2026-11-01' });
+  f.tx({ type: 'income', amount: egp(300), accountId: bank.id, categoryId: 'inc_interest', date: '2026-11-02' });
+  f.tx({ type: 'income', amount: egp(200), accountId: bank.id, categoryId: 'inc_interest', date: '2026-12-09' });
+  f.tx({ type: 'income', amount: egp(999), accountId: bank.id, categoryId: 'inc_interest', date: '2026-12-10' });
+  const r = computePurification(f.state, f.today);
+  assert.equal(r.items.length, 1);
+  const [it] = r.items;
+  assert.equal(it.kind, 'interest');
+  assert.equal(it.categoryId, 'inc_interest');
+  assert.equal(it.label, 'فوائد ربوية (للتخلص منها)');
+  assert.equal(it.base, egp(500), 'the interest dated after asOf is not counted yet');
+  assert.equal(it.pct, 100);
+  assert.equal(it.amount, egp(500));
+  assert.match(it.note, /لا بنية الصدقة/);
+  assert.equal(r.total, egp(500));
+  assert.equal(computePurification(f.state).total, egp(1499), 'no asOf -> everything');
+});
+
+test('each dispose category gets its own line', () => {
+  const { f, bank } = base();
+  const extra = makeCategory({ id: 'cat_late_fee', name: 'غرامات تأخير محصلة', kind: 'income', dispose: true }, f.env());
+  f.state.categories.push(extra);
+  f.tx({ type: 'income', amount: egp(300), accountId: bank.id, categoryId: 'inc_interest', date: '2026-11-02' });
+  f.tx({ type: 'income', amount: egp(120), accountId: bank.id, categoryId: extra.id, date: '2026-11-03' });
+  const r = computePurification(f.state, f.today);
+  assert.deepEqual(r.items.map((it) => [it.categoryId, it.amount]), [['inc_interest', egp(300)], [extra.id, egp(120)]]);
+  assert.equal(r.total, egp(420));
+});
+
+test('holding profits are purified by purificationPct; capital gains only when enabled', () => {
+  const { f, bank } = base();
+  const fund = f.holding({ name: 'صندوق أسهم', assetClass: 'equity_fund', price: egp(15), purificationPct: 2.5 });
+  f.tx({ type: 'buy', amount: egp(10000), accountId: bank.id, holdingId: fund.id, quantity: 1000, date: '2026-01-01' });
+  f.tx({ type: 'profit', amount: egp(1000), accountId: bank.id, holdingId: fund.id, date: '2026-06-01' });
+  f.tx({ type: 'sell', amount: egp(7000), accountId: bank.id, holdingId: fund.id, quantity: 500, date: '2026-09-01' }); // +2,000 realized
+  const r = computePurification(f.state, f.today);
+  assert.deepEqual(r.items, [{
+    kind: 'holding', holdingId: fund.id, label: 'صندوق أسهم', base: egp(1000), pct: 2.5, amount: egp(25),
+    income: egp(1000), gains: 0, note: r.items[0].note,
+  }]);
+  assert.match(r.items[0].note, /العوائد الموزعة/);
+  assert.equal(r.total, egp(25));
+
+  f.state.settings.purifyCapitalGains = true;
+  const withGains = computePurification(f.state, f.today);
+  assert.equal(withGains.items[0].base, egp(3000));
+  assert.equal(withGains.items[0].gains, egp(2000));
+  assert.equal(withGains.items[0].amount, egp(75));
+  assert.match(withGains.items[0].note, /الأرباح الرأسمالية/);
+  assert.equal(computePurification(f.state, '2026-07-01').items[0].amount, egp(25), 'sale after asOf ignored');
+});
+
+test('realized losses never reduce the purification of income', () => {
+  const { f, bank } = base();
+  f.state.settings.purifyCapitalGains = true;
+  const stock = f.holding({ name: 'سهم', assetClass: 'stock', price: egp(5), purificationPct: 4 });
+  f.tx({ type: 'buy', amount: egp(1000), accountId: bank.id, holdingId: stock.id, quantity: 100, date: '2026-01-01' });
+  f.tx({ type: 'profit', amount: egp(100), accountId: bank.id, holdingId: stock.id, date: '2026-03-01' });
+  f.tx({ type: 'sell', amount: egp(400), accountId: bank.id, holdingId: stock.id, quantity: 50, date: '2026-04-01' }); // -100 realized
+  const [it] = computePurification(f.state, f.today).items;
+  assert.equal(it.gains, 0);
+  assert.equal(it.base, egp(100));
+  assert.equal(it.amount, egp(4));
+});
+
+test('a non-compliant holding purifies all of its realized profit', () => {
+  const { f, bank } = base();
+  const bad = f.holding({ name: 'سهم بنك تقليدي', assetClass: 'stock', price: egp(12), shariaStatus: 'noncompliant' });
+  f.tx({ type: 'buy', amount: egp(1000), accountId: bank.id, holdingId: bad.id, quantity: 100, date: '2026-01-01' });
+  f.tx({ type: 'profit', amount: egp(80), accountId: bank.id, holdingId: bad.id, date: '2026-03-01' });
+  f.tx({ type: 'sell', amount: egp(600), accountId: bank.id, holdingId: bad.id, quantity: 50, date: '2026-05-01' }); // +100 realized
+  const r = computePurification(f.state, f.today);
+  const [it] = r.items;
+  assert.equal(it.pct, 100, 'even with purificationPct 0');
+  assert.equal(it.income, egp(80));
+  assert.equal(it.gains, egp(100), 'gains included even when purifyCapitalGains is off');
+  assert.equal(it.amount, egp(180));
+  assert.match(it.note, /غير متوافق/);
+});
+
+test('holdings without a percentage or without profit add nothing; archived ones still count', () => {
+  const { f, bank } = base();
+  const clean = f.holding({ name: 'صكوك', assetClass: 'sukuk', price: egp(100) });
+  f.tx({ type: 'buy', amount: egp(1000), accountId: bank.id, holdingId: clean.id, quantity: 10, date: '2026-01-01' });
+  f.tx({ type: 'profit', amount: egp(50), accountId: bank.id, holdingId: clean.id, date: '2026-03-01' });
+  f.holding({ name: 'بدون أرباح', assetClass: 'equity_fund', price: egp(10), purificationPct: 5, openingQuantity: 10, openingCost: egp(100), openingDate: '2026-01-01' });
+  const old = f.holding({ name: 'قديم', assetClass: 'equity_fund', price: egp(10), purificationPct: 10, archived: true });
+  f.tx({ type: 'buy', amount: egp(100), accountId: bank.id, holdingId: old.id, quantity: 10, date: '2025-02-01' });
+  f.tx({ type: 'profit', amount: egp(30), accountId: bank.id, holdingId: old.id, date: '2025-06-01' });
+  const r = computePurification(f.state, f.today);
+  assert.deepEqual(r.items.map((it) => [it.holdingId, it.amount]), [[old.id, egp(3)]]);
+});
+
+test('amounts round to the nearest piaster', () => {
+  const { f, bank } = base();
+  const fund = f.holding({ name: 'صندوق', assetClass: 'equity_fund', price: egp(10), purificationPct: 2.5 });
+  f.tx({ type: 'buy', amount: egp(100), accountId: bank.id, holdingId: fund.id, quantity: 10, date: '2026-01-01' });
+  f.tx({ type: 'profit', amount: 33333, accountId: bank.id, holdingId: fund.id, date: '2026-02-01' }); // 2.5% = 833.325
+  f.tx({ type: 'profit', amount: 1, accountId: bank.id, holdingId: fund.id, date: '2026-03-01' });
+  assert.equal(computePurification(f.state, f.today).items[0].amount, 833); // 33334 x 2.5% = 833.35
+  f.tx({ type: 'profit', amount: 6, accountId: bank.id, holdingId: fund.id, date: '2026-04-01' }); // 33340 x 2.5% = 833.5
+  assert.equal(computePurification(f.state, f.today).items[0].amount, 834);
+});
+
+test('paid counts only purification charity up to asOf; remaining never goes negative', () => {
+  const { f, bank } = base();
+  f.tx({ type: 'income', amount: egp(500), accountId: bank.id, categoryId: 'inc_interest', date: '2026-10-01' });
+  f.tx({ type: 'charity', amount: egp(200), accountId: bank.id, purification: true, date: '2026-10-05' });
+  f.tx({ type: 'charity', amount: egp(1000), accountId: bank.id, date: '2026-10-06' }); // personal sadaqa
+  f.tx({ type: 'charity', amount: egp(150), accountId: bank.id, purification: true, date: '2026-12-20' });
+  const r = computePurification(f.state, f.today);
+  assert.equal(r.total, egp(500));
+  assert.equal(r.paid, egp(200));
+  assert.equal(r.remaining, egp(300));
+  const later = computePurification(f.state, '2026-12-31');
+  assert.equal(later.paid, egp(350));
+  assert.equal(later.remaining, egp(150));
+  f.tx({ type: 'charity', amount: egp(400), accountId: bank.id, purification: true, date: '2026-12-25' });
+  const over = computePurification(f.state, '2026-12-31');
+  assert.equal(over.paid, egp(750));
+  assert.equal(over.remaining, 0);
+});
+
+test('computePurification does not mutate the state', () => {
+  const { f, bank } = base();
+  f.state.settings.purifyCapitalGains = true;
+  const fund = f.holding({ name: 'صندوق', assetClass: 'equity_fund', price: egp(15), purificationPct: 3 });
+  f.tx({ type: 'buy', amount: egp(1000), accountId: bank.id, holdingId: fund.id, quantity: 100, date: '2026-01-01' });
+  f.tx({ type: 'profit', amount: egp(100), accountId: bank.id, holdingId: fund.id, date: '2026-02-01' });
+  f.tx({ type: 'income', amount: egp(50), accountId: bank.id, categoryId: 'inc_interest', date: '2026-02-02' });
+  f.tx({ type: 'charity', amount: egp(10), accountId: bank.id, purification: true, date: '2026-02-03' });
+  const before = JSON.stringify(f.state);
+  deepFreeze(f.state);
+  const r = computePurification(f.state, f.today);
+  assert.equal(JSON.stringify(f.state), before);
+  assert.equal(r.total, egp(53));
+  assert.equal(r.remaining, egp(43));
+});

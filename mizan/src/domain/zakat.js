@@ -33,6 +33,7 @@ const NOTE = {
   gold: 'ذهب للادخار أو الاستثمار: يُزكّى بقيمته السوقية.',
   silver: 'فضة للادخار أو الاستثمار: تُزكّى بقيمتها السوقية.',
   realEstate: 'عقار للسكن أو الإيجار: الزكاة في الإيجار المدخر فقط، وهو محسوب ضمن أرصدة حساباتك. لو العقار معروض للبيع اجعل نسبة الزكاة 100%.',
+  realEstateForSale: 'عقار معروض للبيع (عروض تجارة): يُزكّى بقيمته السوقية كل حول.',
   zeroPct: 'نسبة الزكاة المحددة لهذا الاستثمار 0%، فلا يدخل في وعاء الزكاة. راجع النسبة لو تغيّر الغرض منه.',
   partialPct: 'يُحسب جزء من القيمة فقط حسب نسبة الأصول الزكوية التي حددتها لهذا الاستثمار.',
   noPrice: 'لا يوجد سعر حالي لهذا الاستثمار، فحسبنا قيمته بتكلفة الشراء. حدّث السعر لتكون الحسبة أدق.',
@@ -146,6 +147,7 @@ function holdingNote(assetClass, pct, jewelry, jewelryZakatable, priceKnown) {
   if (jewelry) note = jewelryZakatable ? NOTE.jewelryZakatable : NOTE.jewelryExempt;
   else if (pct <= 0) note = assetClass === 'real_estate' ? NOTE.realEstate : NOTE.zeroPct;
   else if (pct < 100) note = NOTE.partialPct;
+  else if (assetClass === 'real_estate') note = NOTE.realEstateForSale;
   else if (assetClass === 'gold') note = NOTE.gold;
   else if (assetClass === 'silver') note = NOTE.silver;
   return joinNotes(note, priceKnown ? '' : NOTE.noPrice);
@@ -234,8 +236,8 @@ function debtItems(state, date, settings) {
         id: debt.id,
         label: `دين لـ ${person}`,
         value: outstanding,
-        pct: (deductible / outstanding) * 100,
-        zakatable: -deductible,
+        pct: (deductible * 100) / outstanding,
+        zakatable: deductible > 0 ? -deductible : 0, // never -0
         note: debtNote(debt, deductible, outstanding),
       });
     }
@@ -257,7 +259,7 @@ function zakatBase(state, date, hawlKey) {
   const investments = sum(holdings);
   const receivablesTotal = sum(receivables);
   const gross = cash + investments + receivablesTotal;
-  const deductionsTotal = -sum(deductions);
+  const deductionsTotal = deductions.reduce((s, it) => s - it.zakatable, 0);
   return {
     items: [...accounts, ...holdings, ...receivables, ...deductions],
     totals: {
@@ -320,7 +322,9 @@ function zakatWarnings(settings, nisab, hawl, aboveNisab, asOf) {
   if (!nisab.missingPrice && !aboveNisab) {
     warnings.push({
       code: 'below_nisab',
-      message: 'صافي أموالك الزكوية أقل من النصاب حاليًا: لا زكاة عليك ما دام أقل من النصاب في موعد الحول.',
+      message: hawl.status === 'due'
+        ? 'صافي أموالك الزكوية في موعد الحول كان أقل من النصاب: لا زكاة عليك عن هذا الحول.'
+        : 'صافي أموالك الزكوية أقل من النصاب حاليًا: لا زكاة عليك ما دام أقل من النصاب في موعد الحول.',
     });
   }
   return warnings;
