@@ -22,9 +22,9 @@ import { openInvestTxForm, openMetalPricesForm } from '../forms/investTxForm.js'
 const HORIZON_WORD = { short: 'قصير', medium: 'متوسط', long: 'طويل' };
 const KIND_ICON = { debt: 'handshake', zakat: 'moon', recurring: 'repeat', purification: 'shield' };
 const STEPS = [
-  { id: 'emergency', label: 'صندوق الطوارئ', icon: 'shield' },
+  { id: 'emergency', label: 'الطوارئ', icon: 'shield' },
   { id: 'goal', label: 'الأهداف', icon: 'target' },
-  { id: 'long', label: 'استثمار طويل الأجل', icon: 'trendingUp' },
+  { id: 'long', label: 'طويل الأجل', icon: 'trendingUp' },
 ];
 
 const baseOf = (ctx) => (isCurrencyCode(ctx.state.settings?.currency) ? ctx.state.settings.currency : 'EGP');
@@ -290,7 +290,7 @@ function executeAction(ctx, action) {
       const go = (account) => openTxForm(ctx, {
         type: 'transfer',
         prefill: {
-          amount: step.amount, accountId: step.accountId || undefined, toAccountId: account.id, note: noteFor(action),
+          type: 'transfer', amount: step.amount, accountId: step.accountId || undefined, toAccountId: account.id, note: noteFor(action),
         },
         onSaved: next,
       });
@@ -355,7 +355,7 @@ function actionCard(ctx, action, index) {
     h('div.plan-action-amount', amountText(action.amount, { tone: 'neutral', big: true }),
       h('span.muted.small', 'بالعملة الأساسية'))),
   h('div.plan-profit',
-    h('div.plan-profit-item', h('span.muted.small', 'عائد متوقع'), h('strong', `~${pct(action.expectedReturnPct, 1)} سنويًا`)),
+    h('div.plan-profit-item', h('span.muted.small', 'عائد متوقع'), h('strong', `${pct(action.expectedReturnPct, 1)} سنويًا`)),
     h('div.plan-profit-item', h('span.muted.small', 'ربح متوقع شهريًا'), h('strong', money(safe(action.expectedMonthlyProfit), { currency: base }))),
     h('div.plan-profit-item', h('span.muted.small', 'ربح متوقع سنويًا'), h('strong', money(safe(action.expectedAnnualProfit), { currency: base })))),
   h('p.plan-reason', action.reason),
@@ -389,7 +389,7 @@ function summaryCard(ctx, plan) {
       h('div', h('div.plan-sum-label', plan.mode === 'idle' ? 'اللي هنوزّعه' : 'المبلغ اللي هتوزّعه'), amountText(s.allocated, { tone: 'neutral', big: true, currency: base })),
       h('div', h('div.plan-sum-label', 'ربح متوقع في الشهر'), amountText(safe(s.expectedMonthlyProfit), { tone: 'neutral', big: true, currency: base })),
       h('div', h('div.plan-sum-label', 'ربح متوقع في السنة'), amountText(safe(s.expectedAnnualProfit), { tone: 'neutral', big: true, currency: base })),
-      h('div', h('div.plan-sum-label', 'متوسط العائد المتوقع'), h('span.plan-sum-pct', `~${pct(s.blendedReturnPct, 1)}`))),
+      h('div', h('div.plan-sum-label', 'متوسط العائد المتوقع'), h('span.plan-sum-pct', pct(s.blendedReturnPct, 1)))),
   }, h('p.plan-sum-note', 'كل الأرقام دي متوقعة مش مضمونة: بتتغير مع أرباح الجهات الفعلية.'));
 }
 
@@ -474,7 +474,7 @@ export const view = {
       return root;
     }
 
-    root.append(liquidityPicture(ctx, liq), waterfall());
+    root.append(liquidityPicture(ctx, liq), h('div.stack-sm', waterfall(), h('p.muted.small.plan-wf-note', 'بنكمّل صندوق الطوارئ الأول، وبعدها أهدافك، والباقي استثمار طويل الأجل.')));
 
     if (manual) root.append(manualForm(ctx, vs));
 

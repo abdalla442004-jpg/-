@@ -136,12 +136,21 @@ state = {
   makeRecurring|makeZakatRecord|makeSnapshot(data, env)`, `migrate(raw)`, `validateState(state) → {ok, errors, warnings}`.
   `env = { uid, now (ISO timestamp), today (ISO date) }`.
 - `ledger.js`: `END_OF_TIME`, `indexById`, `sortTransactions`, `txAccountDeltas`, `accountBalances(state, asOf)`,
-  `accountBalance`, `resolveAccountBucket`, `resolveHoldingBucket`, `resolveHoldingPrice(holding, settings, asOf)`,
-  `holdingPositions(state, asOf) → {[id]: Position}`, `debtBalances(state, asOf)`, `netWorth(state, asOf)`,
+  `accountBalance`, `activeGoalIds(state) → Set` (ids of non-archived goals), `resolveAccountBucket(account, activeGoalIds?)`,
+  `resolveHoldingBucket(holding, activeGoalIds?)` (a `goalId` makes the bucket 'goal' only while that goal is active when the
+  set is passed; a link to an archived or deleted goal falls back to the account/holding's own bucket; liquidity and
+  portfolio pass `activeGoalIds(state)`), `resolveHoldingPrice(holding, settings, asOf)` (asOf before END_OF_TIME: the
+  latest quote dated ≤ asOf among `holding.priceDate`/`price` and `holding.prices`, so a back-dated history quote never
+  overrides a newer current price), `holdingPositions(state, asOf) → {[id]: Position}` (same-day trades of a holding replay
+  buys first, then profits, then sells, matching `validateState`), `debtBalances(state, asOf)`, `netWorth(state, asOf)`,
   `txGroup`, `summarizeRange(state, from, to)`, `monthlySummary(state, key)`, `firstActivityDate`,
   `averageMonthlyExpenses(state, asOf, months) → {amount, monthsUsed, source, months}`, `filterTransactions(state, filters)`.
-  Position = `{ holdingId, quantity, costBasis, avgCost, realizedGain, income, invested, proceeds, price, value,
-  unrealizedGain, firstDate, lastDate, events: [{date, amount}] }` (events: negative = money put in).
+  Position = `{ holdingId, quantity, costBasis, avgCost, realizedGain, realizedGainGross, income, invested, proceeds, price,
+  value, unrealizedGain, firstDate, lastDate, events: [{date, amount}] }` (events: negative = money put in;
+  realizedGain = net result of every sale; realizedGainGross = Σ profits of the profitable sales only, losses never net it).
+  `averageMonthlyExpenses`: spending paid from goal money (tx.goalId set, or its account linked to a goal) is left out;
+  with no usable month and no estimate, the current month is scaled to a full month only once ≥ 7 days of it have been
+  tracked (from the first recorded activity), else source 'none'.
 
 ## 6. Domain modules to implement (`src/domain/*`)
 
@@ -170,11 +179,23 @@ totalReturn = unrealized + realized + income; totalReturnPct = totalReturn / inv
 0 if none). XIRR events = position.events + terminal value at asOf (if value > 0).
 
 ### 6.2 `zakat.js`
-Rules (§11): zakatable = all account balances (cash is zakatable regardless of account type) + holdings
+Rules (§11): zakatable = all positive account balances (cash is zakatable regardless of account type) + holdings
 (value × zakatablePct/100; personal-use jewelry `isPersonalJewelry` counts only when settings.zakatJewelry === 'zakatable')
-+ collectible receivables (owed_to_me, not closed, collectible) − deductions (if settings.zakatDeductDebts: amounts the user owes
-that are due within 12 months of asOf: installments with dueDate ≤ asOf+365 days minus what is already paid, or the
-outstanding of debts without installments whose dueDate is null or ≤ asOf+365). Negative values never reduce below 0.
++ collectible receivables (owed_to_me, not closed, collectible) − deductions:
+- always: purification money not given away yet (`computePurification(state, date).remaining`: riba interest and the
+  impermissible share of investment profits is not the user's property, so it is never zakatable), one item
+  `{ kind: 'deduction', id: 'purification', ... }`;
+- if settings.zakatDeductDebts: negative account balances (overdraft, credit card: a debt due now; item kind 'deduction',
+  id = account id; with the setting off they stay listed as 'account' items at 0), amounts the user owes that are due
+  within 12 months of asOf (installments with dueDate ≤ asOf+365 days minus what is already paid, or the outstanding of
+  debts without installments whose dueDate is null or ≤ asOf+365), and the unpaid zakat of saved hawls that ended before
+  the valuation date (id = record id).
+Only the final net is floored at 0 (`net = max(0, gross − deductions)`).
+Zakat payments and hawls: a zakat tx tagged with a hawl (`hawlKey`) pays that hawl. An untagged one (recurring rule, quick
+entry) pays, oldest first, the saved hawls with zakat left that had started before it was paid (a record without
+`hawlStart`: up to 365 days before its end), split across them, then the open hawl (settings.hawlStartDate, not saved yet)
+when paid after it started (an advance); the rest stays with the last hawl it paid; a payment made before any hawl started
+pays none. Zakat paid in advance for the hawl being valued is added back to the accounts it left.
 ```js
 nisabInfo(settings) → { basis, grams, pricePerGram, value, missingPrice }   // gold: 85 × gold24; silver: 595 × silver
 zakatRate(settings) → pct                                                   // hijri 2.5, gregorian 2.577
@@ -187,23 +208,31 @@ computeZakat(state, asOf) → {
   aboveNisab, due,                      // due = aboveNisab ? percentOf(net, rate) : 0
   hawl: hawlInfo,
   currentHawlKey,                       // hawl.dueDate or null
-  paidCurrent,                          // Σ zakat txs with hawlKey === currentHawlKey
+  paidCurrent,                          // zakatPaidFor(state, currentHawlKey, asOf) (tagged + attributed untagged payments)
   remainingCurrent,                     // max(0, due − paidCurrent) (estimate until the hawl is closed)
   records: [{ record, paid, remaining }],   // saved records, newest first
   unpaidRecordsTotal,
   warnings: [{ code: 'missing_price'|'stale_price'|'hawl_not_set'|'below_nisab', message }],   // stale: metalPricesUpdatedAt older than 7 days
 }
 buildZakatRecord(state, asOf, env) → ZakatRecord   // snapshot for closing the current hawl (uses balances as of min(asOf, dueDate))
-zakatPaidFor(state, hawlKey) → minor
-suggestHawlStart(state, asOf) → ISO|null           // earliest snapshot month whose netWorth >= nisab value, else asOf if current net >= nisab, else null
+zakatPaidFor(state, hawlKey, asOf = END_OF_TIME) → minor   // payments dated <= asOf attributed to that hawl (rules above)
+suggestHawlStart(state, asOf) → ISO|null           // earliest snapshot date (<= asOf; undated: start of its month) whose zakatable
+                                                   // net (the computeZakat base) >= nisab, else asOf if today's net >= nisab, else null
 ```
+`below_nisab` wording: hawl due → no zakat for this hawl; hawl not set → the hawl starts on the day the wealth reaches the
+nisab; running hawl → states the applied Hanafi view (nisab at the start and end of the hawl) and the majority view (the
+hawl lapses whenever the wealth falls below the nisab and restarts when it reaches it again). A record built below the
+nisab notes that the hawl lapses and a new one starts only when the wealth reaches the nisab again.
 
 ### 6.3 `purification.js`
 ```js
 computePurification(state, asOf) → {
-  items: [{ kind: 'interest'|'holding', holdingId?, label, base, pct, amount }],
+  items: [{ kind: 'interest'|'holding', holdingId?, label, base, pct, amount, needsPct? }],
   // interest: Σ income txs in categories with dispose:true (100% to dispose)
-  // holding:  profit income × purificationPct/100 (+ realized gains × pct when settings.purifyCapitalGains)
+  // holding:  profit income × purificationPct/100 (+ realized gains × pct when settings.purifyCapitalGains); gains =
+  //           Position.realizedGainGross (a later loss never shrinks what an earlier sale made due); noncompliant: 100%
+  //           of income and gains; purificationPct null (unknown, unlike a declared 0) with profits → an item
+  //           { pct: null, amount: 0, needsPct: true } asking for the percentage
   total, paid,            // paid = Σ charity txs with purification:true
   remaining,              // max(0, total − paid)
 }
@@ -211,7 +240,7 @@ computePurification(state, asOf) → {
 
 ### 6.4 `debts.js`
 ```js
-buildInstallments({ total, count, firstDueDate, frequency: 'monthly'|'weekly' }, uid) → [{id, dueDate, amount}]  // exact split, last absorbs remainder via allocateProportional
+buildInstallments({ total, count, firstDueDate, frequency: 'monthly'|'weekly' }, uid) → [{id, dueDate, amount}]  // exact split within 1 piaster; the extra piasters go to the last installments
 computeDebts(state, asOf) → {
   items: [{ debt, principal, repaid, outstanding, progressPct,
             schedule: [{ id, dueDate, amount, paid, remaining, status: 'paid'|'partial'|'overdue'|'due_soon'|'upcoming' }],   // repayments applied in dueDate order; due_soon = within 30 days
@@ -221,13 +250,16 @@ computeDebts(state, asOf) → {
   upcoming: [{ debt, date, amount, overdue }],        // next 30 days + overdue, both directions, sorted
 }
 ```
-A debt with no installments uses `dueDate` as a single due point for its outstanding amount.
+A debt with no installments uses `dueDate` as a single due point for its outstanding amount. A schedule whose installments
+add up to more than the principal is trimmed to the principal (the excess comes off the last installments), so a debt
+repaid in full never shows overdue installments.
 
 ### 6.5 `goals.js`
 ```js
 horizonFor(monthsLeft) → 'short'|'medium'|'long'          // <=12, <=36, else
 computeGoals(state, asOf) → [{ goal, current, remaining, progressPct, monthsLeft (null if no date),
-  monthlyRequired, horizon, status: 'done'|'overdue'|'on_track'|'behind'|'no_date', linkedAccounts, linkedHoldings }]
+  monthlyRequired (0 when nothing remains; null when there is no target date), horizon,
+  status: 'done'|'overdue'|'on_track'|'behind'|'no_date', linkedAccounts, linkedHoldings }]
   // on_track if current >= targetAmount × elapsed/total × 0.9 (elapsed from goal.createdAt date to asOf, total to targetDate)
   // sorted: priority asc, then targetDate asc; archived excluded
 ```
@@ -238,13 +270,17 @@ getBudgetAmount(state, monthKey, categoryId) → minor|null    // month override
 computeBudget(state, monthKey, asOf) → { month, items: [{ category, budget, spent, remaining, pct,
   status: 'ok'|'warning'|'over' }],        // only categories with a budget; warning >= 80%
   totals: { budget, spent, remaining, pct }, unbudgetedSpent, daysLeft, dailyAllowance }
-suggestBudget(state, asOf) → { [catId]: minor }   // avg of last 3 complete months per expense category, rounded up to 50 EGP; omit zeros
+suggestBudget(state, asOf) → { [catId]: minor }   // avg of last 3 complete months per expense category, rounded up to 50 EGP; omit zeros;
+                                                   // the first tracked month is skipped when tracking started after its 5th day (partial)
 rule503020(incomeMinor) → { needs, wants, savings }
 ```
 
 ### 6.7 `recurring.js`
 ```js
-nextOccurrence(dateISO, rule) → ISO          // weekly: +7×interval days; monthly: addMonths with anchor = day of rule.startDate; yearly: +12×interval months
+nextOccurrence(dateISO, rule) → ISO          // weekly: +7×interval days; monthly: addMonths with anchor day; yearly: +12×interval months
+                                             // anchor = day of rule.nextDate when valid (moving nextDate moves the schedule), except
+                                             // a month-end nextDate that was clamped from a later startDate day keeps the startDate day;
+                                             // else day of rule.startDate
 dueOccurrences(rule, asOf, max = 24) → ISO[] // from rule.nextDate while <= asOf and (no endDate or <= endDate); [] if inactive
 pendingRecurring(state, asOf) → [{ rule, date }]           // all due occurrences, oldest first
 upcomingRecurring(state, asOf, days = 30) → [{ rule, date, amount }]   // occurrences after asOf within N days
@@ -278,7 +314,12 @@ Rules:
   roundMinor(avg × cycleFraction × (1 + operatingBufferPct/100))); minTarget = percentOf(avg, minOperatingPct).
 - obligations (due within 30 days of asOf, or overdue): i_owe debt installments/due amounts still unpaid (from
   `computeDebts`), zakat `remainingCurrent` when the hawl is due/overdue or due within 30 days, plus unpaid zakat
-  records, and **yearly** recurring expenses due within 30 days (monthly ones are already in the average).
+  records, and recurring outflows due within 30 days: expense and charity rules only when **yearly** (monthly/weekly ones
+  are already in the average), repay_out and zakat rules at any frequency (never in the average; a repay_out rule whose
+  debt has a dated schedule is already counted, and the occurrences of one debt together never reserve more than its
+  outstanding). A recurring item's label is `name (frequency label)`.
+- `operating`/`emergency`/`idle` resolve buckets with `activeGoalIds(state)`: money linked to an archived goal is counted
+  in its own bucket again.
 - idle.amount = max(0, available − target − obligations.total); deficit = max(0, target + obligations.total − available).
   If `needsEstimate`, idle.amount = 0 (never call everything idle before we know the user's spending).
 - idle.byAccount: take the idle amount from operating accounts with the largest balances first (bank and wallet
@@ -333,10 +374,12 @@ computeInsights(state, asOf, d?) → [{ id, severity: 'danger'|'warning'|'info'|
 idle money (> minActionAmount) with monthly lost profit; liquidity deficit; emergency fund coverage; savings rate vs
 target (current month, after day 20 or previous month); budget overruns; zakat due/overdue/approaching (≤30 days)
 and hawl not set; missing/stale metal prices; maturities ≤ 14 days; rebalance needed; noncompliant holdings
-(danger, advise exit and purification); purification remaining > 0; debts overdue/due ≤ 7 days; recurring pending;
+(danger: exiting is required, give away the impermissible returns and keep the capital); purification remaining > 0;
+a holding with profits and no purification percentage (`purification-pct-missing`, info, action route investments with
+`{ holdingId }`); debts overdue/due ≤ 7 days; recurring pending;
 backup reminder (lastBackupAt older than backupReminderDays, or never with ≥ 20 transactions); Ramadan
-(Hijri month 9) zakat al-fitr reminder; no transactions in the last 3 days (gentle nudge); positive "all good" when
-nothing else.
+(Hijri month 9) zakat al-fitr reminder (for yourself and everyone you support, before the Eid prayer); no transactions
+in the last 3 days (gentle nudge); positive "all good" when nothing else.
 
 ### 6.13 `derive.js`
 ```js
@@ -534,11 +577,17 @@ next step. Never show raw ids or English to the user.
   companies with impermissible core business. Recommended vehicles are the `ASSET_CLASSES` keys with status 'compliant'.
 - Profit-sharing returns are always called "متوقع" (expected), never guaranteed.
 - Zakat: nisab = 85 g of 24K gold (default) or 595 g silver; rate 2.5% per Hijri year (2.577% when the user chooses the
-  Gregorian year); all cash and cash-like holdings are zakatable; trade/investment gold & silver at market value;
+  Gregorian year); all cash and cash-like holdings are zakatable, except riba interest and impermissible profit waiting
+  to be given away (not owned: deducted from the base, always); trade/investment gold & silver at market value;
   personal jewelry per the user's madhhab setting (default: exempt, majority view); stocks/funds by `zakatablePct`
-  (default 100% as a precaution; the user may lower it to the company's zakatable-asset ratio for long-term holdings);
-  personal-use/rental real estate 0% (rent saved is already cash); collectible receivables included; debts due within
-  the year deducted (setting); zakat is due only if net ≥ nisab on the hawl date.
+  (default 100% as a precaution; for long-term holdings the user may lower it to the company's zakatable-asset ratio,
+  IIFA resolutions 28 (3/4) and 120 (3/13); 0% when the company or fund pays the zakat itself); a business share by its
+  zakatable assets only (cash, stock at market value, collectible receivables, minus its near debts; no zakat on
+  equipment and premises); real estate bought with the intent to trade (resell for profit) at market value (100%) even
+  before it is offered for sale, personal-use/rental real estate 0% (rent saved is already cash); collectible
+  receivables included; debts due within the year, negative balances (overdraft, card) and unpaid zakat of earlier hawls
+  deducted (setting); zakat is due only if net ≥ nisab on the hawl date; a hawl that ends below the nisab lapses and a
+  new one starts when the wealth reaches the nisab again.
 - Riba interest received is not income: it is tracked separately (`dispose` category) and must be given away to
   public-benefit causes without intending reward; purification of stock income by `purificationPct`.
 - Debts: documented (Al-Baqarah 2:282); qard hasan has no increase; murabaha/installment purchases are fine at a fixed
@@ -649,7 +698,8 @@ INDICATIVE_FX = { SAR: 14.33, asOf: '2026-12-07' } // NBE ~14.28 buy / 14.38 sel
   currency effect is part of the return; say so in a comment).
 - `zakat`: every zakatable item converted to base at the hawl date (AAOIFI: valued on the day zakat falls due at that day's
   rate); nisab = 85 g × gold24 (or 595 g × silver) converted from `metalPricesCurrency` to base; records store `currency`;
-  zakat paid toward a hawl = zakat transactions with that `hawlKey`, each converted into the record currency at its own date.
+  zakat paid toward a hawl = zakat transactions attributed to it (§6.2: tagged with its `hawlKey`, or untagged and allocated
+  oldest hawl first), each converted into the record currency at its own date.
   Breakdown items show native amount + currency + base value.
 - `purification`: amounts to dispose are owed in the currency they were earned in (riba interest in the account currency,
   holding purification in the holding currency): track `due` and `disposed` **per currency**. A disposal (charity with

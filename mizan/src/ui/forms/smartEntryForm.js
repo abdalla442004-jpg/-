@@ -154,8 +154,8 @@ export function openSmartEntry(ctx, { text, editor } = {}) {
     if (!dict) {
       dict = createDictation(claude.dictation, {});
     }
-    const btn = h('button.btn.btn-soft.btn-md.assistant-mic', { type: 'button', ariaLabel: 'إملاء صوتي', ariaPressed: dict.listening ? 'true' : 'false' },
-      icon('mic' in {} ? 'mic' : 'sparkles', { size: 18 }), h('span.btn-label', dict.listening ? 'بيسمعك… اضغط للإيقاف' : 'قولها بصوتك'));
+    const btn = h('button.btn.btn-soft.btn-md.assistant-mic', { type: 'button', ariaLabel: 'إملاء صوتي', attrs: { 'aria-pressed': dict.listening ? 'true' : 'false' } },
+      h('span.emoji', { 'aria-hidden': 'true' }, '🎤'), h('span.btn-label', dict.listening ? 'بيسمعك… اضغط للإيقاف' : 'قولها بصوتك'));
     dict.set({
       onState: (on) => {
         btn.classList.toggle('is-listening', on);
@@ -230,7 +230,7 @@ export function openSmartEntry(ctx, { text, editor } = {}) {
           button('شيل', { variant: 'ghost', size: 'sm', icon: 'x', onClick: () => { drafts = drafts.filter((x) => x !== item); if (!drafts.length) { phase = 'input'; } paint(); } }),
         ],
       }))),
-      h('div.form-actions',
+      h('div.form-actions.assistant-entry-actions',
         button(n > 1 ? `حفظ الكل (${digitize(String(n))})` : 'حفظ', { variant: 'primary', icon: 'check', onClick: saveAll }),
         button('عدّل الكلام', { variant: 'secondary', onClick: () => { phase = 'input'; notice = null; paint(); } }),
         button('إلغاء', { variant: 'ghost', onClick: () => handle.close() })));

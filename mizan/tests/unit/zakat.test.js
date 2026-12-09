@@ -175,41 +175,74 @@ test('computeZakat: full breakdown, totals and amount due', () => {
   assert.equal(z.asOf, '2026-12-09');
   assert.equal(z.valuationDate, '2026-12-09');
   assert.deepEqual(z.items.map((it) => it.kind), [
-    'account', 'account', 'account', 'account', 'account',
+    'account', 'account', 'account', 'account',
     'holding', 'holding', 'holding', 'holding', 'holding',
     'receivable', 'receivable',
-    'deduction', 'deduction', 'deduction',
+    'deduction', 'deduction', 'deduction', 'deduction',
   ]);
   assert.deepEqual(z.totals, {
     cash: egp(21000 + 389000 + 100000 + 1000),
     investments: egp(105000 + 2000 + 50000),
     receivables: egp(4000),
     gross: egp(672000),
-    deductions: egp(14000),
-    net: egp(658000),
+    deductions: egp(500 + 12000 + 2000),
+    net: egp(657500),
   });
   assert.deepEqual(z.nisab, nisabInfo(s.f.state.settings));
   assert.equal(z.rate, 2.5);
   assert.equal(z.aboveNisab, true);
-  assert.equal(z.due, egp(16450));
+  assert.equal(z.due, egp(16437.5));
   assert.deepEqual(codes(z), []);
 });
 
-test('computeZakat: every account counts, negative balances count as 0', () => {
+test('computeZakat: every account counts; a negative balance is a debt due now, deducted from the base', () => {
   const s = fullScenario();
   const z = computeZakat(s.f.state, s.f.today);
   const bank = byId(z, s.bank.id);
   assert.deepEqual(bank, { kind: 'account', id: s.bank.id, label: 'بنك مصر', value: egp(389000), pct: 100, zakatable: egp(389000), note: '' });
   assert.equal(byId(z, s.savings.id).zakatable, egp(100000), 'emergency savings are zakatable too');
   const wallet = byId(z, s.wallet.id);
-  assert.equal(wallet.value, egp(-500));
-  assert.equal(wallet.zakatable, 0);
-  assert.equal(wallet.pct, 0);
+  assert.equal(wallet.kind, 'deduction');
+  assert.equal(wallet.label, 'محفظة');
+  assert.equal(wallet.value, egp(500));
+  assert.equal(wallet.pct, 100);
+  assert.equal(wallet.zakatable, -egp(500));
   assert.match(wallet.note, /بالسالب/);
+  assert.match(wallet.note, /دين مستحق الآن/);
   assert.equal(byId(z, s.oldEmpty.id), undefined, 'archived and empty');
   assert.equal(byId(z, s.notYet.id), undefined, 'opened after the valuation date');
   assert.equal(byId(z, s.oldSafe.id).zakatable, egp(1000));
   assert.match(byId(z, s.oldSafe.id).note, /مؤرشف/);
+
+  // not deducting debts: the negative balance stays listed at 0
+  s.f.state.settings.zakatDeductDebts = false;
+  const off = byId(computeZakat(s.f.state, s.f.today), s.wallet.id);
+  assert.equal(off.kind, 'account');
+  assert.equal(off.value, egp(-500));
+  assert.equal(off.pct, 0);
+  assert.equal(off.zakatable, 0);
+  assert.match(off.note, /لا يُخصم/);
+});
+
+test('computeZakat: an overdraft or credit card balance lowers the base like any debt due now', () => {
+  // silver nisab: 595 g x 78 = 46,410
+  const f = zf({ nisabBasis: 'silver', metalPrices: { ...PRICES, silver: egp(78) }, hawlStartDate: '2025-12-20' });
+  f.account({ type: 'bank', name: 'جاري', openingBalance: egp(100000), openingDate: '2025-01-01' });
+  const card = f.account({ type: 'other', name: 'بطاقة ائتمان', openingBalance: 0, openingDate: '2025-01-01' });
+  f.tx({ type: 'expense', amount: egp(30000), accountId: card.id, categoryId: 'exp_shopping', date: '2026-11-20' });
+  const z = computeZakat(f.state, f.today);
+  assert.equal(z.hawl.status, 'due');
+  assert.equal(z.totals.cash, egp(100000));
+  assert.equal(z.totals.deductions, egp(30000));
+  assert.equal(z.totals.net, egp(70000));
+  assert.equal(z.due, egp(1750));
+  assert.equal(byId(z, card.id).zakatable, -egp(30000));
+
+  f.state.settings.zakatDeductDebts = false;
+  const off = computeZakat(f.state, f.today);
+  assert.equal(off.totals.deductions, 0);
+  assert.equal(off.totals.net, egp(100000));
+  assert.equal(off.due, egp(2500));
 });
 
 test('computeZakat: holdings by zakatablePct, real estate and jewelry notes, labels', () => {
@@ -233,7 +266,11 @@ test('computeZakat: holdings by zakatablePct, real estate and jewelry notes, lab
   assert.equal(flat.label, 'شقة التجمع (عقار)');
   assert.equal(flat.value, egp(2000000));
   assert.equal(flat.zakatable, 0);
-  assert.match(flat.note, /عقار للسكن أو الإيجار: الزكاة في الإيجار المدخر فقط/);
+  // the test is the intent at purchase (trade), not whether it is offered for sale
+  assert.match(flat.note, /لم تشتره بنية التجارة/);
+  assert.match(flat.note, /الإيجار المدخر/);
+  assert.match(flat.note, /اجعل نسبة الزكاة 100%/);
+  assert.doesNotMatch(flat.note, /معروض للبيع/);
 
   const stock = byId(z, s.stock.id);
   assert.equal(stock.pct, 40);
@@ -432,6 +469,21 @@ test('computeZakat: warnings for an unset hawl and wealth below the nisab', () =
   const zd = computeZakat(due.state, due.today);
   assert.deepEqual(codes(zd), ['below_nisab']);
   assert.match(zd.warnings[0].message, /في موعد الحول كان أقل من النصاب/);
+  assert.match(z.warnings[1].message, /يبدأ حولك من اليوم الذي تبلغ فيه أموالك النصاب/);
+});
+
+test('computeZakat: below the nisab mid-hawl, the message names both views on the hawl', () => {
+  const f = zf(); // running, due 2026-12-21
+  f.account({ type: 'cash', openingBalance: egp(1000), openingDate: '2026-01-01' });
+  const z = computeZakat(f.state, f.today);
+  assert.equal(z.hawl.status, 'running');
+  assert.deepEqual(codes(z), ['below_nisab']);
+  const msg = z.warnings[0].message;
+  assert.match(msg, /الحنفية/);
+  assert.match(msg, /أول الحول وآخره/);
+  assert.match(msg, /جمهور الفقهاء/);
+  assert.match(msg, /ينقطع الحول/);
+  assert.match(msg, /عدّل تاريخ بداية الحول/);
 });
 
 test('computeZakat: real estate held for sale is zakatable at market value', () => {
@@ -442,7 +494,74 @@ test('computeZakat: real estate held for sale is zakatable at market value', () 
   });
   const item = byId(computeZakat(f.state, f.today), plot.id);
   assert.equal(item.zakatable, egp(300000));
-  assert.match(item.note, /عروض تجارة/);
+  assert.match(item.note, /بنية التجارة/);
+  assert.match(item.note, /عروض التجارة/);
+});
+
+test('computeZakat: a business share counts only its zakatable assets; shares say how to set the percentage', () => {
+  const f = zf();
+  f.account({ type: 'bank', openingBalance: egp(600000), openingDate: '2025-01-01' });
+  const shop = f.holding({
+    name: 'ورشة', assetClass: 'business', price: egp(200000),
+    openingQuantity: 1, openingCost: egp(200000), openingDate: '2025-01-01',
+  });
+  const partner = f.holding({
+    name: 'محل', assetClass: 'business', price: egp(100000), zakatablePct: 30,
+    openingQuantity: 1, openingCost: egp(100000), openingDate: '2025-01-01',
+  });
+  const stock = f.holding({
+    name: 'سهم', assetClass: 'stock', price: egp(50), openingQuantity: 100, openingCost: egp(5000), openingDate: '2025-01-01',
+  });
+  const fund = f.holding({
+    name: 'صندوق', assetClass: 'equity_fund', price: egp(10), openingQuantity: 100, openingCost: egp(1000), openingDate: '2025-01-01',
+  });
+  const z = computeZakat(f.state, f.today);
+  for (const item of [byId(z, shop.id), byId(z, partner.id)]) {
+    assert.match(item.note, /أمواله الزكوية فقط/);
+    assert.match(item.note, /المعدات والمباني/);
+  }
+  assert.equal(byId(z, partner.id).zakatable, egp(30000));
+  for (const item of [byId(z, stock.id), byId(z, fund.id)]) {
+    assert.equal(item.pct, 100);
+    assert.match(item.note, /للمتاجرة/);
+    assert.match(item.note, /طويل الأجل/);
+    assert.match(item.note, /مجمع الفقه الإسلامي/);
+    assert.match(item.note, /يُخرج الزكاة عنك فاجعلها 0%/);
+  }
+});
+
+test('computeZakat: riba and impermissible income waiting to be given away is not zakatable', () => {
+  // silver nisab: 595 g x 78 = 46,410. Halal money 40,000 + riba interest 10,000 -> 40,000, below the nisab
+  const f = zf({ nisabBasis: 'silver', metalPrices: { ...PRICES, silver: egp(78) }, hawlStartDate: '2025-12-20' });
+  f.account({ type: 'bank', name: 'بنك إسلامي', openingBalance: egp(40000), openingDate: '2025-01-01' });
+  const conv = f.account({ type: 'bank', name: 'بنك تقليدي', openingBalance: 0, openingDate: '2025-01-01' });
+  f.tx({ type: 'income', amount: egp(10000), accountId: conv.id, categoryId: 'inc_interest', date: '2026-06-01' });
+  const z = computeZakat(f.state, f.today);
+  assert.equal(z.hawl.status, 'due');
+  assert.equal(z.totals.cash, egp(50000));
+  assert.deepEqual(byId(z, 'purification'), {
+    kind: 'deduction',
+    id: 'purification',
+    label: 'مبالغ التطهير (فوائد ربوية وأرباح غير مشروعة)',
+    value: egp(10000),
+    pct: 100,
+    zakatable: -egp(10000),
+    note: byId(z, 'purification').note,
+  });
+  assert.match(byId(z, 'purification').note, /ليست ملكًا لك/);
+  assert.equal(z.totals.net, egp(40000));
+  assert.equal(z.aboveNisab, false);
+  assert.equal(z.due, 0);
+
+  // deducted whatever the debts setting: it is not the user's money at all
+  f.state.settings.zakatDeductDebts = false;
+  assert.equal(computeZakat(f.state, f.today).totals.net, egp(40000));
+
+  // once given away, nothing is left to deduct
+  f.tx({ type: 'charity', amount: egp(10000), accountId: conv.id, purification: true, date: '2026-12-01' });
+  const after = computeZakat(f.state, f.today);
+  assert.equal(byId(after, 'purification'), undefined);
+  assert.equal(after.totals.net, egp(40000));
 });
 
 // ---------------------------------------------------------------------------
@@ -458,7 +577,12 @@ test('computeZakat: payments for the current hawl, saved records newest first', 
   f.tx({ type: 'zakat', amount: egp(4000), accountId: bank.id, hawlKey: '2025-12-31', date: '2026-01-10' });
   const before = computeZakat(f.state, f.today);
   assert.equal(before.totals.cash, egp(788000), 'last years\' zakat left the account');
-  assert.equal(before.due, egp(19700));
+  // 5,000 of last year's zakat is still unpaid: a debt due now, deducted from this hawl's base
+  const unpaid = before.items.find((it) => it.kind === 'deduction');
+  assert.equal(unpaid.value, egp(5000));
+  assert.match(unpaid.label, /زكاة حول سابق لم تُخرج/);
+  assert.equal(before.totals.net, egp(783000));
+  assert.equal(before.due, egp(19575));
 
   // paid in advance for this hawl (due 2026-12-21), plus one dated after asOf
   f.tx({ type: 'zakat', amount: egp(5000), accountId: bank.id, hawlKey: '2026-12-21', date: '2026-12-05' });
@@ -469,7 +593,7 @@ test('computeZakat: payments for the current hawl, saved records newest first', 
   assert.equal(z.due, before.due, 'paying early never lowers the amount due');
   assert.match(byId(z, bank.id).note, /مقدمًا/);
   assert.equal(z.paidCurrent, egp(5000));
-  assert.equal(z.remainingCurrent, egp(14700));
+  assert.equal(z.remainingCurrent, egp(14575));
   assert.deepEqual(z.records.map((r) => [r.record.hawlEnd, r.paid, r.remaining]), [
     ['2025-12-31', egp(4000), egp(5000)],
     ['2024-12-31', egp(8000), 0],
@@ -479,7 +603,7 @@ test('computeZakat: payments for the current hawl, saved records newest first', 
   const later = computeZakat(f.state, '2026-12-12');
   assert.equal(later.paidCurrent, egp(8000));
   assert.equal(later.due, before.due);
-  assert.equal(later.remainingCurrent, egp(11700));
+  assert.equal(later.remainingCurrent, egp(11575));
 
   f.tx({ type: 'zakat', amount: egp(20000), accountId: bank.id, hawlKey: '2026-12-21', date: '2026-12-09' });
   assert.equal(computeZakat(f.state, f.today).remainingCurrent, 0, 'overpaying never goes negative');
@@ -516,19 +640,122 @@ test('computeZakat: a saved record for the current hawl is not counted twice', (
   assert.equal(z.unpaidRecordsTotal, egp(9000));
 });
 
-test('zakatPaidFor sums zakat payments by hawl key', () => {
-  const f = zf();
+test('zakatPaidFor sums zakat payments by hawl key; untagged payments pay the open hawl', () => {
+  const f = zf(); // open hawl 2026-01-01 -> 2026-12-21
   const bank = f.account({ type: 'bank', openingBalance: egp(100000), openingDate: '2025-01-01' });
   f.tx({ type: 'zakat', amount: egp(100), accountId: bank.id, hawlKey: '2026-12-21', date: '2026-06-01' });
   f.tx({ type: 'zakat', amount: egp(50), accountId: bank.id, hawlKey: '2026-12-21', date: '2026-12-30' });
   f.tx({ type: 'zakat', amount: egp(70), accountId: bank.id, hawlKey: '2025-12-31', date: '2026-01-02' });
+  // no hawl key (a recurring zakat rule, a quick entry): paid after the open hawl started -> that hawl
   f.tx({ type: 'zakat', amount: egp(30), accountId: bank.id, date: '2026-06-01' });
+  // paid before any hawl started: pays none
+  f.tx({ type: 'zakat', amount: egp(40), accountId: bank.id, date: '2025-12-15' });
   f.tx({ type: 'charity', amount: egp(999), accountId: bank.id, date: '2026-06-01' });
-  assert.equal(zakatPaidFor(f.state, '2026-12-21'), egp(150));
-  assert.equal(zakatPaidFor(f.state, '2026-12-21', '2026-12-09'), egp(100));
+  assert.equal(zakatPaidFor(f.state, '2026-12-21'), egp(180));
+  assert.equal(zakatPaidFor(f.state, '2026-12-21', '2026-12-09'), egp(130));
+  assert.equal(zakatPaidFor(f.state, '2026-12-21', '2026-05-31'), 0);
   assert.equal(zakatPaidFor(f.state, '2025-12-31'), egp(70));
-  assert.equal(zakatPaidFor(f.state, null), 0, 'payments without a hawl key are never matched');
+  assert.equal(zakatPaidFor(f.state, null), 0);
   assert.equal(zakatPaidFor(f.state, '2030-01-01'), 0);
+});
+
+test('computeZakat: zakat paid without a hawl key (a monthly recurring rule) is credited to the hawl', () => {
+  // silver nisab 44,625; hawl 2025-12-25 -> 2026-12-14; 500 a month for 10 months, no hawl key
+  const f = zf({ nisabBasis: 'silver', hawlStartDate: '2025-12-25' });
+  const bank = f.account({ type: 'bank', openingBalance: egp(200000), openingDate: '2025-01-01' });
+  for (let m = 2; m <= 11; m += 1) {
+    f.tx({ type: 'zakat', amount: egp(500), accountId: bank.id, date: `2026-${String(m).padStart(2, '0')}-01` });
+  }
+  const z = computeZakat(f.state, f.today);
+  assert.equal(z.hawl.dueDate, '2026-12-14');
+  assert.equal(z.totals.cash, egp(200000), 'paid in advance, so still part of the wealth');
+  assert.match(byId(z, bank.id).note, /مقدمًا/);
+  assert.equal(z.due, egp(5000));
+  assert.equal(z.paidCurrent, egp(5000));
+  assert.equal(z.remainingCurrent, 0);
+
+  // close the hawl: the saved record keeps the payments and the next hawl starts with nothing paid
+  const rec = buildZakatRecord(f.state, '2026-12-15', f.env());
+  assert.equal(rec.hawlEnd, '2026-12-14');
+  assert.equal(rec.due, egp(5000));
+  f.state.zakatRecords.push(rec);
+  f.state.settings.hawlStartDate = rec.hawlEnd;
+  const next = computeZakat(f.state, '2026-12-15');
+  assert.deepEqual(next.records.map((r) => [r.paid, r.remaining]), [[egp(5000), 0]]);
+  assert.equal(next.unpaidRecordsTotal, 0);
+  assert.equal(next.paidCurrent, 0);
+  assert.equal(next.totals.cash, egp(195000), 'no add-back: those payments belonged to the closed hawl');
+  assert.equal(zakatPaidFor(f.state, rec.hawlEnd), egp(5000));
+});
+
+test('computeZakat: an untagged payment after closing a hawl settles the saved record first', () => {
+  const f = zf({ hawlStartDate: '2025-12-20' }); // due 2026-12-09 = today
+  const bank = f.account({ type: 'bank', openingBalance: egp(600000), openingDate: '2025-01-01' });
+  const rec = buildZakatRecord(f.state, f.today, f.env());
+  assert.equal(rec.due, egp(15000));
+  f.state.zakatRecords.push(rec);
+  f.state.settings.hawlStartDate = rec.hawlEnd;
+  const pay = f.tx({ type: 'zakat', amount: egp(15000), accountId: bank.id, date: '2026-12-10' });
+  const z = computeZakat(f.state, '2026-12-15');
+  assert.deepEqual(z.records.map((r) => [r.paid, r.remaining]), [[egp(15000), 0]]);
+  assert.equal(z.unpaidRecordsTotal, 0);
+  assert.equal(z.paidCurrent, 0);
+  assert.equal(z.totals.cash, egp(585000), 'it paid the closed hawl: no add-back to the new one');
+
+  // paying more than the record needs: the rest is an advance on the open hawl
+  pay.amount = egp(20000);
+  const over = computeZakat(f.state, '2026-12-15');
+  assert.deepEqual(over.records.map((r) => [r.paid, r.remaining]), [[egp(15000), 0]]);
+  assert.equal(over.paidCurrent, egp(5000));
+  assert.equal(over.totals.cash, egp(585000), '580,000 + the 5,000 paid in advance');
+});
+
+test('computeZakat: untagged payments pay older unpaid hawls first, split across them', () => {
+  const f = zf();
+  const bank = f.account({ type: 'bank', openingBalance: egp(800000), openingDate: '2024-01-01' });
+  f.state.zakatRecords.push(makeZakatRecord({ hawlStart: '2024-01-12', hawlEnd: '2024-12-31', due: egp(8000) }, f.env()));
+  f.state.zakatRecords.push(makeZakatRecord({ hawlStart: '2025-01-01', hawlEnd: '2025-12-31', due: egp(9000) }, f.env()));
+  f.tx({ type: 'zakat', amount: egp(12000), accountId: bank.id, date: '2026-02-01' });
+  const z = computeZakat(f.state, f.today);
+  assert.deepEqual(z.records.map((r) => [r.record.hawlEnd, r.paid, r.remaining]), [
+    ['2025-12-31', egp(4000), egp(5000)],
+    ['2024-12-31', egp(8000), 0],
+  ]);
+  assert.equal(z.paidCurrent, 0);
+  assert.equal(zakatPaidFor(f.state, '2024-12-31', '2026-01-31'), 0, 'not paid yet on that date');
+});
+
+test('computeZakat: unpaid zakat of an earlier hawl is deducted; paying it late never changes this hawl', () => {
+  // silver nisab 44,625; 400,000 in the bank; last hawl's zakat of 10,000 not paid yet
+  const f = zf({ nisabBasis: 'silver' });
+  const bank = f.account({ type: 'bank', openingBalance: egp(400000), openingDate: '2024-01-01' });
+  const old = makeZakatRecord({ hawlStart: '2025-01-12', hawlEnd: '2025-12-31', due: egp(10000) }, f.env());
+  f.state.zakatRecords.push(old);
+  const z = computeZakat(f.state, f.today);
+  const item = byId(z, old.id);
+  assert.equal(item.kind, 'deduction');
+  assert.equal(item.value, egp(10000));
+  assert.equal(item.zakatable, -egp(10000));
+  assert.match(item.label, /^زكاة حول سابق لم تُخرج \(/);
+  assert.match(item.note, /دين واجب الأداء فورًا/);
+  assert.equal(z.totals.net, egp(390000));
+  assert.equal(z.due, egp(9750));
+  assert.equal(z.remainingCurrent + z.unpaidRecordsTotal, egp(19750));
+
+  // part of it paid now: the base stays wealth minus what is still owed
+  f.tx({ type: 'zakat', amount: egp(4000), accountId: bank.id, hawlKey: '2025-12-31', date: '2026-06-01' });
+  const partly = computeZakat(f.state, f.today);
+  assert.equal(partly.totals.cash, egp(396000));
+  assert.equal(byId(partly, old.id).value, egp(6000));
+  assert.equal(partly.totals.net, egp(390000));
+  assert.equal(partly.due, egp(9750));
+  assert.equal(partly.unpaidRecordsTotal, egp(6000));
+
+  // the debts setting off: not deducted
+  f.state.settings.zakatDeductDebts = false;
+  const off = computeZakat(f.state, f.today);
+  assert.equal(byId(off, old.id), undefined);
+  assert.equal(off.totals.net, egp(396000));
 });
 
 // ---------------------------------------------------------------------------
@@ -549,7 +776,7 @@ test('buildZakatRecord snapshots the running hawl', () => {
   assert.equal(rec.zakatable, z.totals.gross);
   assert.equal(rec.deductions, z.totals.deductions);
   assert.equal(rec.net, z.totals.net);
-  assert.equal(rec.due, egp(16450));
+  assert.equal(rec.due, egp(16437.5));
   assert.deepEqual(rec.breakdown, z.items);
   assert.notEqual(rec.breakdown, z.items, 'stored as a copy');
   assert.equal(rec.note, '');
@@ -588,24 +815,49 @@ test('buildZakatRecord without a hawl, without a price, and below the nisab', ()
   const r3 = buildZakatRecord(poor.state, poor.today, poor.env());
   assert.equal(r3.due, 0);
   assert.match(r3.note, /أقل من النصاب/);
+  assert.match(r3.note, /وينتهي الحول/, 'a hawl that ends below the nisab lapses');
+  assert.match(r3.note, /تبلغ فيه أموالك النصاب مرة أخرى/);
 });
 
 // ---------------------------------------------------------------------------
 // suggestHawlStart
 // ---------------------------------------------------------------------------
 
-test('suggestHawlStart: earliest snapshot at or above the nisab', () => {
+test('suggestHawlStart: earliest snapshot date whose zakatable net reached the nisab', () => {
   const f = zf({ hawlStartDate: null });
+  const bank = f.account({ type: 'bank', openingBalance: egp(400000), openingDate: '2026-01-01' });
+  f.tx({ type: 'income', amount: egp(110000), accountId: bank.id, categoryId: 'inc_salary', date: '2026-04-15' }); // = NISAB
+  // the snapshot's stored net worth does not matter: the zakatable net on its date does
   f.state.snapshots = [
     makeSnapshot({ month: '2026-05', date: '2026-05-31', netWorth: egp(600000) }),
-    makeSnapshot({ month: '2026-03', date: '2026-03-31', netWorth: egp(400000) }),
-    makeSnapshot({ month: '2026-04', date: '2026-04-30', netWorth: NISAB }),
+    makeSnapshot({ month: '2026-03', date: '2026-03-31', netWorth: egp(900000) }),
+    makeSnapshot({ month: '2026-04', date: '2026-04-30', netWorth: egp(1) }),
     makeSnapshot({ month: '2027-01', date: '2027-01-31', netWorth: egp(900000) }),
   ];
   assert.equal(suggestHawlStart(f.state, f.today), '2026-04-30');
-  assert.equal(suggestHawlStart(f.state, '2026-04-29'), null, 'future snapshots are ignored');
-  f.state.snapshots.push(makeSnapshot({ month: '2026-02', netWorth: egp(700000) }));
+  assert.equal(suggestHawlStart(f.state, '2026-04-10'), null, 'future snapshots are ignored');
+  // a temporary balance above the nisab on 2026-02-01
+  f.tx({ type: 'income', amount: egp(200000), accountId: bank.id, categoryId: 'inc_other', date: '2026-01-20' });
+  f.tx({ type: 'expense', amount: egp(200000), accountId: bank.id, categoryId: 'exp_other', date: '2026-02-10' });
+  f.state.snapshots.push(makeSnapshot({ month: '2026-02', netWorth: egp(0) }));
   assert.equal(suggestHawlStart(f.state, f.today), '2026-02-01', 'snapshot without a date -> start of its month');
+});
+
+test('suggestHawlStart: a home and personal jewelry raise net worth, not zakatable wealth', () => {
+  const f = zf({ hawlStartDate: null });
+  f.account({ type: 'bank', openingBalance: egp(30000), openingDate: '2026-01-01' });
+  f.holding({ assetClass: 'real_estate', price: egp(2000000), openingQuantity: 1, openingCost: egp(2000000), openingDate: '2020-01-01' });
+  f.holding({
+    assetClass: 'gold', karat: 21, priceSource: 'gold21', isPersonalJewelry: true,
+    openingQuantity: 60, openingCost: egp(180000), openingDate: '2019-01-01',
+  });
+  f.state.snapshots = ['2026-01', '2026-02', '2026-03'].map((m) => makeSnapshot({ month: m, date: `${m}-28`, netWorth: egp(2345000) }));
+  assert.equal(suggestHawlStart(f.state, f.today), null);
+  // a debt due within the year counts against the nisab too
+  f.account({ type: 'cash', openingBalance: egp(490000), openingDate: '2026-03-01' });
+  assert.equal(suggestHawlStart(f.state, f.today), '2026-03-28');
+  f.debt({ direction: 'i_owe', person: 'خالي', openingAmount: egp(20000), date: '2026-01-01' });
+  assert.equal(suggestHawlStart(f.state, f.today), null);
 });
 
 test('suggestHawlStart: today when the current zakatable net reaches the nisab, else null', () => {

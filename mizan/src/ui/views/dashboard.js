@@ -1,12 +1,515 @@
-// Placeholder view: replaced by the agent that owns this screen.
+// الرئيسية: net worth, this month, the liquidity meter, idle money, insights, what is coming up,
+// goals, zakat and (with more than one currency) money by currency.
 import { h } from '../dom.js';
-import { pageHeader, emptyState } from '../components/widgets.js';
+import { icon } from '../icons.js';
+import {
+  pageHeader, card, badge, button, emptyState, alertBox, progressBar, amountText, details,
+} from '../components/widgets.js';
+import { sparkline } from '../components/charts.js';
+import {
+  money, pct, num, date as fmtDate, hijri, relative, monthLabel, digitize, currencyName, currencySymbol,
+} from '../format.js';
+import { DEFAULT_SETTINGS, TX_TYPES } from '../../core/constants.js';
+import { monthKey } from '../../core/dates.js';
+import { isCurrencyCode } from '../../core/currencies.js';
+import {
+  baseCurrency, convert, rateFor, currenciesInUse, fxStatus,
+} from '../../core/fx.js';
+import { netWorthSeries } from '../../domain/reports.js';
+import { openAccountForm } from '../forms/accountForm.js';
+import { openTxForm } from '../forms/txForm.js';
+import { openMetalPricesForm } from '../forms/investTxForm.js';
+import { openHawlForm } from '../forms/zakatForms.js';
+import { openSmartEntry } from '../forms/smartEntryForm.js';
+
+const SEVERITY_TONE = { danger: 'danger', warning: 'warning', info: 'info', success: 'success' };
+const KIND_ICON = { debt: 'handshake', zakat: 'moon', recurring: 'repeat', purification: 'shield' };
+const MAX_INSIGHTS = 5;
+
+const baseOf = (ctx) => baseCurrency(ctx.state.settings);
+const curOf = (ctx, x) => (isCurrencyCode(x?.currency) ? x.currency : baseOf(ctx));
+const safe = (n) => (Number.isFinite(Number(n)) && Math.abs(Number(n)) >= 0.5 ? Math.round(Number(n)) : 0);
+
+const seriesCache = new WeakMap();
+function seriesFor(state, today) {
+  let byDate = seriesCache.get(state);
+  if (!byDate) { byDate = new Map(); seriesCache.set(state, byDate); }
+  if (!byDate.has(today)) byDate.set(today, netWorthSeries(state, today, 12));
+  return byDate.get(today);
+}
+
+const how = (summary, ...lines) => details({ summary, cls: 'dashboard-how', children: h('div.dashboard-formula', lines) });
+const eq = (text) => h('p.dashboard-eq', text);
+
+// ---------------------------------------------------------------------------------------------
+// Quick actions and the fresh-state checklist
+// ---------------------------------------------------------------------------------------------
+
+function quickActions(ctx) {
+  const tile = (label, iconName, onClick, extraCls) => h('button.dashboard-quick-item', {
+    type: 'button', onClick, class: extraCls, dataset: { quick: label },
+  }, h('span.dashboard-quick-icon', icon(iconName, { size: 22 })), h('span', label));
+  const items = [
+    tile('مصروف', 'arrowDown', () => openTxForm(ctx, { type: 'expense', prefill: { type: 'expense' } })),
+    tile('دخل', 'arrowUp', () => openTxForm(ctx, { type: 'income', prefill: { type: 'income' } })),
+    tile('تحويل', 'transfer', () => openTxForm(ctx, { type: 'transfer', prefill: { type: 'transfer' } })),
+  ];
+  if (ctx.claude && ctx.claude.sample) {
+    items.push(tile('اكتبها بكلامك', 'sparkles', () => openSmartEntry(ctx), 'is-claude'));
+    items.push(tile('اسأل ميزان', 'sparkles', () => ctx.navigate('assistant'), 'is-claude'));
+  }
+  return h('nav.dashboard-quick', { ariaLabel: 'إجراءات سريعة' }, items);
+}
+
+function checklistItems(ctx) {
+  const { state } = ctx;
+  const s = state.settings || {};
+  const hasMetal = Object.values(s.metalPrices || {}).some((v) => Number(v) > 0);
+  return [
+    {
+      id: 'accounts', done: state.accounts.some((a) => !a.archived), label: 'ضيف حساباتك وأرصدتها',
+      hint: 'كاش، بنك، محفظة… اللي معاك فعلًا.', action: 'ضيف حساب', run: () => openAccountForm(ctx),
+    },
+    {
+      id: 'estimate', done: Number(s.estimatedMonthlyIncome) > 0 || Number(s.estimatedMonthlyExpenses) > 0, label: 'اكتب دخلك ومصاريفك التقريبية',
+      hint: 'بنحتاجها نعرف كام لازم يفضل سائل عندك.', action: 'اكتبها', run: () => ctx.navigate('settings', { section: 'income' }),
+    },
+    {
+      id: 'tx', done: state.transactions.length > 0, label: 'سجّل أول عملية',
+      hint: 'مصروف النهارده كفاية للبداية.', action: 'سجّل عملية', run: () => openTxForm(ctx),
+    },
+    {
+      id: 'metals', done: hasMetal, label: 'سجّل سعر الذهب والفضة',
+      hint: 'علشان النصاب والزكاة يتحسبوا صح.', action: 'سجّل الأسعار', run: () => openMetalPricesForm(ctx),
+    },
+    {
+      id: 'hawl', done: !!s.hawlStartDate, label: 'حدّد بداية الحول',
+      hint: 'تاريخ ما مالك بلغ النصاب، علشان نعرف ميعاد زكاتك.', action: 'حدّد الحول', run: () => openHawlForm(ctx),
+    },
+  ];
+}
+
+function checklistCard(ctx, items, fresh) {
+  const doneCount = items.filter((i) => i.done).length;
+  return card({
+    cls: 'dashboard-checklist',
+    tone: fresh ? 'primary' : undefined,
+    title: fresh ? 'يلا نبدأ، خمس خطوات بسيطة' : 'كمّل إعداد ميزان',
+    subtitle: `${digitize(String(doneCount))} من ${digitize(String(items.length))} خلصوا`,
+    icon: 'check',
+    children: h('div.stack',
+      progressBar({ value: doneCount, max: items.length, tone: 'success', label: 'تقدم الإعداد' }),
+      h('ul.dashboard-steps', items.map((it) => h('li.dashboard-step', { class: it.done ? 'is-done' : '', dataset: { step: it.id } },
+        h('span.dashboard-step-mark', it.done ? icon('check', { size: 16 }) : null),
+        h('div.dashboard-step-text', h('strong', it.label), h('span.muted.small', it.hint)),
+        it.done ? null : button(it.action, { variant: fresh ? 'secondary' : 'soft', size: 'sm', onClick: it.run }))))),
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Net worth and this month
+// ---------------------------------------------------------------------------------------------
+
+function netWorthCard(ctx) {
+  const nw = ctx.d.netWorth;
+  const base = baseOf(ctx);
+  const series = seriesFor(ctx.state, ctx.today);
+  const values = series.map((p) => p.netWorth);
+  const prev = series.length >= 2 ? series[series.length - 2].netWorth : null;
+  const delta = prev === null ? null : safe(nw.total - prev);
+  const parts = [
+    { id: 'cash', label: 'السيولة', value: nw.cash },
+    { id: 'investments', label: 'الاستثمارات', value: nw.investments },
+    { id: 'receivables', label: 'ليك عند الناس', value: nw.receivables },
+    { id: 'liabilities', label: 'عليك للناس', value: Math.abs(nw.liabilities), out: true },
+  ];
+  return card({
+    cls: 'dashboard-networth',
+    title: 'صافي ثروتك',
+    subtitle: `بـ${currencyName(base)}`,
+    icon: 'layers',
+    children: h('div.stack',
+      h('div.dashboard-nw-top',
+        h('div.dashboard-nw-total', amountText(nw.total, { tone: 'neutral', big: true }),
+          delta !== null && delta !== 0
+            ? h('span.dashboard-delta', { class: delta > 0 ? 'is-up' : 'is-down' },
+              icon(delta > 0 ? 'arrowUp' : 'arrowDown', { size: 14 }),
+              `${delta > 0 ? 'زاد' : 'نقص'} ${money(Math.abs(delta))} عن الشهر اللي فات`)
+            : null),
+        h('div.dashboard-spark', sparkline({ values, width: 150, height: 48, label: 'صافي ثروتك آخر 12 شهر' }),
+          h('span.muted.small', 'آخر 12 شهر'))),
+      h('div.dashboard-parts', parts.map((p) => h('div.dashboard-part', { dataset: { part: p.id } },
+        h('span.muted.small', p.label),
+        amountText(p.value, { tone: p.out && p.value !== 0 ? 'out' : 'neutral' })))),
+      how('إزاي اتحسبت؟',
+        h('p', 'صافي الثروة = السيولة + الاستثمارات + اللي ليك عند الناس − اللي عليك للناس.'),
+        eq(`${money(nw.cash)} + ${money(nw.investments)} + ${money(nw.receivables)} − ${money(nw.liabilities)} = ${money(nw.total)}`),
+        h('p.muted.small', 'كل العملات بتتحوّل للعملة الأساسية بسعر الصرف المسجّل.'))),
+  });
+}
+
+function monthCard(ctx) {
+  const m = ctx.d.month;
+  const target = Number(ctx.state.settings?.savingsTargetPct ?? DEFAULT_SETTINGS.savingsTargetPct) || 0;
+  const hasIncome = m.totalIn > 0;
+  const rate = m.savingsRate;
+  const tone = rate >= target && hasIncome ? 'success' : rate > 0 ? 'warning' : 'danger';
+  return card({
+    cls: 'dashboard-month',
+    title: `الشهر ده: ${monthLabel(monthKey(ctx.today))}`,
+    icon: 'calendar',
+    actions: button('المعاملات', { variant: 'ghost', size: 'sm', onClick: () => ctx.navigate('transactions') }),
+    children: h('div.stack',
+      h('div.dashboard-month-grid',
+        h('div', h('span.muted.small', 'الدخل'), amountText(m.totalIn, { tone: 'in' })),
+        h('div', h('span.muted.small', 'المصروفات'), amountText(m.expenses, { tone: 'neutral' }),
+          m.giving > 0 ? h('span.muted.small', `+ عطاء ${money(m.giving)}`) : null),
+        h('div', h('span.muted.small', 'الصافي'), amountText(m.net, { tone: 'auto', signed: true }))),
+      hasIncome
+        ? h('div.dashboard-savings',
+          h('div.row-between', h('span', 'نسبة الادخار'), h('strong', pct(Math.max(0, rate), 0))),
+          progressBar({ value: Math.max(0, rate), max: target > 0 ? target : 20, tone, label: 'نسبة الادخار مقابل الهدف' }),
+          h('p.muted.small', target > 0
+            ? (rate >= target ? `وصلت لهدفك (${pct(target, 0)}). كمّل كده.` : `هدفك ${pct(target, 0)}. فاضل ${pct(Math.max(0, target - rate), 0)} تقريبًا.`)
+            : 'ماحددتش هدف ادخار. تقدر تحدده من الإعدادات.'))
+        : h('p.muted.small', 'لسه مفيش دخل متسجّل الشهر ده، فمش هنقدر نحسب نسبة الادخار.'),
+      how('إزاي اتحسبت؟',
+        h('p', 'الصافي = الدخل − (المصروفات + الزكاة والصدقات). نسبة الادخار = الصافي ÷ الدخل.'),
+        eq(`${money(m.totalIn)} − ${money(m.totalOut)} = ${money(m.net)}`),
+        hasIncome ? eq(`${money(m.net)} ÷ ${money(m.totalIn)} = ${pct(rate, 1)}`) : null)),
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Liquidity meter and idle money
+// ---------------------------------------------------------------------------------------------
+
+function liquidityMeter(ctx) {
+  const liq = ctx.d.liquidity;
+  const op = liq.operating;
+  const avail = op.available;
+  const opsSeg = Math.min(avail, op.target);
+  const oblSeg = Math.min(liq.obligations.total, Math.max(0, avail - opsSeg));
+  const idleSeg = liq.idle.amount;
+  const em = liq.emergency;
+  const defSeg = liq.deficit;
+  const emStatus = em.status === 'complete' ? { t: 'مكتمل', tone: 'success' } : em.status === 'none' ? { t: 'لسه مفيش', tone: 'danger' } : { t: 'بيتبني', tone: 'warning' };
+  const nObl = liq.obligations.items.length;
+  const segs = [
+    {
+      id: 'ops', label: 'تشغيل', value: opsSeg, color: 'var(--primary)',
+      sub: `من ${money(op.target)} مطلوبة`,
+      status: avail >= op.target ? { t: 'مغطّى', tone: 'success' } : { t: 'ناقص', tone: 'danger' },
+    },
+    {
+      id: 'obligations', label: 'التزامات قريبة', value: oblSeg, color: 'var(--info)',
+      sub: nObl ? `${digitize(String(nObl))} خلال 30 يوم · إجماليها ${money(liq.obligations.total)}` : 'مفيش التزامات خلال 30 يوم',
+      status: nObl ? (oblSeg >= liq.obligations.total ? { t: 'محجوزة', tone: 'success' } : { t: 'ناقصة', tone: 'danger' }) : null,
+    },
+    {
+      id: 'emergency', label: 'صندوق الطوارئ', value: em.current, color: 'var(--success)',
+      sub: em.target > 0 ? `من ${money(em.target)} · يغطي ${num(em.coverageMonths, 1)} شهر` : 'هيتحدد لما نعرف مصاريفك',
+      status: emStatus,
+    },
+    {
+      id: 'idle', label: 'فلوس مركونة', value: idleSeg, color: 'var(--gold)',
+      sub: idleSeg > 0 ? 'من غير شغل' : 'مفيش فلوس واقفة',
+      status: idleSeg > 0 ? { t: 'وزّعها', tone: 'warning' } : { t: 'شغالة', tone: 'success' },
+    },
+  ];
+  if (defSeg > 0) {
+    segs.push({
+      id: 'deficit', label: 'عجز', value: defSeg, color: 'var(--danger)',
+      sub: 'ناقص عن اللي محتاجه', status: { t: 'خطر', tone: 'danger' }, danger: true,
+    });
+  }
+  const total = segs.reduce((s, x) => s + x.value, 0);
+  const summary = segs.map((s) => `${s.label} ${money(s.value)}`).join('، ');
+  return card({
+    cls: 'dashboard-liq',
+    tone: defSeg > 0 ? 'danger' : undefined,
+    title: 'ميزان السيولة',
+    subtitle: 'فلوسك السايلة موزّعة على إيه',
+    icon: 'scale',
+    actions: button('التفاصيل', { variant: 'ghost', size: 'sm', onClick: () => ctx.navigate('plan') }),
+    children: total > 0 || liq.needsEstimate
+      ? h('div.stack',
+        total > 0 ? h('div.dashboard-meter', { role: 'img', attrs: { 'aria-label': summary } },
+          segs.filter((s) => s.value > 0).map((s) => h('span.dashboard-seg', {
+            class: s.danger ? 'is-danger' : '', dataset: { seg: s.id }, title: `${s.label}: ${money(s.value)}`,
+            style: { flexGrow: String(s.value), background: s.color },
+          }))) : null,
+        h('ul.dashboard-legend', segs.map((s) => h('li.dashboard-legend-item', { dataset: { legend: s.id } },
+          h('span.dashboard-dot', { style: { background: s.color } }),
+          h('div.dashboard-legend-main', h('span.dashboard-legend-label', s.label), h('span.muted.small', s.sub)),
+          h('div.dashboard-legend-end', amountText(s.value, { tone: 'neutral' }), s.status ? badge(s.status.t, s.status.tone) : null)))),
+        liq.needsEstimate ? alertBox({
+          tone: 'info', message: 'لسه مش عارفين متوسط مصاريفك الشهرية، فمش هنقدر نقول إيه المركون. سجّل مصاريفك أو اكتب تقدير.',
+          action: { label: 'اكتب تقدير', onClick: () => ctx.navigate('settings', { section: 'liquidity' }) },
+        }) : null)
+      : emptyState({
+        icon: 'wallet', title: 'مفيش سيولة نحسبها لسه',
+        message: 'ضيف حساباتك وأرصدتها وهنوريك فلوسك موزّعة إزاي.',
+        action: { label: 'ضيف حساب', icon: 'plus', onClick: () => openAccountForm(ctx) },
+      }),
+  });
+}
+
+function idleCard(ctx) {
+  const liq = ctx.d.liquidity;
+  const idle = liq.idle;
+  return card({
+    cls: 'dashboard-idle', tone: 'gold',
+    children: h('div.dashboard-idle-body',
+      h('span.dashboard-idle-icon', icon('piggy', { size: 28 })),
+      h('div.dashboard-idle-text',
+        h('h2.dashboard-idle-title', 'عندك ', amountText(idle.amount, { tone: 'neutral', big: true }), ' مركونة'),
+        h('p', `لو اشتغلت دلوقتي ممكن تجيب ربح متوقع حوالي ${money(idle.lostMonthlyProfit)} في الشهر، والتضخم بياكل ${money(idle.inflationMonthlyLoss)} من قيمتها كل شهر وهي واقفة.`),
+        h('p.muted.small', `الأرقام دي متوقعة مش مضمونة، على عائد مرجعي ${pct(idle.referenceReturnPct, 1)} في السنة.`)),
+      button('وزّعها', { variant: 'gold', size: 'lg', icon: 'sparkles', cls: 'dashboard-idle-btn', onClick: () => ctx.navigate('plan') })),
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Insights, upcoming
+// ---------------------------------------------------------------------------------------------
+
+function insightsCard(ctx, showIdle) {
+  const list = (ctx.d.insights || []).filter((i) => !showIdle || i.id !== 'idle-money').slice(0, MAX_INSIGHTS);
+  if (!list.length) return null;
+  return card({
+    cls: 'dashboard-insights',
+    title: 'ميزان بيقولك',
+    icon: 'sparkles',
+    children: h('ul.dashboard-insight-list', list.map((it) => h('li.dashboard-insight', {
+      class: `is-${SEVERITY_TONE[it.severity] || 'info'}`, dataset: { insight: it.id },
+    },
+    h('span.dashboard-insight-icon.emoji', { attrs: { 'aria-hidden': 'true' } }, it.icon || '💡'),
+    h('div.dashboard-insight-text', h('strong', it.title), h('p', it.message)),
+    it.action ? button(it.action.label, {
+      variant: 'soft', size: 'sm',
+      onClick: () => ctx.navigate(it.action.route, it.action.params),
+    }) : null))),
+  });
+}
+
+function upcomingCard(ctx) {
+  const { state, d } = ctx;
+  const base = baseOf(ctx);
+  const accounts = new Map(state.accounts.map((a) => [a.id, a]));
+  const obligations = d.liquidity.obligations.items;
+
+  // Only the first due occurrence per rule can be posted or skipped; the rest follow one by one.
+  const pendingByRule = new Map();
+  for (const p of d.recurringPending || []) {
+    const e = pendingByRule.get(p.rule.id);
+    if (e) e.more += 1; else pendingByRule.set(p.rule.id, { ...p, more: 0 });
+  }
+  const pending = [...pendingByRule.values()];
+  const collect = (d.debts?.upcoming || []).filter((u) => u.debt.direction === 'owed_to_me');
+
+  const post = (p) => {
+    const res = ctx.dispatch({ type: 'recurring/post', id: p.rule.id, date: p.date });
+    if (!res.ok) { ctx.toast(res.error, { type: 'danger' }); return; }
+    ctx.toast('اتسجّلت العملية', { type: 'success', action: { label: 'تراجع', onClick: () => ctx.store.undo() } });
+  };
+  const skip = (p) => {
+    const res = ctx.dispatch({ type: 'recurring/skip', id: p.rule.id });
+    if (!res.ok) { ctx.toast(res.error, { type: 'danger' }); return; }
+    ctx.toast('اتخطّينا العملية دي', { action: { label: 'تراجع', onClick: () => ctx.store.undo() } });
+  };
+
+  const sections = [];
+  if (pending.length) {
+    sections.push(h('div.dashboard-up-group', { dataset: { group: 'pending' } },
+      h('h3.dashboard-up-title', 'عمليات متكررة مستنياك'),
+      h('ul.dashboard-up-list', pending.map((p) => {
+        const t = p.rule.template || {};
+        const cur = curOf(ctx, accounts.get(t.accountId));
+        const name = String(p.rule.name || t.note || '').trim() || TX_TYPES[t.type]?.label || 'عملية';
+        return h('li.dashboard-up-item', { dataset: { rule: p.rule.id } },
+          h('div.dashboard-up-main', h('strong', name),
+            h('span.muted.small', `${fmtDate(p.date, 'long')}${p.more ? ` · و${digitize(String(p.more))} كمان` : ''}`)),
+          amountText(t.amount || 0, { tone: 'neutral', currency: cur }),
+          h('div.dashboard-up-actions',
+            button('سجّل', { size: 'sm', variant: 'primary', onClick: () => post(p), ariaLabel: `سجّل ${name}` }),
+            button('تخطّي', { size: 'sm', variant: 'ghost', onClick: () => skip(p), ariaLabel: `تخطّي ${name}` })));
+      }))));
+  }
+  if (obligations.length) {
+    sections.push(h('div.dashboard-up-group', { dataset: { group: 'obligations' } },
+      h('h3.dashboard-up-title', 'التزامات الـ 30 يوم الجايين'),
+      h('ul.dashboard-up-list', obligations.slice(0, 6).map((it) => h('li.dashboard-up-item',
+        h('span.dashboard-up-icon', icon(KIND_ICON[it.kind] || 'clock', { size: 18 })),
+        h('div.dashboard-up-main', h('strong', it.label),
+          h('span.small', { class: it.overdue ? 'dashboard-overdue' : 'muted' },
+            it.kind === 'purification' ? 'لازم تتخلص منها' : it.overdue ? 'متأخر' : it.dueDate ? `${fmtDate(it.dueDate, 'long')} · ${relative(it.dueDate, ctx.today)}` : '')),
+        amountText(it.amount, { tone: 'neutral', currency: isCurrencyCode(it.currency) ? it.currency : base }))))));
+  }
+  if (collect.length) {
+    sections.push(h('div.dashboard-up-group', { dataset: { group: 'collect' } },
+      h('h3.dashboard-up-title', 'فلوس ليك معاد تحصيلها'),
+      h('ul.dashboard-up-list', collect.slice(0, 4).map((u) => h('li.dashboard-up-item.is-clickable', {
+        role: 'button', tabIndex: 0, onClick: () => ctx.navigate('debts', { debtId: u.debt.id }),
+        onKeydown: (e) => { if (e.key === 'Enter') ctx.navigate('debts', { debtId: u.debt.id }); },
+      },
+      h('span.dashboard-up-icon', icon('handshake', { size: 18 })),
+      h('div.dashboard-up-main', h('strong', u.debt.person),
+        h('span.small', { class: u.overdue ? 'dashboard-overdue' : 'muted' }, u.overdue ? 'متأخر' : `${fmtDate(u.date, 'long')} · ${relative(u.date, ctx.today)}`)),
+      amountText(u.amount, { tone: 'in', currency: curOf(ctx, u.debt) }))))));
+  }
+  return card({
+    cls: 'dashboard-upcoming',
+    title: 'الجاي قريب',
+    icon: 'clock',
+    children: sections.length ? h('div.stack', sections) : h('p.dashboard-calm.muted', 'مفيش حاجة مستنياك الفترة الجاية. استمتع بالهدوء.'),
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Goals, zakat, currencies
+// ---------------------------------------------------------------------------------------------
+
+function goalsCard(ctx) {
+  const goals = ctx.d.goals || [];
+  return card({
+    cls: 'dashboard-goals',
+    title: 'أهدافك',
+    icon: 'target',
+    actions: button(goals.length ? 'كلها' : 'هدف جديد', { variant: 'ghost', size: 'sm', onClick: () => ctx.navigate('goals') }),
+    children: goals.length
+      ? h('ul.dashboard-goal-list', goals.slice(0, 3).map((g) => {
+        const cur = curOf(ctx, g.goal);
+        const tone = g.status === 'done' || g.status === 'on_track' ? 'success' : g.status === 'overdue' ? 'danger' : g.status === 'behind' ? 'warning' : 'primary';
+        return h('li.dashboard-goal', { dataset: { goal: g.goal.id } },
+          h('div.row-between', h('span.dashboard-goal-name', h('span.emoji', g.goal.icon || '🎯'), g.goal.name), h('strong', pct(g.progressPct, 0))),
+          progressBar({ value: g.current, max: g.goal.targetAmount || 1, tone, label: g.goal.name }),
+          h('div.row-between.small.muted', amountText(g.current, { tone: 'neutral', currency: cur }),
+            h('span', 'من '), amountText(g.goal.targetAmount, { tone: 'neutral', currency: cur })));
+      }))
+      : h('p.muted.small', 'لسه مفيش أهداف. اكتب اللي بتحوّش عشانه (عمرة، عربية، جواز…) وميزان يتابعه معاك.'),
+  });
+}
+
+function zakatCard(ctx) {
+  const z = ctx.d.zakat;
+  const hawl = z.hawl;
+  const owed = safe((z.remainingCurrent || 0) + (z.unpaidRecordsTotal || 0));
+  const body = [];
+  if (hawl.status === 'not_set') {
+    body.push(h('p', 'لسه ماحددتش بداية الحول، فمش عارفين ميعاد زكاتك.'),
+      button('حدّد الحول', { variant: 'soft', size: 'sm', onClick: () => openHawlForm(ctx) }));
+  } else {
+    const due = hawl.status === 'due';
+    body.push(h('div.dashboard-zakat-days', { class: due ? 'is-due' : '' },
+      due
+        ? h('strong', hawl.daysLeft < 0 ? `حلّ ميعادها من ${digitize(String(-hawl.daysLeft))} يوم` : 'حلّ ميعاد الزكاة')
+        : [h('strong.dashboard-zakat-num', digitize(String(hawl.daysLeft))), h('span', ' يوم على حولان الحول')]),
+    h('p.muted.small', `${fmtDate(hawl.dueDate, 'long')} · ${hawl.dueDateHijri || hijri(hawl.dueDate)}`));
+    if (z.nisab.missingPrice) {
+      body.push(alertBox({ tone: 'info', message: 'سعر المعادن مش مسجّل، فالنصاب مش متحسب.', action: { label: 'سجّل الأسعار', onClick: () => openMetalPricesForm(ctx) } }));
+    } else if (!z.aboveNisab && owed === 0) {
+      body.push(h('p.muted', 'مالك لسه تحت النصاب، فمفيش زكاة واجبة دلوقتي.'));
+    } else {
+      body.push(h('div.dashboard-zakat-due', h('span.muted.small', 'الزكاة التقديرية'), amountText(owed, { tone: 'neutral' })));
+    }
+  }
+  return card({
+    cls: 'dashboard-zakat',
+    title: 'الزكاة',
+    icon: 'moon',
+    actions: button('افتح', { variant: 'ghost', size: 'sm', onClick: () => ctx.navigate('zakat') }),
+    children: h('div.stack-sm', body),
+  });
+}
+
+function currencyCard(ctx) {
+  const { state, d } = ctx;
+  const settings = state.settings;
+  const base = baseOf(ctx);
+  const inUse = currenciesInUse(state);
+  if (inUse.length < 2) return null;
+  const fx = d.fx || fxStatus(state, ctx.today);
+  const by = d.netWorth.byCurrency;
+  const nativeTotal = (code) => {
+    if (by && by[code]) return by[code].total;
+    return state.accounts.filter((a) => !a.archived && curOf(ctx, a) === code).reduce((s, a) => s + (d.balances[a.id] || 0), 0);
+  };
+  const rates = new Map((fx.rates || []).map((r) => [r.code, r]));
+  const problems = (fx.rates || []).filter((r) => r.missing || r.stale);
+  return card({
+    cls: 'dashboard-currencies',
+    title: 'فلوسك حسب العملة',
+    subtitle: 'كل عملة بمبلغها الحقيقي ومعادلها بالعملة الأساسية',
+    icon: 'coins',
+    actions: button('أسعار الصرف', { variant: 'ghost', size: 'sm', onClick: () => ctx.navigate('settings', { section: 'fx' }) }),
+    children: h('div.stack',
+      h('ul.dashboard-cur-list', inUse.map((code) => {
+        const total = nativeTotal(code);
+        const info = rates.get(code);
+        const r = code === base ? null : rateFor(settings, code, ctx.today);
+        return h('li.dashboard-cur', { dataset: { currency: code } },
+          h('div.dashboard-cur-main', h('strong', currencyName(code)),
+            code === base ? h('span.muted.small', 'العملة الأساسية')
+              : h('span.muted.small', r.estimated
+                ? `سعر تقريبي: 1 ${currencySymbol(code)} = ${num(r.rate, 2)} ${currencySymbol(base)}`
+                : `1 ${currencySymbol(code)} = ${num(r.rate, 2)} ${currencySymbol(base)}${r.date ? ` (${fmtDate(r.date, 'short')})` : ''}`)),
+          h('div.dashboard-cur-end', amountText(total, { tone: 'neutral', currency: code }),
+            code !== base ? h('span.muted.small', '≈ ', amountText(convert(total, code, base, settings, ctx.today), { tone: 'neutral', currency: base })) : null),
+          info && info.stale ? badge('السعر قديم', 'warning') : null);
+      })),
+      problems.length ? alertBox({
+        tone: 'warning',
+        title: problems.some((p) => p.missing) ? 'سعر الصرف مش مسجّل' : 'سعر الصرف قديم',
+        message: problems.some((p) => p.missing)
+          ? 'حدّد سعر الريال بالجنيه علشان الحسابات تبقى مظبوطة.'
+          : 'آخر سعر مسجّل أقدم من أسبوعين. حدّثه علشان الأرقام تفضل دقيقة.',
+        action: { label: 'حدّث السعر', onClick: () => ctx.navigate('settings', { section: 'fx' }) },
+      }) : null),
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// View
+// ---------------------------------------------------------------------------------------------
 
 export const view = {
   id: 'dashboard',
   title: 'الرئيسية',
   icon: 'home',
   render(ctx) {
-    return h('div.page', pageHeader({ title: 'الرئيسية' }), emptyState({ icon: 'home', title: 'الشاشة دي لسه بتتجهز', message: 'قريبًا.' }));
+    const { state, d, today } = ctx;
+    const fresh = !state.accounts.some((a) => !a.archived) && state.transactions.length === 0;
+    const root = h('div.page.dashboard-page',
+      pageHeader({
+        title: 'أهلًا بيك',
+        subtitle: `${fmtDate(today, 'long')} · ${hijri(today)}`,
+      }),
+      quickActions(ctx));
+
+    const items = checklistItems(ctx);
+    const pendingSetup = items.some((i) => !i.done);
+    if (fresh) {
+      root.append(checklistCard(ctx, items, true));
+      return root;
+    }
+
+    const minAction = Number(state.settings?.minActionAmount ?? DEFAULT_SETTINGS.minActionAmount);
+    const showIdle = d.liquidity.idle.amount > minAction && d.liquidity.deficit === 0;
+    if (showIdle) root.append(idleCard(ctx));
+
+    root.append(h('div.dashboard-grid',
+      netWorthCard(ctx),
+      monthCard(ctx),
+      liquidityMeter(ctx)));
+
+    const insights = insightsCard(ctx, showIdle);
+    if (insights) root.append(insights);
+    root.append(upcomingCard(ctx));
+    root.append(h('div.dashboard-grid.dashboard-grid-2', goalsCard(ctx), zakatCard(ctx)));
+    const cur = currencyCard(ctx);
+    if (cur) root.append(cur);
+    if (pendingSetup) root.append(checklistCard(ctx, items, false));
+    return root;
   },
 };

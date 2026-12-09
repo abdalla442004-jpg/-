@@ -435,6 +435,51 @@ test('tx/update keeps user tags, drops forged markers and adds its own; tx/delet
 // Robustness
 // ---------------------------------------------------------------------------
 
+test('an unsaved change the user undoes stays undone; a replaced state is checked again before confirming', async (t) => {
+  const fake = createFakeDb();
+  fake.seed(`${INBOX}/r1`, pendingDoc(at(0), addTx(1200)));
+  const ctl = { failing: false };
+  const storage = failingSaves(memStorage(), ctl);
+  const store = await openStore(t, storage);
+  ctl.failing = true;
+  startProcessor(t, fake.db, store);
+  await waitFor(() => store.getState().transactions.length === 1, 'dispatch');
+  store.undo(); // the user's choice: Claude's expense goes away before it was ever saved
+  await sleep(40);
+  ctl.failing = false;
+  await waitFor(() => docOf(fake, 'r1').status === 'applied', 'confirmed');
+  assert.deepEqual(amounts(store), []);
+  assert.deepEqual((await storage.load()).transactions, []);
+
+  // a second request: unsaved when the state is replaced by the stored one (reload) -> applied again, once
+  fake.remoteSet(`${INBOX}/r2`, pendingDoc(at(1), addTx(1300)));
+  ctl.failing = true;
+  await waitFor(() => amounts(store).includes(1300), 'second dispatch');
+  assert.equal(await store.reload(), true);
+  assert.deepEqual(amounts(store), []);
+  ctl.failing = false;
+  await waitFor(() => docOf(fake, 'r2').status === 'applied', 'second confirmed');
+  assert.deepEqual(amounts(store), [1300]);
+  assert.deepEqual((await storage.load()).transactions.map((x) => x.amount), [1300]);
+});
+
+test('the state never shares frozen objects with the db snapshot', async (t) => {
+  const fake = createFakeDb();
+  const prices = [{ date: '2026-12-01', price: 390000 }];
+  fake.seed(`${INBOX}/h1`, pendingDoc(at(0), { type: 'holding/add', payload: { holding: { name: 'ذهب', assetClass: 'gold', price: 400000, prices } } }));
+  const store = await openStore(t, memStorage());
+  startProcessor(t, fake.db, store);
+  await waitFor(() => docOf(fake, 'h1').status === 'applied', 'applied');
+  const frozen = [];
+  const walk = (v, path) => {
+    if (!v || typeof v !== 'object') return;
+    if (Object.isFrozen(v)) frozen.push(path);
+    for (const k of Object.keys(v)) walk(v[k], `${path}.${k}`);
+  };
+  walk(store.getState(), 'state');
+  assert.deepEqual(frozen, []);
+});
+
 test('a failed status write is retried with backoff until it lands, without applying again', async (t) => {
   const fake = createFakeDb();
   fake.seed(`${INBOX}/r1`, pendingDoc(at(0), addTx(800)));
@@ -468,6 +513,25 @@ test('a request edited while it is being claimed is applied in its new version o
   await sleep(20);
   assert.deepEqual(amounts(store), [50000]);
   assert.equal(docOf(fake, 'r1').appliedHash, hashOf('r1', edited));
+});
+
+test('a refused request corrected while it is being judged is applied in its corrected version', async (t) => {
+  const fake = createFakeDb();
+  const refused = pendingDoc(at(0), addTx(500, { note: 'ن'.repeat(INBOX_LIMITS.maxTextLength + 1) }));
+  const corrected = pendingDoc(at(0), addTx(500, { note: 'غدا' }));
+  fake.seed(`${INBOX}/r1`, refused);
+  let edits = 0; // Claude fixes the request in place right after the processor read it
+  fake.hook(({ op, path }) => {
+    if (op === 'update' && path.endsWith('/inbox/r1') && edits === 0) { edits += 1; fake.remoteSet(path, corrected); }
+  });
+  const store = await openStore(t, memStorage());
+  const { batches } = startProcessor(t, fake.db, store);
+  await waitFor(() => ['applied', 'rejected'].includes(docOf(fake, 'r1').status), 'final status');
+  await sleep(20);
+  assert.equal(docOf(fake, 'r1').status, 'applied');
+  assert.equal(docOf(fake, 'r1').appliedHash, hashOf('r1', corrected));
+  assert.deepEqual(amounts(store), [500]);
+  assert.equal(batches.reduce((n, b) => n + b.rejected.length, 0), 0);
 });
 
 test('a doc id reused for a new request is applied again; a repeated delivery of the same request is not', async (t) => {

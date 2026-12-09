@@ -1,39 +1,41 @@
 // Storage adapter on top of the Claude artifact `db` capability (SPEC 14.2, layout format 2).
 //
 // Layout (all paths under P = 'data/users/<uid>'):
-//   profile               { app: 'mizan', format: 2, schemaVersion, meta, settings, savedAt, writer, session, docs }
-//   lists/data/<doc id>   { part, items, savedAt, writer } (+ month for transaction parts)
-//   lists/backups/<id>    { kind: 'meta', createdAt, reason, size, day?, chunks }, or { kind: 'pending', ... } while it is
-//                         written or deleted; chunks <id>.0, <id>.1, ... -> { kind: 'chunk', part, text }
-// The state is cut into parts of at most DOC_MAX_BYTES: each of the 8 entity lists ('accounts', 'accounts_2', ...),
-// 'budgets' (items { key, amounts }) and the transactions of each month ('tx:2026-12', 'tx:2026-12_2', ...).
-// `profile.docs` maps every part to the id of the doc holding its current version.
+//   profile             { app: 'mizan', format: 2, schemaVersion, meta, settings, extra?, savedAt, writer, session, parent,
+//                         docs }   docs: part -> id of the doc that holds the part's current version
+//   lists/data/<id>     { part, items, savedAt, writer } (+ month for transaction parts)
+//   lists/backups/<id>  { kind: 'meta', createdAt, reason, size, day?, chunks } + chunks <id>.0, <id>.1, ... { kind: 'chunk',
+//                       part, text }. While a backup is written or deleted, <id> holds { kind: 'pending', ... } instead.
+// Parts: each entity list ('accounts', 'accounts_2', ...), 'budgets' (items { key, amounts }) and the transactions of each
+// month ('tx:2026-12', 'tx:2026-12_2', ...), each at most DOC_MAX_BYTES. Unknown top-level state keys go to profile.extra.
 //
-// Saving is copy-on-write. Each changed part is written under a NEW doc id (a doc that a profile points to is never
-// overwritten). Then the adapter checks that the stored profile is still the one it started from, and writes the
-// profile. That single write switches readers to the new version: readers never see a mix of two saves, and a save
-// that stops part-way leaves the previous state intact. The profile is then read back; if another device's profile
-// replaced ours, the save reports a conflict. Versions that no profile points to are deleted later, after a grace
-// period (garbage collection), so a reader or a concurrent writer that still uses them is not disturbed.
+// Saving is copy-on-write. Changed parts are written under NEW ids (a doc that a profile points to is never overwritten).
+// Then the adapter checks that the stored profile is still the one it planned from, and writes the profile. That single
+// write switches every reader to the new version: readers never see a mix of two saves, and a save that stops half-way
+// leaves the previous state intact. The profile is read back after a short delay; if another device's profile replaced
+// ours, the save reports a conflict instead of success. Versions that no profile points to are deleted later, after a
+// grace period (garbage collection), so readers and concurrent writers that still use them are not disturbed.
 //
-// Invariants: never write during load(), from a snapshot callback, or with unchanged content; one write at a time
-// (each awaited); every db call is time-boxed.
+// Never writes during load(), from a snapshot callback, or with unchanged content. One write at a time (each awaited).
+// Every db call is time-boxed.
 
 export const PROFILE_FORMAT = 2;
-export const DOC_MAX_BYTES = 200000; // part size threshold
+export const DOC_MAX_BYTES = 200000; // size threshold of one part
 export const BODY_LIMIT_BYTES = 256 * 1024; // the platform limit per document body
 export const LOAD_TIMEOUT_MS = 15000;
-export const OP_TIMEOUT_MS = 15000; // every other db call
+export const OP_TIMEOUT_MS = 15000; // any other single db call
 export const ENTITY_DOCS = ['accounts', 'categories', 'holdings', 'recurring', 'goals', 'debts', 'zakatRecords', 'snapshots'];
 export const BACKUP_QUOTAS = { auto: 2, 'before-replace': 2, 'before-reset': 2, corrupt: 2 };
 export const BACKUP_QUOTA_OTHER = 3;
-export const GC_GRACE_MS = 10 * 60 * 1000; // unreferenced docs seen at load are deleted this long after
-export const OWN_GC_GRACE_MS = 60 * 1000; // versions replaced by our own commit are deleted this long after
+export const GC_GRACE_MS = 10 * 60 * 1000; // an unreferenced doc that a running save may still commit
+export const OWN_GC_GRACE_MS = 60 * 1000; // an unreferenced doc that no running save can commit any more
 export const MAX_SAVE_MS = 5 * 60 * 1000; // a save whose new docs are older than this does not commit
 const GC_BATCH = 8; // deletions per garbage collection pass
+const GC_MIN_DELAY_MS = 5000;
 const PENDING_BACKUP_GRACE_MS = 24 * 3600 * 1000; // another device's unfinished backup is removed after a day
-const PART_OVERHEAD = 512; // bytes reserved for a part's fields besides `items` (writer ids are cut to 64 chars)
+const PART_OVERHEAD = 512; // bytes kept free in a part for its fields besides `items` (writer ids are cut to 64 chars)
 const MAX_RELIEF_ROUNDS = 12;
+const KNOWN_KEYS = new Set(['schemaVersion', 'meta', 'settings', 'budgets', 'transactions', ...ENTITY_DOCS]);
 
 const MSG = {
   quota: 'مساحة بيانات ميزان في Claude اتملت. امسح نسخ احتياطية قديمة أو نزّل نسخة من بياناتك وحاول مرة ثانية.',
@@ -88,6 +90,8 @@ export function mapDbError(e, fallback = MSG.save) {
 const arabicError = (message, flags) => Object.assign(new Error(message), { arabic: true }, flags);
 const transientError = (message, cause) => arabicError(message, { transient: true, cause });
 const conflictError = () => arabicError(MSG.conflict, { conflict: true });
+/** Errors after which the write certainly did not happen. */
+const refused = (e) => !!(e && (e.quota || e.readOnly || e.tooLarge || e.invalid || e.notSent));
 
 function corruptError(raw) {
   let rawJson = null;
@@ -108,7 +112,7 @@ const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 const SEGMENT_RE = /^[A-Za-z0-9_\-.~:@+]+$/;
 /** True for a string usable as one db path segment. */
-const validSegment = (s) => typeof s === 'string' && s.length > 0 && s.length <= 512 && SEGMENT_RE.test(s) && s !== '.' && s !== '..';
+const validSegment = (s) => typeof s === 'string' && s.length > 0 && s.length <= 500 && SEGMENT_RE.test(s) && s !== '.' && s !== '..';
 
 const MONTH_RE = /^\d{4}-\d{2}/;
 const monthOfTx = (tx) => (tx && typeof tx.date === 'string' && MONTH_RE.test(tx.date) ? tx.date.slice(0, 7) : 'unknown');
@@ -178,10 +182,11 @@ function validPart(part) {
 }
 
 const budgetItems = (budgets) => (isObj(budgets) ? Object.keys(budgets).map((key) => ({ key, amounts: budgets[key] })) : []);
+const extraOf = (state) => Object.fromEntries(Object.keys(state).filter((k) => !KNOWN_KEYS.has(k)).map((k) => [k, state[k]]));
 
 /**
- * Builds the state object (top-level keys exactly as SPEC section 4) from the profile and the items of every part
- * (a Map or object: part id -> items). Parts of one list are joined in order (_2 before _10).
+ * Builds the state object (top-level keys as SPEC section 4, plus profile.extra) from the profile and the items of
+ * every part (a Map or an object: part id -> items). Parts of one list are joined in order (_2 before _10).
  */
 export function assembleState({ profile, parts }) {
   const groups = new Map(); // base -> [{ n, items }]
@@ -194,7 +199,7 @@ export function assembleState({ profile, parts }) {
   const months = [...groups.keys()].filter((b) => b.startsWith('tx:')).sort();
   const budgets = {};
   for (const item of list('budgets')) budgets[item.key] = item.amounts;
-  return {
+  const state = {
     schemaVersion: profile.schemaVersion,
     meta: profile.meta,
     settings: profile.settings,
@@ -209,6 +214,8 @@ export function assembleState({ profile, parts }) {
     zakatRecords: list('zakatRecords'),
     snapshots: list('snapshots'),
   };
+  if (isObj(profile.extra)) for (const [k, v] of Object.entries(profile.extra)) if (!KNOWN_KEYS.has(k)) state[k] = v;
+  return state;
 }
 
 /** UTF-8 bytes a UTF-16 unit adds inside a JSON string literal. */
@@ -253,11 +260,12 @@ function profileKey(data) {
   try { return `raw:${JSON.stringify(data)}`; } catch { return 'raw:?'; }
 }
 
-const coreOf = (x) => JSON.stringify([x.schemaVersion, x.meta, x.settings]);
+const coreOf = (schemaVersion, meta, settings, extra) => JSON.stringify([schemaVersion, meta, settings, extra || {}]);
 const sortedObject = (map) => Object.fromEntries([...map].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)));
 const plain = (body) => JSON.parse(JSON.stringify(body));
 /** A snapshot the server confirmed (anything else may come from a local cache). */
 const confirmed = (snap) => !!(snap && snap.metadata && snap.metadata.fromCache === false);
+const dataOf = (snap) => (snap && snap.exists ? snap.data() : null);
 
 function newSession() {
   const bytes = new Uint8Array(5);
@@ -296,9 +304,9 @@ async function inBatches(list, size, fn) {
 
 /**
  * openDbStorage({ db, uid, deviceId, now, ...tuning }) -> Promise<Storage> (kind 'claude', SPEC 8 interface).
- * Resolves at once (nothing is read here); rejects with an Arabic `{ setup: true }` error for a missing db or a uid that
- * is not a single path segment. Tuning options exist for tests: clock (ms, for ages), chunkBytes, loadTimeoutMs,
- * opTimeoutMs, retryDelayMs, loadTries, debounceMs, gcGraceMs, ownGcGraceMs, maxSaveMs, settleMs.
+ * Resolves at once (nothing is read here). Rejects with an Arabic `{ setup: true }` error when db is missing or uid is not
+ * a single path segment. Tuning options exist for tests: clock (ms, for ages), chunkBytes, loadTimeoutMs, opTimeoutMs,
+ * retryDelayMs, loadTries, debounceMs, gcGraceMs, ownGcGraceMs, maxSaveMs, settleMs.
  */
 export async function openDbStorage({
   db, uid, deviceId = 'dev', now = () => new Date().toISOString(), clock = () => Date.now(),
@@ -307,7 +315,7 @@ export async function openDbStorage({
   gcGraceMs = GC_GRACE_MS, ownGcGraceMs = OWN_GC_GRACE_MS, maxSaveMs = MAX_SAVE_MS, settleMs,
 } = {}) {
   if (!db || typeof db.doc !== 'function' || typeof db.collection !== 'function') throw arabicError(MSG.setup, { setup: true });
-  const userId = typeof uid === 'number' ? String(uid) : uid;
+  const userId = typeof uid === 'number' && Number.isFinite(uid) ? String(uid) : uid;
   if (!validSegment(userId)) throw arabicError(MSG.setup, { setup: true, invalidUid: true });
 
   const P = `data/users/${userId}`;
@@ -319,29 +327,31 @@ export async function openDbStorage({
   const dataRef = (id) => db.doc(`${P}/lists/data/${id}`);
   const backupRef = (id) => db.doc(`${P}/lists/backups/${id}`);
 
-  // The stored profile as of our last load or commit: { key, savedAt, docs: Map(part -> doc id),
-  // json: Map(part -> items json), core }. null = no baseline yet.
+  // base: the stored profile as of our last load or commit -> { key, savedAt, docs: Map(part -> id),
+  // json: Map(part -> items JSON), core }. null = no baseline yet.
   let base = null;
-  let maybeCommitted = null; // a commit whose outcome is unknown (its acknowledgement and read-back both failed)
+  let pendingCommit = null; // { key, base } of a profile write whose outcome is unknown (resolved by the next save)
   let lastWritten = null; // savedAt of our last profile write attempt
   let seq = 0;
-  const garbage = new Map(); // doc id -> { since, grace }: unreferenced versions waiting for deletion
-  const drafts = new Map(); // doc id -> { part, json, writtenAt }: written by a save that did not commit (reusable)
+  const garbage = new Map(); // doc id -> { since, grace }: unreferenced versions, deleted once their grace is over
+  const drafts = new Map(); // doc id -> { part, json, baseKey, writtenAt }: written by a save that did not commit
   let saveChain = Promise.resolve(); // saves, clear() and garbage collection, one at a time
   let backupChain = Promise.resolve(); // backup writes and deletions, one at a time
   let backupGcDone = false;
+  let gcTimer = null;
+  let gcTimerAt = Infinity;
 
   const emptyBase = () => ({ key: 'none', savedAt: null, docs: new Map(), json: new Map(), core: null });
   const physicalId = (part, token) => `${part.replace(/:/g, '-')}.${token}`;
 
   function enqueue(task) {
-    const p = saveChain.then(task, task);
+    const p = saveChain.then(() => task());
     saveChain = p.then(noop, noop);
     return p;
   }
 
   function withBackupLock(task) {
-    const p = backupChain.then(task, task);
+    const p = backupChain.then(() => task());
     backupChain = p.then(noop, noop);
     return p;
   }
@@ -359,6 +369,7 @@ export async function openDbStorage({
   function checkProfile(data) {
     const ok = isObj(data) && data.app === 'mizan' && data.format === PROFILE_FORMAT && Number.isFinite(data.schemaVersion)
       && isObj(data.meta) && isObj(data.settings) && typeof data.savedAt === 'string' && isObj(data.docs)
+      && (data.extra === undefined || isObj(data.extra))
       && Object.entries(data.docs).every(([part, id]) => validPart(part) && validSegment(id));
     if (!ok) throw corruptError(data);
     return clone(data);
@@ -372,7 +383,7 @@ export async function openDbStorage({
     return clone(body.items);
   }
 
-  /** One pass: the profile, then every data doc. -> { empty: true } | { profile, parts, missing, cache, listed } */
+  /** One pass: the profile, then the data docs. -> { empty: true } | { profile, parts, missing, cache, listed } */
   async function readOnce() {
     const pSnap = await read(() => profileRef.get());
     if (!pSnap.exists) {
@@ -384,7 +395,10 @@ export async function openDbStorage({
     let cache = !confirmed(pSnap) || !confirmed(qSnap);
     const found = new Map();
     for (const d of qSnap.docs || []) if (d.exists) found.set(d.id, d);
-    const listed = [...found.keys()];
+    const listed = [...found.values()].map((d) => {
+      const body = d.data();
+      return { id: d.id, savedAt: isObj(body) ? body.savedAt : undefined };
+    });
     // a doc the listing lacks may still exist (listing limits): ask for it directly
     const lacking = Object.values(profile.docs).filter((id) => !found.has(id));
     const direct = await inBatches(lacking, 8, (id) => read(() => dataRef(id).get()));
@@ -394,7 +408,7 @@ export async function openDbStorage({
     });
     const parts = new Map();
     const missing = [];
-    for (const [part, id] of Object.entries(profile.docs)) { // only what the profile lists is read or checked
+    for (const [part, id] of Object.entries(profile.docs)) { // only docs the profile points to are read and checked
       const snap = found.get(id);
       if (snap) parts.set(part, checkPart(part, snap.data()));
       else missing.push(part);
@@ -402,25 +416,36 @@ export async function openDbStorage({
     return { profile, parts, missing, cache, listed };
   }
 
-  /** Remembers which listed docs no profile points to (deleted after gcGraceMs, if still unreferenced then). */
-  function observe(listed, docs) {
+  /** Records which listed docs no profile points to; they are deleted once their grace period is over. */
+  function observe(listed, profileSavedAt, docs) {
     const inUse = new Set(docs.values());
-    const present = new Set(listed);
-    const t = clock();
+    const present = new Set(listed.map((d) => d.id));
     for (const id of [...garbage.keys()]) if (!present.has(id) || inUse.has(id)) garbage.delete(id);
     for (const id of [...drafts.keys()]) if (!present.has(id) || inUse.has(id)) drafts.delete(id);
-    for (const id of listed) {
-      if (!inUse.has(id) && !drafts.has(id) && !garbage.has(id)) garbage.set(id, { since: t, grace: gcGraceMs });
+    const since = clock();
+    let soonest = Infinity;
+    for (const { id, savedAt } of listed) {
+      if (inUse.has(id) || drafts.has(id) || garbage.has(id)) continue;
+      // A version that a save can still commit was planned on the stored profile, so its savedAt is newer than it.
+      const old = typeof savedAt === 'string' && savedAt <= profileSavedAt;
+      const grace = old ? ownGcGraceMs : gcGraceMs;
+      garbage.set(id, { since, grace });
+      soonest = Math.min(soonest, grace);
     }
+    if (soonest < Infinity) scheduleGc(soonest);
   }
 
   function adoptLoaded(pass) {
-    maybeCommitted = null;
+    pendingCommit = null;
     if (!pass) { base = emptyBase(); return; }
-    const docs = new Map(Object.entries(pass.profile.docs));
+    const { profile } = pass;
+    const docs = new Map(Object.entries(profile.docs));
     const json = new Map([...pass.parts].map(([part, items]) => [part, JSON.stringify(items)]));
-    base = { key: profileKey(pass.profile), savedAt: pass.profile.savedAt, docs, json, core: coreOf(pass.profile) };
-    observe(pass.listed, docs);
+    base = {
+      key: profileKey(profile), savedAt: profile.savedAt, docs, json,
+      core: coreOf(profile.schemaVersion, profile.meta, profile.settings, profile.extra),
+    };
+    observe(pass.listed, profile.savedAt, docs);
   }
 
   async function loadInner(isCancelled) {
@@ -432,7 +457,7 @@ export async function openDbStorage({
         adoptLoaded(pass);
         return assembleState({ profile: pass.profile, parts: pass.parts });
       }
-      // the profile points to docs we cannot see: a profile read before a newer commit, or a stale cache
+      // the profile points to docs we cannot see: a stale cache, or a profile read just before a newer commit
       if (attempt >= loadTries) {
         if (pass.cache) throw transientError(MSG.cache);
         throw corruptError({ profile: pass.profile, missing: pass.missing, parts: Object.fromEntries(pass.parts) });
@@ -440,6 +465,66 @@ export async function openDbStorage({
       await sleep(retryDelayMs);
       if (isCancelled()) return undefined;
     }
+  }
+
+  // ----- garbage collection ----------------------------------------------------
+
+  /** Ids that our baseline (or a commit that may have landed) points to: never collected. */
+  function protectedIds() {
+    const keep = new Set(base ? base.docs.values() : []);
+    if (pendingCommit) for (const id of pendingCommit.base.docs.values()) keep.add(id);
+    return keep;
+  }
+
+  /** -> [[id, msUntilDue]] of every collectable doc (due when <= 0). */
+  function collectable() {
+    const t = clock();
+    const keep = protectedIds();
+    const out = [];
+    for (const [id, g] of garbage) if (!keep.has(id)) out.push([id, g.since + g.grace - t]);
+    for (const [id, d] of drafts) if (!keep.has(id)) out.push([id, d.writtenAt + maxSaveMs - t]);
+    return out;
+  }
+
+  /** Deletes due versions that the stored profile does not point to (at most GC_BATCH per pass). -> number deleted. */
+  async function runGc() {
+    const due = collectable().filter(([, wait]) => wait <= 0).map(([id]) => id);
+    if (!due.length) return 0;
+    let snap;
+    try { snap = await read(() => profileRef.get()); } catch { return 0; }
+    if (!confirmed(snap)) return 0;
+    const data = dataOf(snap);
+    if (snap.exists && !(isObj(data) && isObj(data.docs))) return 0; // cannot tell which docs are in use
+    const stored = new Set(data ? Object.values(data.docs) : []);
+    const keep = protectedIds();
+    let deleted = 0;
+    for (const id of due) {
+      if (deleted >= GC_BATCH) break;
+      if (stored.has(id)) { garbage.delete(id); drafts.delete(id); continue; }
+      if (keep.has(id)) continue;
+      try { await call(() => dataRef(id).delete()); } catch { break; }
+      garbage.delete(id);
+      drafts.delete(id);
+      deleted += 1;
+    }
+    return deleted;
+  }
+
+  function scheduleGc(delayMs) {
+    const wait = Math.max(GC_MIN_DELAY_MS, Math.ceil(delayMs) + 50);
+    const at = Date.now() + wait;
+    if (gcTimer !== null && gcTimerAt <= at) return;
+    if (gcTimer !== null) clearTimeout(gcTimer);
+    gcTimerAt = at;
+    gcTimer = setTimeout(() => {
+      gcTimer = null;
+      gcTimerAt = Infinity;
+      enqueue(runGc).then(() => {
+        const waits = collectable().map(([, w]) => w);
+        if (waits.length) scheduleGc(Math.min(...waits));
+      }, noop);
+    }, wait);
+    if (typeof gcTimer.unref === 'function') gcTimer.unref(); // never keeps a process alive
   }
 
   // ----- writing -------------------------------------------------------------
@@ -460,7 +545,7 @@ export async function openDbStorage({
     ? { part, month: d.month, items: d.items, savedAt, writer }
     : { part, items: d.items, savedAt, writer });
 
-  /** No save is written unless every doc fits the platform limit (checked before the first write). */
+  /** Nothing is written unless every doc of the save fits the platform limit. */
   function checkSizes(fresh, profile) {
     for (const f of fresh) {
       if (byteLength(JSON.stringify(f.body)) > BODY_LIMIT_BYTES - 256) throw arabicError(MSG.itemTooBig, { tooLarge: true });
@@ -468,7 +553,7 @@ export async function openDbStorage({
     if (byteLength(JSON.stringify(profile)) > BODY_LIMIT_BYTES - 256) throw arabicError(MSG.tooBig, { tooLarge: true });
   }
 
-  /** The baseline when save() runs before any load(): whatever is stored now (everything gets rewritten). */
+  /** The baseline when save() runs before any load(): whatever is stored now (every part gets written). */
   async function baselineFromRemote() {
     const snap = await read(() => profileRef.get());
     if (!snap.exists) {
@@ -482,10 +567,10 @@ export async function openDbStorage({
     base = { key: profileKey(data), savedAt: isObj(data) && typeof data.savedAt === 'string' ? data.savedAt : null, docs, json: new Map(), core: null };
   }
 
-  function nextSavedAt() {
+  /** Strictly after the baseline's savedAt (and our previous writes), even with a frozen or skewed clock. */
+  function nextSavedAt(b) {
     let at = String(now());
-    const floors = [base && base.savedAt, lastWritten, maybeCommitted && maybeCommitted.savedAt].filter((s) => typeof s === 'string');
-    const floor = floors.sort().pop();
+    const floor = [b.savedAt, lastWritten].filter((s) => typeof s === 'string').sort().pop();
     if (floor !== undefined && at <= floor) {
       const t = Date.parse(floor);
       at = Number.isNaN(t) ? `${floor}~` : new Date(t + 1).toISOString();
@@ -493,10 +578,12 @@ export async function openDbStorage({
     return at;
   }
 
-  /** A draft of this part with the same content, young enough to be committed. */
-  function reusableDraft(part, json) {
+  /** A draft of this part with the same content, planned on the same baseline and young enough to commit. */
+  function reusableDraft(part, json, baseKey) {
     const t = clock();
-    for (const [id, d] of drafts) if (d.part === part && d.json === json && t - d.writtenAt < maxSaveMs / 2) return id;
+    for (const [id, d] of drafts) {
+      if (d.part === part && d.json === json && d.baseKey === baseKey && t - d.writtenAt < maxSaveMs / 2) return id;
+    }
     return null;
   }
 
@@ -504,8 +591,11 @@ export async function openDbStorage({
   async function storedKey() {
     const snap = await read(() => profileRef.get());
     if (!confirmed(snap)) throw transientError(MSG.unverified);
-    return profileKey(snap.exists ? snap.data() : null);
+    return profileKey(dataOf(snap));
   }
+
+  /** Stored profile is our commit, or a commit built on it. */
+  const isOursOrAfter = (data, ourKey) => profileKey(data) === ourKey || (isObj(data) && data.parent === ourKey);
 
   /** After a failed profile write: did it land anyway? -> 'ours' | 'other' | 'unknown' */
   async function commitOutcome(ourKey) {
@@ -513,15 +603,36 @@ export async function openDbStorage({
       if (i) await sleep(retryDelayMs * i);
       try {
         const snap = await read(() => profileRef.get());
-        if (confirmed(snap)) return profileKey(snap.exists ? snap.data() : null) === ourKey ? 'ours' : 'other';
+        if (confirmed(snap)) return isOursOrAfter(dataOf(snap), ourKey) ? 'ours' : 'other';
       } catch { /* try again */ }
     }
     return 'unknown';
   }
 
+  /** A commit is final: what it replaced (and every leftover draft) becomes garbage. */
+  function adoptCommitted(next, prev) {
+    const inUse = new Set(next.docs.values());
+    const since = clock();
+    for (const id of prev.docs.values()) if (!inUse.has(id)) garbage.set(id, { since, grace: ownGcGraceMs });
+    for (const id of drafts.keys()) if (!inUse.has(id)) garbage.set(id, { since, grace: ownGcGraceMs });
+    drafts.clear();
+    for (const id of inUse) garbage.delete(id);
+    base = next;
+    pendingCommit = null;
+    if (garbage.size) scheduleGc(ownGcGraceMs);
+  }
+
+  /** Before planning: find out whether an earlier profile write whose outcome was unknown did land. */
+  async function resolvePendingCommit() {
+    const key = await storedKey();
+    const p = pendingCommit;
+    if (key === p.key) adoptCommitted(p.base, base || emptyBase());
+    pendingCommit = null; // otherwise it did not land: its drafts stay reusable on the old baseline
+  }
+
   const settleFor = (commitMs) => (Number.isFinite(settleMs) ? settleMs : Math.min(2000, Math.max(20, 2 * commitMs)));
 
-  /** Quota relief for data writes: due garbage first, then the oldest backup (an auto one first), keeping one. */
+  /** Quota relief: due garbage first, then the oldest backup (an auto one first). */
   async function relieveForData() {
     if ((await runGc()) > 0) return true;
     return withBackupLock(() => evictOldestBackup(1));
@@ -539,22 +650,24 @@ export async function openDbStorage({
   }
 
   async function saveInner(state) {
+    if (pendingCommit) await resolvePendingCommit();
     if (!base) await baselineFromRemote();
-    const b = base; // a concurrent load() may replace `base`; this save stays relative to what it planned from
+    const b = base; // a concurrent load() may replace `base`: this save stays relative to what it planned from
     const plan = planParts(state);
-    const core = coreOf(state);
+    const extra = extraOf(state);
+    const core = coreOf(state.schemaVersion, state.meta, state.settings, extra);
     const changed = [...plan].filter(([part, d]) => b.json.get(part) !== d.json);
     const removed = [...b.docs.keys()].filter((part) => !plan.has(part));
     if (!changed.length && !removed.length && b.core === core) return b.savedAt;
 
-    const savedAt = nextSavedAt();
+    const savedAt = nextSavedAt(b);
     seq += 1;
     const token = `${session}-${seq.toString(36)}`;
     const docs = new Map(b.docs);
     for (const part of removed) docs.delete(part);
     const fresh = [];
     for (const [part, d] of changed) {
-      const reuse = reusableDraft(part, d.json);
+      const reuse = reusableDraft(part, d.json, b.key);
       if (reuse) { docs.set(part, reuse); continue; }
       const id = physicalId(part, token);
       docs.set(part, id);
@@ -562,82 +675,59 @@ export async function openDbStorage({
     }
     const profile = {
       app: 'mizan', format: PROFILE_FORMAT, schemaVersion: state.schemaVersion, meta: state.meta, settings: state.settings,
-      savedAt, writer, session, docs: sortedObject(docs),
+      ...(Object.keys(extra).length ? { extra } : {}),
+      savedAt, writer, session, parent: b.key.startsWith('raw:') ? null : b.key, docs: sortedObject(docs),
     };
     checkSizes(fresh, profile);
     const ourKey = profileKey(profile);
+    const next = { key: ourKey, savedAt, docs, json: new Map([...plan].map(([part, d]) => [part, d.json])), core };
 
-    // 1. the new versions, under new ids (invisible to readers until the profile points to them)
+    // 1. the new versions, under new ids: invisible to readers until a profile points to them
     for (const f of fresh) {
-      await withQuotaRelief(() => call(() => dataRef(f.id).set(plain(f.body))), relieveForData);
-      drafts.set(f.id, { part: f.part, json: f.json, writtenAt: clock() });
+      try {
+        await withQuotaRelief(() => call(() => dataRef(f.id).set(plain(f.body))), relieveForData);
+      } catch (e) {
+        if (!refused(e)) { garbage.set(f.id, { since: clock(), grace: ownGcGraceMs }); scheduleGc(ownGcGraceMs); } // it may have landed
+        throw e;
+      }
+      drafts.set(f.id, { part: f.part, json: f.json, baseKey: b.key, writtenAt: clock() });
     }
-    const t = clock();
-    const newIds = [...docs.values()].filter((id) => drafts.has(id));
-    if (newIds.some((id) => t - drafts.get(id).writtenAt > maxSaveMs)) throw transientError(MSG.slow);
+    const draftIds = [...docs.values()].filter((id) => drafts.has(id));
+    const tooOld = () => draftIds.some((id) => !drafts.has(id) || clock() - drafts.get(id).writtenAt >= maxSaveMs);
+    if (tooOld()) throw arabicError(MSG.slow, { transient: true, notSent: true });
 
-    // 2. compare-and-swap: the stored profile must still be the one this save started from
-    const key = await storedKey();
-    if (key !== b.key && !(maybeCommitted && key === maybeCommitted.key)) throw conflictError();
+    // 2. compare-and-swap: the stored profile must still be the one this save planned from
+    if ((await storedKey()) !== b.key) throw conflictError();
 
     // 3. the commit
     lastWritten = savedAt;
     const commitStart = clock();
     try {
-      await withQuotaRelief(() => call(() => profileRef.set(plain(profile))), relieveForData);
+      await withQuotaRelief(() => {
+        if (tooOld()) throw arabicError(MSG.slow, { transient: true, notSent: true }); // its drafts may be collected
+        return call(() => profileRef.set(plain(profile)));
+      }, relieveForData);
     } catch (e) {
+      if (refused(e)) throw e;
       const outcome = await commitOutcome(ourKey);
-      if (outcome === 'unknown') maybeCommitted = { key: ourKey, savedAt, docs };
-      if (outcome !== 'ours') throw e;
+      if (outcome !== 'ours') {
+        pendingCommit = { key: ourKey, base: next }; // it may still land: checked before the next save
+        throw e;
+      }
     }
 
-    // 4. settle, then read back: a writer that passed its check before our profile landed may have replaced it
+    // 4. settle, then read back: a device that passed its check before our profile landed may have replaced it
     await sleep(settleFor(clock() - commitStart));
     let after = null;
     try { after = await read(() => profileRef.get()); } catch { after = null; } // acknowledged: assume it stands
-    if (after && confirmed(after) && profileKey(after.exists ? after.data() : null) !== ourKey) {
+    if (after && confirmed(after) && !isOursOrAfter(dataOf(after), ourKey)) {
       const since = clock();
-      for (const id of newIds) { drafts.delete(id); garbage.set(id, { since, grace: ownGcGraceMs }); }
+      for (const id of draftIds) { drafts.delete(id); garbage.set(id, { since, grace: ownGcGraceMs }); }
+      scheduleGc(ownGcGraceMs);
       throw conflictError();
     }
-
-    // 5. committed: what it replaced (and unused drafts) become garbage
-    const inUse = new Set(docs.values());
-    const since = clock();
-    const replaced = [...b.docs.values(), ...(maybeCommitted ? maybeCommitted.docs.values() : []), ...drafts.keys()];
-    for (const id of replaced) if (!inUse.has(id)) garbage.set(id, { since, grace: ownGcGraceMs });
-    drafts.clear();
-    for (const id of inUse) garbage.delete(id);
-    maybeCommitted = null;
-    base = { key: ourKey, savedAt, docs, json: new Map([...plan].map(([part, d]) => [part, d.json])), core };
-    saveChain = saveChain.then(() => runGc()).then(noop, noop);
+    adoptCommitted(next, b);
     return savedAt;
-  }
-
-  /** Deletes unreferenced versions whose grace period is over (at most GC_BATCH per pass). -> number deleted. */
-  async function runGc() {
-    const t = clock();
-    const due = [];
-    for (const [id, g] of garbage) if (t - g.since >= g.grace) due.push(id);
-    for (const [id, d] of drafts) if (t - d.writtenAt >= maxSaveMs) due.push(id);
-    if (!due.length) return 0;
-    let snap;
-    try { snap = await read(() => profileRef.get()); } catch { return 0; }
-    if (!confirmed(snap)) return 0;
-    const data = snap.exists ? snap.data() : null;
-    if (snap.exists && !(isObj(data) && isObj(data.docs))) return 0; // cannot tell what is in use
-    const inUse = new Set(data ? Object.values(data.docs) : []);
-    if (base) for (const id of base.docs.values()) inUse.add(id);
-    let deleted = 0;
-    for (const id of due) {
-      if (deleted >= GC_BATCH) break;
-      if (inUse.has(id)) { garbage.delete(id); drafts.delete(id); continue; }
-      try { await call(() => dataRef(id).delete()); } catch { break; }
-      garbage.delete(id);
-      drafts.delete(id);
-      deleted += 1;
-    }
-    return deleted;
   }
 
   // ----- backups ---------------------------------------------------------------
@@ -653,7 +743,7 @@ export async function openDbStorage({
     });
   }
 
-  /** Removes a backup: a listed one is first turned into a 'deleting' marker, so it disappears from the list at once. */
+  /** Removes a backup. A listed one first becomes a 'deleting' marker, so it leaves the list at once. */
   async function removeBackupDocs(id, chunks, { listed = true, createdAt = '' } = {}) {
     if (listed) await call(() => backupRef(id).set({ kind: 'pending', deleting: true, createdAt: String(createdAt), chunks }));
     for (let i = 0; i < chunks; i += 1) await call(() => backupRef(`${id}.${i}`).delete());
@@ -668,6 +758,11 @@ export async function openDbStorage({
     const victim = autos.length ? autos[autos.length - 1] : list[list.length - 1];
     await removeBackupDocs(victim.id, victim.chunks, { createdAt: victim.createdAt });
     return true;
+  }
+
+  async function relieveForBackup() {
+    if ((await runGc()) > 0) return true;
+    return evictOldestBackup(0);
   }
 
   async function pruneBackups(reason) {
@@ -699,7 +794,7 @@ export async function openDbStorage({
       const pieces = splitText(text);
       const meta = { kind: 'meta', createdAt, reason: String(reason || ''), size: text.length, chunks: pieces.length };
       if (day) meta.day = String(day);
-      const write = (docId, body) => withQuotaRelief(() => call(() => backupRef(docId).set(body)), () => evictOldestBackup(0));
+      const write = (docId, body) => withQuotaRelief(() => call(() => backupRef(docId).set(body)), relieveForBackup);
       try {
         await write(id, { kind: 'pending', createdAt, chunks: pieces.length, writer }); // findable if we stop half-way
         for (let i = 0; i < pieces.length; i += 1) await write(`${id}.${i}`, { kind: 'chunk', part: i, text: pieces[i] });
@@ -728,7 +823,7 @@ export async function openDbStorage({
     const parts = await inBatches(indexes, 8, (i) => read(() => backupRef(`${id}.${i}`).get()));
     let text = '';
     for (const s of parts) {
-      const body = s.exists ? s.data() : null;
+      const body = dataOf(s);
       if (!isObj(body) || typeof body.text !== 'string') return null;
       text += body.text;
     }
@@ -741,7 +836,7 @@ export async function openDbStorage({
   let stopSnapshot = null;
   let watchTimer = null;
   let watchPending = null; // { key, savedAt } of a foreign save waiting for the debounce
-  let watchRef; // key of the first delivery when nothing was loaded yet (that delivery is the baseline)
+  let watchRef; // key of the first delivery while nothing was loaded (that delivery is the baseline)
 
   function cancelWatchFire() {
     watchPending = null;
@@ -752,7 +847,7 @@ export async function openDbStorage({
     watchTimer = null;
     const pending = watchPending;
     watchPending = null;
-    if (!pending || (base && base.key === pending.key)) return; // already loaded meanwhile
+    if (!pending || (base && base.key === pending.key)) return; // loaded meanwhile
     for (const fn of [...watchers]) {
       try { fn({ savedAt: pending.savedAt }); } catch { /* a listener's error must not stop the others */ }
     }
@@ -761,12 +856,14 @@ export async function openDbStorage({
   function onProfileSnapshot(snap) {
     const meta = snap && snap.metadata;
     if (meta && (meta.hasPendingWrites === true || meta.fromCache === true)) return; // not confirmed by the server
-    const data = snap && snap.exists ? snap.data() : null;
+    const data = dataOf(snap);
     const key = profileKey(data);
+    const savedAt = isObj(data) && typeof data.savedAt === 'string' ? data.savedAt : null;
     if (!base && watchRef === undefined) { watchRef = key; return; } // first sight: the baseline
     if (isObj(data) && data.session === session) { cancelWatchFire(); return; } // our own write, however late
     if (key === (base ? base.key : watchRef)) { cancelWatchFire(); return; }
-    watchPending = { key, savedAt: isObj(data) && typeof data.savedAt === 'string' ? data.savedAt : null };
+    if (base && savedAt !== null && typeof base.savedAt === 'string' && savedAt < base.savedAt) return; // an older version
+    watchPending = { key, savedAt };
     if (watchTimer !== null) clearTimeout(watchTimer);
     watchTimer = setTimeout(fireWatchers, debounceMs);
     if (typeof watchTimer.unref === 'function') watchTimer.unref();
@@ -785,7 +882,7 @@ export async function openDbStorage({
     degraded: false,
     fallbackReason: null,
 
-    /** State object, or null when the server says nothing is stored. Throws transient / corrupt errors (never writes). */
+    /** State object, or null when the server says nothing is stored. Throws transient / corrupt errors; never writes. */
     async load() {
       let cancelled = false;
       let timer;
@@ -843,11 +940,12 @@ export async function openDbStorage({
       });
     },
 
-    /** Deletes everything of this uid: profile (first), data docs, backups (and docs of the format-1 layout). */
+    /** Deletes everything of this uid: the profile first, then data docs, backups (and docs of the format-1 layout). */
     clear() {
       return enqueue(async () => {
         const before = base;
         base = emptyBase(); // our own deletion is not an external save
+        pendingCommit = null;
         try { await call(() => profileRef.delete()); } catch (e) { base = before; throw e; }
         await withBackupLock(async () => {
           for (const path of [`${P}/lists/data`, `${P}/lists/backups`, `${P}/lists/tx`]) {
@@ -858,7 +956,6 @@ export async function openDbStorage({
         });
         garbage.clear();
         drafts.clear();
-        maybeCommitted = null;
       });
     },
 
@@ -881,7 +978,10 @@ export async function openDbStorage({
       };
     },
 
-    /** Resolves when no save, garbage collection or backup work is queued (for tests and orderly shutdown). */
+    /** Deletes unreferenced versions whose grace period is over. -> number deleted (also runs on its own timer). */
+    collectGarbage() { return enqueue(runGc); },
+
+    /** Resolves when no save, garbage collection or backup work is queued (tests, orderly shutdown). */
     async whenIdle() {
       for (;;) {
         const s = saveChain;
