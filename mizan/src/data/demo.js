@@ -340,6 +340,9 @@ export function buildDemoState({ today = '2026-12-09' } = {}) {
     metalPrices,
     metalPricesUpdatedAt: addDays(today, -3),
     hawlStartDate: addDays(today, -326), // about 10-11 months ago: the Hijri year is close to ending
+    // This household is below the gold nisab (85 g x 24K) but above the silver one (595 g),
+    // so the demo uses the silver basis to show a real zakat calculation. Users choose in settings.
+    nisabBasis: 'silver',
     lastBackupAt: `${addDays(today, -6)}T18:30:00.000Z`,
   });
 

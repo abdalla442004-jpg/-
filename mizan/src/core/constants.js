@@ -461,9 +461,11 @@ export const EGYPT_IFTA_NOTE = 'ملاحظة: دار الإفتاء المصري
 // ---------------------------------------------------------------------------
 // Indicative metal prices (EGP per gram, minor units) used ONLY as placeholders
 // in onboarding and demo data. Real prices are entered by the user.
+// Gold: Egyptian market, early December 2026. Silver: pure (999) spot value in
+// Egypt, late November 2026 (about 78 EGP/g).
 // ---------------------------------------------------------------------------
 export const INDICATIVE_METAL_PRICES = {
-  gold24: 660000, gold21: 577500, gold18: 495000, silver: 0, asOf: '2026-12-01',
+  gold24: 660000, gold21: 577500, gold18: 495000, silver: 7800, asOf: '2026-12-01',
 };
 
 // ---------------------------------------------------------------------------

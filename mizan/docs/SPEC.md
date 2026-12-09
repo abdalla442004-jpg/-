@@ -523,3 +523,6 @@ installments (some paid). Goals: عمرة (80,000, 2027-10), عربية (400,000
 Budgets default for main categories. Metal prices = INDICATIVE_METAL_PRICES; hawlStartDate ~ 10 months ago; a few
 months of snapshots. The demo should naturally produce: some idle money in the bank account, a partially funded
 emergency fund, zakat approaching, a goal behind schedule.
+As built: two extra accounts (an old conventional bank account that receives riba interest, and a cash "حصّالة العمرة"
+linked to the umra goal); the gold holding is linked to the car goal; net worth is ~303,000 EGP, below the gold nisab
+(85 g × 24K ≈ 561,000) but above the silver nisab (595 g × ~78 ≈ 46,400), so the demo uses `nisabBasis: 'silver'`.
