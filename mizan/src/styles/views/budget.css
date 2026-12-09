@@ -1,1 +1,34 @@
 /* Styles for the budget screen (and its forms). */
+.budget-months { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.budget-month-label { display: grid; justify-items: center; min-width: 9rem; text-align: center; }
+.budget-month-label strong { font-size: 1.125rem; }
+.budget-totals-top { display: flex; align-items: center; gap: var(--space-4); flex-wrap: wrap; }
+.budget-totals-main { display: grid; gap: 2px; min-width: 0; }
+.budget-remaining { font-size: 1.5rem; font-weight: 700; }
+.budget-stats { margin-block-start: var(--space-4); }
+.budget-fx-note { margin: var(--space-3) 0 0; }
+.budget-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.budget-row { padding: var(--space-3) var(--space-4); display: grid; gap: var(--space-2); border-block-end: 1px solid var(--border); }
+.budget-row:last-child { border-block-end: 0; }
+.budget-row-head { display: flex; align-items: center; gap: var(--space-3); }
+.budget-row-icon { font-size: 1.5rem; line-height: 1; flex: none; }
+.budget-row-title { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.budget-row-name { font-weight: 600; overflow-wrap: anywhere; }
+.budget-row-nums { font-size: 0.875rem; color: var(--text-2); }
+.budget-row-foot { display: flex; justify-content: space-between; gap: var(--space-2); }
+.budget-over { color: var(--danger); }
+.budget-good { color: var(--success); }
+.budget-editor, .budget-add { padding-block-start: var(--space-3); border-block-start: 1px dashed var(--border); margin-block-start: var(--space-1); }
+.budget-add { border: 0; margin: 0; padding: 0; }
+.budget-unb-list, .budget-sug-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-1); }
+.budget-unb-row { display: flex; align-items: center; gap: var(--space-3); min-height: 48px; }
+.budget-unb-total { display: flex; justify-content: space-between; padding-block-start: var(--space-2); margin-block-start: var(--space-2); border-block-start: 1px solid var(--border); }
+.budget-guide { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-3); }
+.budget-guide-col { display: grid; gap: 4px; padding: var(--space-3); background: var(--surface-2); border-radius: var(--radius); min-width: 0; }
+.budget-guide-label { font-weight: 600; }
+.budget-guide-goal { font-weight: 700; font-size: 1.05rem; }
+@media (max-width: 480px) { .budget-guide { grid-template-columns: 1fr; } .budget-guide-col { grid-template-columns: 1fr auto; align-items: center; } }
+.budget-sug-row { display: flex; align-items: center; gap: var(--space-3); min-height: 44px; border-block-end: 1px solid var(--border); }
+.budget-sug-name { flex: 1; min-width: 0; }
+.budget-sug-old { text-decoration: line-through; font-size: 0.85rem; }
+.budget-sug-total { display: flex; justify-content: space-between; font-weight: 700; padding-block: var(--space-2); }

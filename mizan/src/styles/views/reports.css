@@ -1,1 +1,61 @@
 /* Styles for the reports screen (and its forms). */
+.reports-page { gap: var(--space-4); }
+.reports-toolbar { display: flex; flex-direction: column; gap: var(--space-2); }
+.reports-periods { align-self: flex-start; max-width: 100%; }
+.reports-period-text { margin: 0; }
+.reports-note { margin: 0; padding: var(--space-2) var(--space-3); background: var(--surface-2); border-radius: var(--radius); line-height: 1.7; }
+.reports-grid { display: grid; gap: var(--space-4); grid-template-columns: minmax(0, 1fr); align-items: start; }
+@media (min-width: 960px) { .reports-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* monthly table */
+.reports-table { display: flex; flex-direction: column; font-size: 0.875rem; }
+.reports-tr { display: grid; grid-template-columns: 1.1fr 1fr 1fr 1fr; gap: var(--space-2); align-items: center; padding: var(--space-2) 0; border-block-end: 1px dashed var(--border); }
+.reports-tr:last-child { border-block-end: 0; }
+.reports-th { color: var(--muted); font-weight: 700; font-size: 0.75rem; }
+.reports-month { font-weight: 700; }
+.reports-tr .amount { font-size: 0.8125rem; }
+.reports-tr .amount-cur { display: none; }
+
+/* savings rate */
+.reports-rates { display: flex; flex-direction: column; gap: 2px; }
+.reports-rate { display: grid; grid-template-columns: 74px minmax(0, 1fr) 48px; align-items: center; gap: var(--space-3); min-height: 32px; font-size: 0.8125rem; }
+.reports-rate-month { color: var(--text-2); font-weight: 600; white-space: nowrap; }
+.reports-rate-bar { position: relative; height: 10px; border-radius: 999px; background: var(--surface-3); }
+.reports-rate-fill { height: 100%; border-radius: inherit; background: var(--muted); min-width: 0; transition: width 0.4s var(--ease); }
+.reports-rate.is-success .reports-rate-fill { background: var(--success); }
+.reports-rate.is-warning .reports-rate-fill { background: var(--warning); }
+.reports-rate.is-danger .reports-rate-fill { background: var(--danger); }
+.reports-rate-target { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--text-2); opacity: 0.55; border-radius: 1px; transform: translateX(50%); }
+:root[dir="rtl"] .reports-rate-target, html[dir="rtl"] .reports-rate-target { transform: translateX(50%); }
+.reports-rate-value { text-align: end; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+/* categories */
+.reports-cat-card .card-head { flex-wrap: wrap; }
+.reports-cat-card .card-actions { flex: 1 1 100%; }
+.reports-cat-card .tabs { width: 100%; }
+@media (min-width: 640px) { .reports-cat-card .card-actions { flex: none; } .reports-cat-card .tabs { width: auto; } }
+.reports-ranked { display: flex; flex-direction: column; }
+.reports-rank { display: grid; grid-template-columns: 22px 44px minmax(0, 1fr); gap: var(--space-3); align-items: center; padding: var(--space-3) 0; border-block-end: 1px solid var(--border); }
+.reports-rank:last-child { border-block-end: 0; }
+.reports-rank-n { color: var(--muted); font-size: 0.8125rem; font-weight: 700; text-align: center; font-variant-numeric: tabular-nums; }
+.reports-rank-icon { width: 44px; height: 44px; border-radius: 14px; display: grid; place-items: center; font-size: 1.25rem; background: color-mix(in srgb, var(--reports-cat, var(--primary)) 16%, transparent); }
+.reports-rank-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.reports-rank-top { display: flex; justify-content: space-between; gap: var(--space-3); align-items: baseline; }
+.reports-rank-name { font-weight: 700; overflow-wrap: anywhere; }
+.reports-rank-amount { flex: none; }
+.reports-rank-sub { display: flex; justify-content: space-between; color: var(--muted); font-size: 0.8125rem; }
+.reports-rank .progress { height: 6px; }
+@media (min-width: 960px) {
+  .reports-ranked { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--space-5); }
+  .reports-rank:nth-last-child(2):nth-child(odd) { border-block-end: 0; }
+}
+
+/* net worth */
+.reports-nw-head { display: flex; flex-wrap: wrap; gap: var(--space-5); align-items: flex-end; }
+
+/* giving */
+.reports-giving { display: grid; gap: var(--space-2); }
+.reports-giving-item { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-3); padding: var(--space-2) 0; border-block-end: 1px dashed var(--border); }
+.reports-giving-label { color: var(--text-2); }
+.reports-giving-total { display: flex; justify-content: space-between; align-items: baseline; font-weight: 800; padding-block-start: var(--space-1); }
+.reports-giving-total .amount-big { font-size: 1.5rem; }

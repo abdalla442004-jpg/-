@@ -1,12 +1,312 @@
-// Placeholder view: replaced by the agent that owns this screen.
+// الميزانية: monthly limits per category, daily allowance, suggestions, the 50/30/20 guide, copy of last month.
 import { h } from '../dom.js';
-import { pageHeader, emptyState } from '../components/widgets.js';
+import { currencySymbol, monthLabel, pct, digitize } from '../format.js';
+import {
+  pageHeader, card, badge, button, iconButton, emptyState, alertBox, progressBar, ring, statCard, amountText, sectionTitle,
+} from '../components/widgets.js';
+import { amountInput, segmented, select, field, readForm, setErrors } from '../components/form.js';
+import { openModal } from '../components/modal.js';
+import { computeBudget, suggestBudget, rule503020 } from '../../domain/budget.js';
+import { monthlySummary } from '../../domain/ledger.js';
+import { addMonthKey, monthKey } from '../../core/dates.js';
+
+const STATUS = {
+  ok: { label: 'تمام', tone: 'success' },
+  warning: { label: 'قربت تخلص', tone: 'warning' },
+  over: { label: 'عدّيت الحد', tone: 'danger' },
+};
+
+const baseOf = (ctx) => ctx.state.settings?.currency || 'EGP';
+const hasOverride = (ctx, month, id) => ctx.state.budgets?.[month]?.[id] !== undefined;
+const expenseCategories = (ctx) => (ctx.state.categories || []).filter((c) => c.kind === 'expense' && !c.archived);
+
+function budgetFor(ctx, month) {
+  const cur = monthKey(ctx.today);
+  return month === cur && ctx.d.budget ? ctx.d.budget : computeBudget(ctx.state, month, ctx.today);
+}
+
+// ---------------------------------------------------------------------------
+// Suggest budget (preview then apply to the default)
+// ---------------------------------------------------------------------------
+
+function openSuggest(ctx) {
+  const suggestion = suggestBudget(ctx.state, ctx.today);
+  const cats = (ctx.state.categories || []).filter((c) => suggestion[c.id] > 0);
+  if (!cats.length) {
+    ctx.toast('محتاجين شهر كامل من المصاريف على الأقل عشان نقترح عليك. سجّل كام معاملة وارجع.', { type: 'info', duration: 6000 });
+    return;
+  }
+  const total = cats.reduce((s, c) => s + suggestion[c.id], 0);
+  const rows = cats.map((c) => {
+    const current = ctx.state.budgets?.default?.[c.id];
+    return h('li.budget-sug-row',
+      h('span.emoji', c.icon),
+      h('span.budget-sug-name', c.name),
+      current ? h('span.budget-sug-old', amountText(current, { tone: 'neutral', cls: 'muted' })) : null,
+      h('span.budget-sug-new', amountText(suggestion[c.id], { tone: 'neutral' })));
+  });
+  openModal({
+    title: 'اقتراح ميزانية',
+    size: 'md',
+    body: (close) => h('div.stack.budget-sug',
+      h('p.muted', 'ده متوسط مصاريفك في آخر ٣ شهور كاملة لكل تصنيف، مقرّب لأقرب ٥٠ جنيه. هتتطبق كميزانية افتراضية لكل الشهور، وتقدر تعدّل أي رقم بعدها.'),
+      h('ul.budget-sug-list', rows),
+      h('div.budget-sug-total', h('span', 'الإجمالي المقترح شهريًا'), amountText(total, { tone: 'neutral' })),
+      h('div.form-actions',
+        button('طبّق الميزانية', {
+          variant: 'primary', size: 'lg', onClick: () => {
+            let applied = 0;
+            for (const c of cats) {
+              const res = ctx.dispatch({ type: 'budget/set', month: 'default', categoryId: c.id, amount: suggestion[c.id] });
+              if (!res.ok) { ctx.toast(res.error, { type: 'danger' }); break; }
+              applied += 1;
+            }
+            close();
+            if (applied) {
+              ctx.toast('الميزانية اتضبطت', {
+                type: 'success',
+                action: { label: 'تراجع', onClick: () => { for (let i = 0; i < applied; i += 1) ctx.store.undo(); } },
+              });
+            }
+          },
+        }),
+        button('مش دلوقتي', { variant: 'secondary', size: 'lg', onClick: () => close() }))),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Pieces
+// ---------------------------------------------------------------------------
+
+function monthSwitcher(ctx, month, cur) {
+  const go = (m) => { ctx.viewState.month = m; ctx.viewState.editing = null; ctx.rerender(); };
+  return h('div.budget-months', { role: 'group', ariaLabel: 'اختيار الشهر' },
+    iconButton('chevronRight', { label: 'الشهر اللي قبله', onClick: () => go(addMonthKey(month, -1)), variant: 'soft' }),
+    h('div.budget-month-label', h('strong', monthLabel(month)), month === cur ? h('span.muted.small', 'الشهر الحالي') : null),
+    iconButton('chevronLeft', { label: 'الشهر اللي بعده', onClick: () => go(addMonthKey(month, 1)), variant: 'soft' }),
+    month !== cur ? button('الشهر الحالي', { variant: 'ghost', size: 'sm', onClick: () => go(cur) }) : null);
+}
+
+function totalsCard(ctx, month, b) {
+  const t = b.totals;
+  const tone = t.pct > 100 ? 'danger' : t.pct >= 80 ? 'warning' : 'success';
+  const base = baseOf(ctx);
+  const multi = (ctx.state.accounts || []).some((a) => !a.archived && (a.currency ?? base) !== base);
+  return card({
+    cls: 'budget-totals',
+    children: [
+      h('div.budget-totals-top',
+        ring({ value: Math.min(t.pct, 100), size: 112, tone, label: pct(t.pct, 0) }),
+        h('div.budget-totals-main',
+          h('div.muted.small', t.remaining >= 0 ? 'المتبقي من الميزانية' : 'زيادة عن الميزانية'),
+          h('div.budget-remaining', amountText(Math.abs(t.remaining), { tone: t.remaining >= 0 ? 'neutral' : 'out', big: true })),
+          h('div.muted.small', 'صرفت ', amountText(t.spent, { tone: 'neutral' }), ' من ', amountText(t.budget, { tone: 'neutral' })))),
+      h('div.grid-stats.cols-3.budget-stats',
+        statCard({ label: 'الميزانية', value: amountText(t.budget, { tone: 'neutral' }), icon: 'pie' }),
+        b.daysLeft > 0 ? statCard({ label: 'فاضل في الشهر', value: `${digitize(String(b.daysLeft))} يوم`, icon: 'calendar' }) : statCard({ label: 'الشهر', value: 'خلص', icon: 'calendar' }),
+        b.daysLeft > 0 ? statCard({ label: 'تقدر تصرف يوميًا', value: amountText(b.dailyAllowance, { tone: 'neutral' }), icon: 'wallet', tone: 'primary' }) : statCard({ label: 'المصروف', value: amountText(t.spent, { tone: 'neutral' }), icon: 'wallet' }))),
+      multi ? h('p.muted.small.budget-fx-note', 'الأرقام بـ', currencySymbol(base), ' والمصروفات بعملة تانية متحوّلة بسعر كل يوم.') : null,
+    ],
+  });
+}
+
+function editor(ctx, month, cur, item) {
+  const id = item.category.id;
+  const overridden = hasOverride(ctx, month, id);
+  const amt = amountInput({ name: 'budgetAmount', value: item.budget, autofocus: true });
+  const scope = segmented({
+    name: 'budgetScope', value: overridden || month < cur ? 'month' : 'default',
+    options: [{ value: 'month', label: `${monthLabel(month)} بس` }, { value: 'default', label: 'كل الشهور' }],
+  });
+  const form = h('form.form.budget-editor', {
+    noValidate: true,
+    onSubmit: (e) => {
+      e.preventDefault();
+      const v = readForm(form);
+      if (!v.budgetAmount) { setErrors(form, { amount: 'اكتب مبلغ صحيح أكبر من صفر' }); return; }
+      const res = ctx.dispatch({ type: 'budget/set', month: v.budgetScope === 'month' ? month : 'default', categoryId: id, amount: v.budgetAmount });
+      if (!res.ok) { setErrors(form, { amount: res.error }); return; }
+      ctx.viewState.editing = null;
+      ctx.toast('اتحفظت', { type: 'success', duration: 2000 });
+    },
+  },
+  field({ label: `ميزانية ${item.category.name}`, name: 'amount', control: amt, hint: 'الميزانية الافتراضية بتتكرر كل شهر. اختار "الشهر ده بس" لو الشهر ده مختلف.' }),
+  field({ label: 'تتطبق على', name: 'scope', control: scope }),
+  h('div.form-actions',
+    button('حفظ', { type: 'submit', variant: 'primary' }),
+    button('إلغاء', { variant: 'secondary', onClick: () => { ctx.viewState.editing = null; ctx.rerender(); } }),
+    button('شيل الميزانية', {
+      variant: 'danger-soft', onClick: () => {
+        const prev = [];
+        for (const m of ['default', month]) {
+          if (ctx.state.budgets?.[m]?.[id] !== undefined) prev.push(m);
+        }
+        for (const m of prev) ctx.dispatch({ type: 'budget/set', month: m, categoryId: id, amount: null });
+        ctx.viewState.editing = null;
+        ctx.toast('اتشالت الميزانية', { action: { label: 'تراجع', onClick: () => { for (let i = 0; i < prev.length; i += 1) ctx.store.undo(); } } });
+      },
+    })));
+  return form;
+}
+
+function categoryRow(ctx, month, cur, item) {
+  const st = STATUS[item.status];
+  const editing = ctx.viewState.editing === item.category.id;
+  const tone = item.status === 'over' ? 'danger' : item.status === 'warning' ? 'warning' : 'primary';
+  return h('li.budget-row', { class: `is-${item.status}`, dataset: { category: item.category.id } },
+    h('div.budget-row-head',
+      h('span.budget-row-icon.emoji', item.category.icon),
+      h('div.budget-row-title', h('span.budget-row-name', item.category.name),
+        h('span.budget-row-nums', amountText(item.spent, { tone: 'neutral' }), h('span.muted', ' من '), amountText(item.budget, { tone: 'neutral' }))),
+      badge(st.label, st.tone),
+      iconButton('edit', { label: `تعديل ميزانية ${item.category.name}`, variant: 'ghost', onClick: () => { ctx.viewState.editing = editing ? null : item.category.id; ctx.rerender(); } })),
+    progressBar({ value: item.spent, max: item.budget, tone, label: item.category.name }),
+    h('div.budget-row-foot.small',
+      item.remaining >= 0
+        ? h('span.muted', 'فاضل ', amountText(item.remaining, { tone: 'neutral' }))
+        : h('span.budget-over', 'زيادة ', amountText(-item.remaining, { tone: 'out' })),
+      h('span.muted', pct(item.pct, 0))),
+    editing ? editor(ctx, month, cur, item) : null);
+}
+
+function addCard(ctx, month, cur, b) {
+  const used = new Set(b.items.map((i) => i.category.id));
+  const options = expenseCategories(ctx).filter((c) => !used.has(c.id)).map((c) => ({ value: c.id, label: `${c.icon} ${c.name}` }));
+  if (!options.length) return null;
+  const sel = select({ name: 'category', value: ctx.viewState.addCat && options.some((o) => o.value === ctx.viewState.addCat) ? ctx.viewState.addCat : options[0].value, options });
+  const amt = amountInput({ name: 'amount' });
+  const scope = segmented({
+    name: 'scope', value: month < cur ? 'month' : 'default',
+    options: [{ value: 'month', label: `${monthLabel(month)} بس` }, { value: 'default', label: 'كل الشهور' }],
+  });
+  const form = h('form.form.budget-add', {
+    noValidate: true,
+    onSubmit: (e) => {
+      e.preventDefault();
+      const v = readForm(form);
+      if (!v.amount) { setErrors(form, { amount: 'اكتب مبلغ صحيح أكبر من صفر' }); return; }
+      const res = ctx.dispatch({ type: 'budget/set', month: v.scope === 'month' ? month : 'default', categoryId: v.category, amount: v.amount });
+      if (!res.ok) { setErrors(form, { [res.field === 'categoryId' ? 'category' : 'amount']: res.error }); return; }
+      ctx.viewState.addCat = null;
+      ctx.toast('اتضافت للميزانية', { type: 'success', duration: 2200 });
+    },
+  },
+  h('div.form-row',
+    field({ label: 'التصنيف', name: 'category', control: sel }),
+    field({ label: 'الحد الشهري', name: 'amount', control: amt })),
+  field({ label: 'تتطبق على', name: 'scope', control: scope }),
+  h('div.form-actions', button('إضافة للميزانية', { type: 'submit', variant: 'primary' })));
+  return card({ title: 'ضيف تصنيف للميزانية', icon: 'plus', cls: 'budget-add-card', children: form });
+}
+
+function unbudgetedCard(ctx, month, b, summary) {
+  if (!(b.unbudgetedSpent > 0)) return null;
+  const budgeted = new Set(b.items.map((i) => i.category.id));
+  const byId = new Map((ctx.state.categories || []).map((c) => [c.id, c]));
+  const rows = Object.entries(summary.byCategory)
+    .filter(([id, v]) => !budgeted.has(id) && v > 0)
+    .sort((a, c) => c[1] - a[1])
+    .map(([id, v]) => {
+      const c = byId.get(id);
+      return h('li.budget-unb-row',
+        h('span.emoji', c?.icon || '📦'), h('span.grow', c?.name || 'مصروفات أخرى'),
+        amountText(v, { tone: 'neutral' }),
+        button('حدّد ميزانية', { variant: 'ghost', size: 'sm', onClick: () => { ctx.viewState.addCat = id; ctx.rerender(); } }));
+    });
+  return card({
+    title: 'مصروفات من غير ميزانية', icon: 'alert', subtitle: 'مصروفات الشهر ده في تصنيفات ملهاش حد',
+    cls: 'budget-unbudgeted',
+    children: [h('ul.budget-unb-list', rows),
+      h('div.budget-unb-total.small', h('span.muted', 'الإجمالي'), amountText(b.unbudgetedSpent, { tone: 'neutral' }))],
+  });
+}
+
+function guideCard(ctx, month, summary) {
+  const est = ctx.state.settings?.estimatedMonthlyIncome || 0;
+  const income = summary.income > 0 ? summary.income : est;
+  if (!(income > 0)) {
+    return card({
+      title: 'قاعدة ٥٠/٣٠/٢٠', icon: 'scale',
+      children: h('p.muted', 'القاعدة دي دليل بسيط: ٥٠٪ من دخلك للضروريات، ٣٠٪ للرغبات، ٢٠٪ للادخار. سجّل دخلك للشهر ده (أو اكتب دخلك التقديري في الإعدادات) وهنحسبها لك.'),
+    });
+  }
+  const g = rule503020(income);
+  const essential = new Set((ctx.state.categories || []).filter((c) => c.essential).map((c) => c.id));
+  let needs = 0;
+  let wants = 0;
+  for (const [id, v] of Object.entries(summary.byCategory)) { if (essential.has(id)) needs += v; else wants += v; }
+  const saved = Math.max(0, income - summary.expenses);
+  const col = (label, share, goal, actual, tone) => h('div.budget-guide-col',
+    h('div.budget-guide-label', label, h('span.muted.small', ` ${digitize(String(share))}٪`)),
+    h('div.budget-guide-goal', amountText(goal, { tone: 'neutral' })),
+    h('div.small', { class: tone }, 'الفعلي: ', amountText(actual, { tone: 'neutral' })));
+  return card({
+    title: 'قاعدة ٥٠/٣٠/٢٠ كدليل', icon: 'scale',
+    subtitle: summary.income > 0 ? `على دخل ${monthLabel(month)}` : 'على دخلك التقديري من الإعدادات',
+    children: [
+      h('div.budget-guide', col('ضروريات', 50, g.needs, needs, needs > g.needs ? 'budget-over' : 'muted'),
+        col('رغبات', 30, g.wants, wants, wants > g.wants ? 'budget-over' : 'muted'),
+        col('ادخار', 20, g.savings, saved, saved < g.savings ? 'budget-over' : 'budget-good')),
+      h('p.muted.small', 'دي مجرد نقطة بداية، مش قاعدة ثابتة. لو إيجارك أو التزاماتك عالية، عدّل النِّسب على ظروفك.'),
+    ],
+  });
+}
+
+// ---------------------------------------------------------------------------
+// View
+// ---------------------------------------------------------------------------
 
 export const view = {
   id: 'budget',
   title: 'الميزانية',
   icon: 'pie',
   render(ctx) {
-    return h('div.page', pageHeader({ title: 'الميزانية' }), emptyState({ icon: 'pie', title: 'الشاشة دي لسه بتتجهز', message: 'قريبًا.' }));
+    const cur = monthKey(ctx.today);
+    const vs = ctx.viewState;
+    const month = vs.month || cur;
+    const b = budgetFor(ctx, month);
+    const summary = monthlySummary(ctx.state, month);
+    const prev = addMonthKey(month, -1);
+    const canCopy = Object.keys(ctx.state.budgets?.[prev] || {}).length > 0 && JSON.stringify(ctx.state.budgets?.[month] || {}) !== JSON.stringify(ctx.state.budgets?.[prev] || {});
+
+    const actions = [
+      button('اقترح ميزانية', { variant: 'soft', icon: 'sparkles', onClick: () => openSuggest(ctx) }),
+      canCopy ? button(`انسخ ميزانية ${monthLabel(prev)}`, {
+        variant: 'secondary', icon: 'repeat', onClick: () => {
+          const res = ctx.dispatch({ type: 'budget/copy', from: prev, to: month });
+          if (!res.ok) ctx.toast(res.error, { type: 'danger' });
+          else ctx.toast('اتنسخت الميزانية', { type: 'success', action: { label: 'تراجع', onClick: () => ctx.store.undo() } });
+        },
+      }) : null,
+    ];
+
+    const root = h('div.page.budget-page',
+      pageHeader({ title: 'الميزانية', subtitle: 'حدّد لكل تصنيف حد شهري، وميزان يقولك فاضل كام وتقدر تصرف كام في اليوم.', actions }),
+      monthSwitcher(ctx, month, cur));
+
+    if (!b.items.length) {
+      root.append(
+        emptyState({
+          icon: 'pie', title: 'لسه ما حددتش ميزانية',
+          message: 'الميزانية هي الحد اللي بتقرر تصرفه على كل بند في الشهر (الأكل، المواصلات، الترفيه…). كده تعرف إنت ماشي كويس ولا لأ قبل ما الشهر يخلص. ابدأ باقتراح من مصاريفك الفعلية، أو ضيف بند بإيدك.',
+          action: { label: 'اقترح ميزانية', icon: 'sparkles', onClick: () => openSuggest(ctx) },
+        }),
+        addCard(ctx, month, cur, b),
+        guideCard(ctx, month, summary));
+      return root;
+    }
+
+    const over = b.items.filter((i) => i.status === 'over').length;
+    root.append(totalsCard(ctx, month, b));
+    if (over) {
+      root.append(alertBox({ tone: 'warning', title: `عدّيت الحد في ${digitize(String(over))} ${over > 2 ? 'تصنيفات' : over === 2 ? 'تصنيفين' : 'تصنيف'}`, message: 'مفيش مشكلة، بس راجع المصاريف اللي جاية أو زوّد الحد لو الرقم كان غير واقعي.' }));
+    }
+    const sorted = [...b.items].sort((x, y) => y.pct - x.pct);
+    root.append(
+      h('section.section', sectionTitle('التصنيفات'), h('ul.budget-list.card', sorted.map((it) => categoryRow(ctx, month, cur, it)))),
+      unbudgetedCard(ctx, month, b, summary),
+      addCard(ctx, month, cur, b),
+      guideCard(ctx, month, summary));
+    return root;
   },
 };
