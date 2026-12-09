@@ -23,6 +23,84 @@ export function summaryChanged(prevJson, next) {
   return typeof prevJson !== 'string' || prevJson !== JSON.stringify(next);
 }
 
+// ----- investing (SPEC 15.5) -------------------------------------------------------------------------
+// An optional, additive section (SUMMARY_VERSION is unchanged) built from getAdvice(state, today), at most
+// INVESTING_MAX_CHARS of JSON. Every number in it is a Mizan calculation from the user's data or a Mizan default
+// (`basis`). `sources` lists only verified sources (src/core/sources.js) cited by the advice rows shown, in advice
+// order; a row that cites one lists it in `sourceIds` (the source backs the row's principle, not Mizan's numbers).
+export const INVESTING_MAX_CHARS = 4096;
+const SOURCE_FIELDS = ['id', 'name', 'publisher', 'title', 'url'];
+
+/** Text without bidi marks, at most `max` characters (an ellipsis marks a cut). */
+function cutText(s, max) {
+  const c = clean(s);
+  return c.length > max ? `${c.slice(0, Math.max(0, max - 1)).trimEnd()}…` : c;
+}
+
+function investingSection(state, today) {
+  const a = getAdvice(state, today);
+  const rb = a.rebalance;
+  const risk = (a.readiness.items.find((x) => x.id === 'risk_profile') || {}).data || {};
+  const key = Object.prototype.hasOwnProperty.call(RISK_PROFILES, risk.profile) ? risk.profile : null;
+  let source = 'default';
+  if (risk.custom) source = 'custom';
+  else if (risk.total > 0 && risk.answered === risk.total) source = 'quiz';
+  const target = {};
+  for (const cls of Object.keys(rb.target || {})) target[cls] = round1(rb.target[cls]);
+  const known = new Map((a.sources || []).map((s) => [s.id, s]));
+
+  // Trimmed step by step (below) until the JSON fits: shorter bodies, shorter lists, fewer source fields, fewer rows.
+  const fit = { shown: 5, bodyMax: 200, list: 20, fields: SOURCE_FIELDS };
+  const render = () => {
+    const advice = a.items.slice(0, fit.shown).map((x) => {
+      const row = { id: x.id, tone: x.tone, title: cutText(x.title, 100), body: cutText(x.body, fit.bodyMax) };
+      const cited = (x.sourceIds || []).filter((id) => known.has(id));
+      if (cited.length) row.sourceIds = cited;
+      return row;
+    });
+    const ids = [];
+    for (const row of advice) for (const id of row.sourceIds || []) if (!ids.includes(id)) ids.push(id);
+    return {
+      currency: a.currency,
+      profile: { key, label: key ? RISK_PROFILES[key].label : null, source },
+      target,
+      longTerm: {
+        value: int(rb.universe.value), maxAbsDriftPct: round1(rb.before.maxAbsDriftPct), bandPct: rb.bandPct,
+        withinBand: rb.before.outsideBand.length === 0,
+      },
+      readiness: { ready: !!a.readiness.ready, items: a.readiness.items.map((x) => ({ id: x.id, status: x.status })) },
+      rebalance: {
+        status: rb.status,
+        buys: rb.buys.slice(0, fit.list).map((b) => ({ assetClass: b.assetClass, amount: int(b.amount) })),
+        exits: rb.exits.slice(0, fit.list).map((x) => ({ id: x.holdingId, name: cutText(x.name, 60), value: int(x.value) })),
+      },
+      contribution: { amount: int(a.contribution.amount), source: a.contribution.suggested.source },
+      concentration: a.concentration.items.slice(0, fit.list).map((x) => ({
+        kind: x.kind, id: x.id, label: cutText(x.label, 60), pct: round1(x.pct), limitPct: x.limitPct,
+      })),
+      advice,
+      sources: ids.map((id) => Object.fromEntries(fit.fields.map((f) => [f, known.get(id)[f] ?? null]))),
+      basis: 'mizan_calculations_and_defaults',
+    };
+  };
+  const steps = [
+    () => { fit.bodyMax = 140; },
+    () => { fit.list = 3; },
+    () => { fit.fields = ['id', 'name', 'publisher', 'url']; },
+    () => { fit.shown = 3; },
+    () => { fit.bodyMax = 80; fit.fields = ['id', 'publisher', 'url']; },
+    () => { fit.shown = 1; fit.list = 1; },
+    () => { fit.shown = 0; fit.list = 0; },
+  ];
+  let out = render();
+  for (const step of steps) {
+    if (JSON.stringify(out).length <= INVESTING_MAX_CHARS) break;
+    step();
+    out = render();
+  }
+  return out;
+}
+
 export function buildClaudeSummary(state, d, today) {
   const st = state || {};
   const settings = st.settings || {};
@@ -165,10 +243,14 @@ export function buildClaudeSummary(state, d, today) {
     return { id: x.id, name: x.name, assetClass: x.assetClass, currency: c, value, valueBase: p.valueBase !== undefined ? int(p.valueBase) : toB(value, c) };
   });
 
+  // ----- investing (SPEC 15.5): optional; left out when the advice cannot be built ---------------
+  const investing = safe(() => investingSection(st, today), null);
+
   return {
     v: SUMMARY_VERSION, app: 'mizan', updatedAt: (st.meta && st.meta.updatedAt) || null, today, baseCurrency: base,
     note: 'Amounts are integer minor units (100 = 1 pound or riyal). Each section names its currency; *Base fields are in baseCurrency.',
     fx, netWorth, accounts, month, budgets, liquidity, zakat, purification, goals, debts,
     upcoming: upcoming.slice(0, 20), insights, categories, holdings,
+    ...(investing ? { investing } : {}),
   };
 }
