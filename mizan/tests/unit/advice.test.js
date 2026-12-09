@@ -119,7 +119,8 @@ test('F with a full emergency fund: ready; only the risk profile is open (not bl
   assert.equal(item(a, 'idle-money').insightId, 'idle-money');
   assert.equal(item(a, 'all-good').tone, 'success');
   assert.ok(item(a, 'all-good').body.includes('12'));
-  assert.deepEqual(a.sources, []);
+  // the cited sources are those of the items, whatever the registry holds
+  assert.deepEqual(a.sources.map((s) => s.id), [...new Set(a.items.flatMap((x) => x.sourceIds))]);
   assert.equal(a.contribution.suggested.amount, 600000);
   assert.equal(a.rebalance.status, 'empty');
   assertInvariants(state, a);

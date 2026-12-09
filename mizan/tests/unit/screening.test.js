@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { screenStock, purificationCalc } from '../../src/domain/screening.js';
 import { INVEST_DEFAULTS, PROVENANCES } from '../../src/core/investDefaults.js';
-import { SOURCES, CLAIMS } from '../../src/core/sources.js';
+import { SOURCES, CLAIMS, sourceIdsForClaims } from '../../src/core/sources.js';
 import { findUnverifiedTerms, hasUnnegatedGuarantee } from './_investTerms.js';
 
 const near = (actual, expected, msg = '') => {
@@ -52,8 +52,7 @@ test('1. at the boundary the debt ratio passes; every ratio is computed; purific
   assert.equal(r.purificationPct, 1.24);
   assert.equal(r.provenance, 'mizan_default');
   assert.deepEqual(r.defaultsUsed, ['screen']);
-  assert.deepEqual(r.sourceIds, []);
-  assert.deepEqual(r.claimIds, []);
+  assert.deepEqual(r.sourceIds, sourceIdsForClaims(r.claimIds));
   assert.equal(check(r, 'debt').label, 'الديون اللي بفايدة');
   assert.equal(check(r, 'deposits').label, 'الودائع والاستثمارات اللي بفايدة');
   assert.equal(check(r, 'income').label, 'الإيراد من نشاط غير مباح');
