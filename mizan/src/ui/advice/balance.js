@@ -15,6 +15,7 @@ import { getAdvice } from '../../domain/advice.js';
 import { openHoldingForm } from '../forms/holdingForm.js';
 import { openInvestTxForm } from '../forms/investTxForm.js';
 import { executePlanAction } from '../views/plan.js';
+import { provenanceChip } from '../components/sourceLinks.js';
 import { liveRegion, checkbox } from './common.js';
 
 const HEADLINES = {
@@ -66,6 +67,7 @@ function sellsBlock(ctx, plan, base) {
     plan.sells.map((s) => h('div.advice-plan-row',
       h('div.row.row-between', h('span.strong', clsLabel(s.assetClass, s.label)), h('span.strong', money(s.amount, { currency: base }))),
       h('p.small.muted', s.reason),
+      h('div.advice-row-meta', provenanceChip('mizan_default', ctx)),
       s.holdings.map((x) => {
         const cur = curOf(x.currency, base);
         return h('div.advice-plan-sub',
@@ -85,6 +87,7 @@ function buysBlock(ctx, plan, base) {
       h('div.row.row-between', h('span.strong', clsLabel(b.assetClass, b.label)), h('span.strong', money(b.amount, { currency: base }))),
       h('p.small.muted', b.reason),
       b.expectedReturnPct ? h('p.small.muted', `العائد المتوقع حوالي ${pct(b.expectedReturnPct, 1)} في السنة (متوقع مش مضمون)`) : null,
+      h('div.advice-row-meta', provenanceChip('mizan_default', ctx)),
       h('div', button('نفّذ', {
         variant: 'primary', size: 'sm',
         onClick: () => executePlanAction(ctx, { step: 'long', assetClass: b.assetClass, amount: b.amount, fromAccounts: [] }),
@@ -141,8 +144,14 @@ export function renderBalanceTab(ctx) {
   const result = liveRegion(() => planResult(ctx, compute(), base), 'stack');
   const money$ = amountInput({
     name: 'newMoney', value: vs.newMoney || undefined, allowZero: true,
-    onChange: (v) => { vs.newMoney = v > 0 ? v : null; result.update(); },
+    onChange: (v) => { vs.newMoney = v > 0 ? v : null; result.update(); checkText(); },
   });
+  const numErr = h('p.field-error', { role: 'alert', hidden: true }, 'اكتب رقم صحيح');
+  const checkText = () => {
+    const inp = money$.querySelector('input');
+    numErr.hidden = !(inp && inp.value.trim() && money$.getValue() === null);
+  };
+  money$.addEventListener('input', checkText);
   const sells = checkbox({
     name: 'allowSells', checked: !!vs.allowSells, label: 'أوافق على البيع لو لازم، ولحد المستهدف بس',
     onChange: (on) => { vs.allowSells = on; result.update(); },
@@ -153,6 +162,7 @@ export function renderBalanceTab(ctx) {
       title: 'خطة التوازن', icon: 'sparkles',
       children: h('div.stack',
         field({ label: 'فلوس جديدة هتستثمرها (اختياري)', control: money$, name: 'newMoney', hint: 'بالعملة الأساسية' }),
+        numErr,
         sells,
         result.el),
     }),

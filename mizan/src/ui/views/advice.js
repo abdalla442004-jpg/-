@@ -104,9 +104,7 @@ function renderLearnTab(ctx) {
     })),
     card({
       title: 'كمّل قراءة', icon: 'book', children: h('div.stack-sm',
-        h('div.row',
-          actionButton(ctx, { label: 'الاستثمار الحلال', route: 'learn' }, { variant: 'secondary' }),
-          actionButton(ctx, { label: 'الممنوع وبدائله', route: 'learn' }, { variant: 'secondary' })),
+        h('div.row', actionButton(ctx, { label: 'الدليل الشرعي (الحلال والممنوع وبدائله)', route: 'learn' }, { variant: 'secondary' })),
         h('p.small.muted', ADVICE_DISCLAIMER)),
     }));
 }

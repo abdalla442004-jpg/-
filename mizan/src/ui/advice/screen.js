@@ -136,9 +136,11 @@ function purifyCard(ctx) {
   const codes = Object.keys(CURRENCIES);
   let result = null;
   const upd = () => { if (result) result.update(); };
-  const dividends = amountInput({ name: 'dividends', allowZero: true, currencies: codes, currency: base, onChange: upd, onCurrencyChange: upd });
+  let gain = null;
+  const dividends = amountInput({ name: 'dividends', allowZero: true, currencies: codes, currency: base, onChange: upd,
+    onCurrencyChange: (c) => { if (gain) gain.setCurrency(c, { silent: true }); upd(); } });
   const pctIn = quantityInput({ name: 'pct', unit: '%', allowZero: true, onChange: upd });
-  const gain = amountInput({ name: 'capitalGain', allowZero: true, currency: base, onChange: upd });
+  gain = amountInput({ name: 'capitalGain', allowZero: true, currency: base, onChange: upd });
   const toggleGains = checkbox({
     name: 'includeGains', checked: gains, label: 'ضيف الأرباح الرأسمالية على التطهير',
     onChange: (on) => { vs.includeGains = on; upd(); },
