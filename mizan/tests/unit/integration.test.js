@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startClaudeIntegration, appliedMessage } from '../../src/claude/integration.js';
 import { createFakeDb } from './_fakedb.js';
+import { buildClaudeSummary } from '../../src/claude/summary.js';
 import { saveFile } from '../../src/ui/files.js';
 
 const UID = 'u1';
@@ -35,8 +36,8 @@ function fakeStore({ readOnly = false, stale = false } = {}) {
 
 const opts = { debounceMs: 15, minIntervalMs: 250 };
 const derived = () => ({});
-// A test double for the summary module is not possible with ES imports, so the placeholder summary
-// ({ v, generatedOn }) is what gets written; a changing `today` makes it change.
+// A test double for the summary module is not possible with ES imports, so the real summary is written;
+// it carries `today`, so a changing `today` makes it change.
 
 function setup(storeOpts, extra = {}) {
   const fake = createFakeDb();
@@ -62,7 +63,7 @@ test('no db or no uid: a no-op with the same shape', async () => {
 test('summary is written once at start, then only when it changed, never twice within the interval', async () => {
   const { fake, store, integ, setDay } = setup();
   await wait(60);
-  assert.equal(fake.dump(SUMMARY)[SUMMARY].generatedOn, TODAY);
+  assert.equal(fake.dump(SUMMARY)[SUMMARY].today, TODAY);
   assert.equal(integ.summaryStatus().writes, 1);
   // a state change with an identical summary does not write
   store.dispatch({ type: 'tx/add' });
@@ -77,14 +78,14 @@ test('summary is written once at start, then only when it changed, never twice w
   await wait(400);
   assert.equal(integ.summaryStatus().writes, 2);
   assert.ok(Date.now() - t0 >= 25);
-  assert.equal(fake.dump(SUMMARY)[SUMMARY].generatedOn, '2026-12-10');
+  assert.equal(fake.dump(SUMMARY)[SUMMARY].today, '2026-12-10');
   integ.stop();
 });
 
 test('an unchanged stored summary is not rewritten after a reload', async () => {
   const fake = createFakeDb();
-  fake.seed(SUMMARY, { v: 1, generatedOn: TODAY });
   const store = fakeStore();
+  fake.seed(SUMMARY, buildClaudeSummary(store.getState(), derived(store.getState(), TODAY), TODAY));
   const integ = startClaudeIntegration({ store, db: fake.db, uid: UID, getDerivedFor: derived, today: () => TODAY, ...opts });
   await wait(60);
   assert.equal(integ.summaryStatus().writes, 0);
