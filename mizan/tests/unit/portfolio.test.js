@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fixture, egp } from './_helpers.js';
+import { fixture, egp, sar, sarRates } from './_helpers.js';
 import { ASSET_CLASSES, DEFAULT_SETTINGS, RISK_PROFILES } from '../../src/core/constants.js';
 import { diffDays } from '../../src/core/dates.js';
 import {
@@ -445,4 +445,171 @@ test('computePortfolio does not mutate the state', () => {
   const p = computePortfolio(f.state, f.today);
   assert.equal(JSON.stringify(f.state), before);
   assert.equal(p.items.length, 2);
+});
+
+// ---------------------------------------------------------------------------
+// Currencies (SPEC §13.4): native rows plus base figures; totals and allocation in base
+// ---------------------------------------------------------------------------
+
+/**
+ * Base EGP with saved riyal rates (14 from Oct, 14.2 from Nov, 14.33 from 7 Dec): the EGP gold of portfolioFixture
+ * plus a riyal equity fund bought at 14, paid a profit and half sold at 14.2, valued at 14.33 on asOf.
+ */
+function riyalPortfolio() {
+  const f = fixture({
+    today: '2026-12-09',
+    settings: { fxRates: sarRates(), metalPrices: { gold24: 0, gold21: egp(5000), gold18: 0, silver: 0 } },
+  });
+  f.account({ type: 'bank', openingBalance: egp(1000000), openingDate: '2025-01-01' });
+  const rajhi = f.account({ type: 'bank', name: 'الراجحي', currency: 'SAR', openingBalance: sar(50000), openingDate: '2025-01-01' });
+  const gold = f.holding({
+    name: 'ذهب 21', assetClass: 'gold', karat: 21, priceSource: 'gold21',
+    openingQuantity: 10, openingCost: egp(40000), openingDate: '2025-12-09',
+  });
+  const fund = f.holding({ name: 'صندوق الراجحي', assetClass: 'equity_fund', currency: 'SAR', price: sar(12), expectedReturnPct: 20 });
+  f.tx({ type: 'buy', amount: sar(10000), accountId: rajhi.id, holdingId: fund.id, quantity: 1000, date: '2026-10-05' }); // x 14
+  f.tx({ type: 'profit', amount: sar(200), accountId: rajhi.id, holdingId: fund.id, date: '2026-11-05' }); // x 14.2
+  f.tx({ type: 'sell', amount: sar(6000), accountId: rajhi.id, holdingId: fund.id, quantity: 500, date: '2026-11-20' }); // x 14.2
+  return { f, gold, fund };
+}
+
+const baseFigures = (it) => [
+  it.valueBase, it.costBasisBase, it.investedBase, it.unrealizedGainBase, it.realizedGainBase, it.incomeBase,
+  it.totalReturnBase, it.totalReturnPctBase, it.xirrPctBase, it.expectedAnnualIncomeBase,
+];
+const nativeFigures = (it) => [
+  it.value, it.costBasis, it.position.invested, it.unrealizedGain, it.realizedGain, it.income,
+  it.totalReturn, it.totalReturnPct, it.xirrPct, it.expectedAnnualIncome,
+];
+
+test('single currency: every base figure equals the native one', () => {
+  const { f } = portfolioFixture();
+  const p = computePortfolio(f.state, f.today);
+  assert.equal(p.currency, 'EGP');
+  assert.equal(p.totals.currency, 'EGP');
+  for (const it of p.items) {
+    assert.equal(it.currency, 'EGP');
+    assert.deepEqual(baseFigures(it), nativeFigures(it));
+  }
+});
+
+test('a portfolio with an SAR fund: native figures plus base figures (value at asOf, flows at their dates)', () => {
+  const { f, gold, fund } = riyalPortfolio();
+  const p = computePortfolio(f.state, f.today);
+  assert.equal(p.currency, 'EGP');
+  // sorted by base value: 6,000 riyals = 85,980 EGP comes before 50,000 EGP of gold
+  assert.deepEqual(p.items.map((it) => it.holding.id), [fund.id, gold.id]);
+  const e = p.items[0];
+  // native figures, in riyals
+  assert.equal(e.currency, 'SAR');
+  assert.equal(e.value, sar(6000));
+  assert.equal(e.costBasis, sar(5000));
+  assert.equal(e.unrealizedGain, sar(1000));
+  near(e.unrealizedPct, 20);
+  assert.equal(e.realizedGain, sar(1000));
+  assert.equal(e.income, sar(200));
+  assert.equal(e.totalReturn, sar(2200));
+  near(e.totalReturnPct, 22);
+  assert.equal(e.expectedAnnualIncome, sar(1200));
+  // base figures: the value at the asOf rate (14.33) ...
+  assert.equal(e.valueBase, egp(85980));
+  assert.equal(e.valueBase, e.position.valueBase, 'the ledger value at asOf');
+  // ... the cost at the rate of the buy (14): selling half takes half of the base cost
+  assert.equal(e.investedBase, egp(140000));
+  assert.equal(e.costBasisBase, egp(70000));
+  assert.equal(e.unrealizedGainBase, egp(15980), '1,000 riyals of gain plus the riyal rising from 14 to 14.33');
+  // the sale and the profit at the rate of their own date (14.2): 85,200 of proceeds - 70,000 of base cost
+  assert.equal(e.realizedGainBase, egp(15200));
+  assert.equal(e.incomeBase, egp(2840));
+  assert.equal(e.totalReturnBase, egp(15980 + 15200 + 2840));
+  near(e.totalReturnPctBase, (34020 / 140000) * 100);
+  assert.equal(e.expectedAnnualIncomeBase, egp(17196));
+  const native = [
+    { date: '2026-10-05', amount: -sar(10000) }, { date: '2026-11-05', amount: sar(200) },
+    { date: '2026-11-20', amount: sar(6000) }, { date: '2026-12-09', amount: sar(6000) },
+  ];
+  near(e.xirrPct, xirr(native) * 100, 1e-9);
+  const inBase = [
+    { date: '2026-10-05', amount: -egp(140000) }, { date: '2026-11-05', amount: egp(2840) },
+    { date: '2026-11-20', amount: egp(85200) }, { date: '2026-12-09', amount: egp(85980) },
+  ];
+  near(e.xirrPctBase, xirr(inBase) * 100, 1e-9);
+  assert.ok(e.xirrPctBase > e.xirrPct, 'the riyal rose against the pound: the currency effect is part of the return');
+
+  // an EGP holding keeps its own figures as base figures
+  const g = p.items[1];
+  assert.equal(g.currency, 'EGP');
+  assert.deepEqual(baseFigures(g), nativeFigures(g));
+});
+
+test('a portfolio with an SAR fund: totals, weights, classes, buckets and drift are in the base currency', () => {
+  const { f } = riyalPortfolio();
+  const p = computePortfolio(f.state, f.today);
+  const { totals } = p;
+  assert.equal(totals.currency, 'EGP');
+  assert.equal(totals.value, egp(50000 + 85980));
+  assert.equal(totals.costBasis, egp(40000 + 70000));
+  assert.equal(totals.invested, egp(40000 + 140000));
+  assert.equal(totals.unrealizedGain, egp(10000 + 15980));
+  assert.equal(totals.realizedGain, egp(15200));
+  assert.equal(totals.income, egp(2840));
+  assert.equal(totals.totalReturn, egp(10000 + 34020));
+  near(totals.totalReturnPct, (44020 / 180000) * 100);
+  assert.equal(totals.expectedAnnualIncome, egp(6000 + 17196));
+  near(totals.weightedExpectedReturnPct, (50000 * 12 + 85980 * 20) / 135980);
+  // portfolio XIRR: every event converted at its own date, the base value at asOf
+  const flows = [
+    { date: '2025-12-09', amount: -egp(40000) }, { date: '2026-10-05', amount: -egp(140000) },
+    { date: '2026-11-05', amount: egp(2840) }, { date: '2026-11-20', amount: egp(85200) },
+    { date: '2026-12-09', amount: egp(135980) },
+  ];
+  near(totals.xirrPct, xirr(flows) * 100, 1e-9);
+
+  near(p.items[0].weightPct, (85980 / 135980) * 100);
+  near(p.items.reduce((s, it) => s + it.weightPct, 0), 100);
+  assert.deepEqual(p.byClass.map((c) => [c.assetClass, c.value]), [['equity_fund', egp(85980)], ['gold', egp(50000)]]);
+  near(p.byClass[0].pct, (85980 / 135980) * 100);
+  assert.deepEqual(p.byBucket, { emergency: 0, goal: 0, long: egp(135980) });
+  assert.equal(p.longTerm.value, egp(135980));
+  assert.deepEqual(p.longTerm.byClass, { equity_fund: egp(85980), gold: egp(50000) });
+  // balanced profile: 35% equity funds, 20% gold of 135,980
+  const drift = (cls) => p.longTerm.drift.find((d) => d.assetClass === cls);
+  assert.equal(drift('equity_fund').currentValue, egp(85980));
+  near(drift('equity_fund').currentPct, (85980 / 135980) * 100);
+  assert.equal(drift('equity_fund').diffAmount, -egp(38387));
+  assert.equal(drift('gold').diffAmount, -egp(22804));
+  assert.equal(drift('sukuk').diffAmount, egp(27196));
+});
+
+test('base SAR: an EGP holding is valued in riyals; riyal holdings keep their own figures', () => {
+  const { f, gold, fund } = riyalPortfolio();
+  f.state.settings.currency = 'SAR';
+  const p = computePortfolio(f.state, f.today);
+  assert.equal(p.currency, 'SAR');
+  assert.equal(p.totals.currency, 'SAR');
+  const e = p.items.find((it) => it.holding.id === fund.id);
+  assert.deepEqual(baseFigures(e), nativeFigures(e));
+  const g = p.items.find((it) => it.holding.id === gold.id);
+  assert.equal(g.valueBase, Math.round(egp(50000) / 14.33), 'at the asOf rate');
+  assert.equal(g.costBasisBase, Math.round(egp(40000) / 14), 'opening cost on 2025-12-09: the earliest saved rate');
+  assert.equal(p.totals.value, sar(6000) + g.valueBase);
+  assert.deepEqual(p.items.map((it) => it.holding.id), [fund.id, gold.id]);
+});
+
+test('maturities carry the holding currency and the base value; an opening cost converts at its own date', () => {
+  const f = fixture({ today: '2026-12-09', settings: { fxRates: sarRates() } });
+  const sukuk = f.holding({
+    name: 'صكوك سيادية سعودية', assetClass: 'sukuk', currency: 'SAR', price: sar(1050), maturityDate: '2027-01-15',
+    openingQuantity: 5, openingCost: sar(5000), openingDate: '2026-10-01',
+  });
+  const p = computePortfolio(f.state, f.today);
+  const [it] = p.items;
+  assert.equal(it.value, sar(5250));
+  assert.equal(it.valueBase, egp(75232.5), '5,250 riyals x 14.33');
+  assert.equal(it.costBasisBase, egp(70000), 'opening cost at the opening date rate (14)');
+  assert.equal(it.investedBase, egp(70000));
+  assert.equal(it.unrealizedGainBase, egp(5232.5));
+  assert.deepEqual(p.maturities, [{
+    holding: sukuk, maturityDate: '2027-01-15', daysLeft: 37, value: sar(5250), currency: 'SAR', valueBase: egp(75232.5),
+  }]);
 });

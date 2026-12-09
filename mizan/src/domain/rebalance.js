@@ -227,6 +227,26 @@ function planBuys(ctx, cashTotal, Vp) {
   });
 }
 
+/**
+ * Exit figures of a non-compliant computePortfolio row sold in full (SPEC §15.3.3 step 2): its base value, the
+ * capital that goes back into the plan and the gain to purify (Mizan purifies the whole gain). The cost-to-value
+ * ratio is taken in the holding's own currency, so the exchange rate does not matter; the gain to purify is also
+ * given in that currency (purification is owed in the currency it was earned in, SPEC §13.4).
+ * → { value, capital, toPurify, nativeValue, currency, toPurifyNative }
+ */
+export function exitFigures(it, settings) {
+  const value = baseValueOf(it);
+  const nativeValue = isNum(it?.position?.value) ? it.position.value : (isNum(it?.value) ? it.value : 0);
+  const currency = it?.position?.currency || it?.currency || itemCurrency(it?.holding, settings);
+  const cost = Math.max(0, Number(it?.position?.costBasis ?? it?.costBasis) || 0);
+  const ratio = nativeValue > 0 ? Math.min(1, cost / nativeValue) : 0;
+  const capital = value > 0 ? roundMinor(value * ratio) : 0;
+  return {
+    value, capital, toPurify: value - capital, nativeValue, currency,
+    toPurifyNative: nativeValue - roundMinor(nativeValue * ratio),
+  };
+}
+
 /** Long-bucket rows held, split into exits (non-compliant) and the rest, with the per-class groups for sales. */
 function universeOf(P, state, settings) {
   const index = new Map((state?.holdings || []).map((h, i) => [h.id, i]));
@@ -236,29 +256,25 @@ function universeOf(P, state, settings) {
   let review = false;
   for (const it of P?.items || []) {
     if (it.bucket !== 'long' || !(it.position?.quantity > 0)) continue;
-    const value = baseValueOf(it);
-    const nativeValue = isNum(it.position?.value) ? it.position.value : (isNum(it.value) ? it.value : 0);
-    const currency = it.position?.currency || it.currency || itemCurrency(it.holding, settings);
     const locked = it.holding.liquidity === 'locked';
     if (isExit(it)) {
-      // Native ratio of cost to value, so the currency does not matter; Mizan purifies the whole gain.
-      const cost = Math.max(0, Number(it.position?.costBasis ?? it.costBasis) || 0);
-      const ratio = nativeValue > 0 ? Math.min(1, cost / nativeValue) : 0;
-      const capital = value > 0 ? roundMinor(value * ratio) : 0;
+      const ex = exitFigures(it, settings);
       exits.push({
         holdingId: it.holding.id,
         name: it.holding.name,
         assetClass: it.assetClass,
-        value,
-        capital,
-        toPurify: value - capital,
+        value: ex.value,
+        capital: ex.capital,
+        toPurify: ex.toPurify,
         locked,
-        currency,
-        // purification is owed in the currency the gain was made in (SPEC §13.4)
-        toPurifyNative: nativeValue - roundMinor(nativeValue * ratio),
+        currency: ex.currency,
+        toPurifyNative: ex.toPurifyNative,
       });
       continue;
     }
+    const value = baseValueOf(it);
+    const nativeValue = isNum(it.position?.value) ? it.position.value : (isNum(it.value) ? it.value : 0);
+    const currency = it.position?.currency || it.currency || itemCurrency(it.holding, settings);
     if (it.holding.shariaStatus === 'review') review = true;
     V[it.assetClass] = (V[it.assetClass] || 0) + value;
     if (!groups[it.assetClass]) groups[it.assetClass] = [];
@@ -462,7 +478,8 @@ export function contributionPlan(state, asOf, { amount, liquidity, portfolio } =
     .filter((a) => a.step === 'long')
     .map((a) => ({ assetClass: a.assetClass, label: shortLabel(a.assetClass), amount: a.amount }));
   const target = P?.longTerm?.target || targetAllocation(settings);
-  const monthsToBand = monthsToBandOf(longByClass(P), target, byStep.long, INVEST_DEFAULTS.rebalanceBandPct,
+  const startByClass = P?.longTerm?.byClass && typeof P.longTerm.byClass === 'object' ? P.longTerm.byClass : longByClass(P);
+  const monthsToBand = monthsToBandOf(startByClass, target, byStep.long, INVEST_DEFAULTS.rebalanceBandPct,
     INVEST_DEFAULTS.monthsToBandCap);
 
   const settingsUsed = ['roundingStep', 'minActionAmount', 'emergencyMonths', allocationKey(settings)];

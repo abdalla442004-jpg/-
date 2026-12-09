@@ -13,9 +13,9 @@ import {
   ASSET_CLASSES, NISAB_GOLD_GRAMS, NISAB_SILVER_GRAMS, ZAKAT_RATE_HIJRI, ZAKAT_RATE_GREGORIAN,
   ZAKAT_JEWELRY_OPTIONS,
 } from '../core/constants.js';
-import { CURRENCIES } from '../core/currencies.js';
+import { CURRENCIES, CURRENCY_CODES } from '../core/currencies.js';
 import {
-  baseCurrency, convert, convertPrice, itemCurrency, metalPricesCurrency, toBase,
+  baseCurrency, convert, convertPrice, itemCurrency, metalPricesCurrency, rateFor, toBase,
 } from '../core/fx.js';
 import { roundMinor, percentOf } from '../core/money.js';
 import {
@@ -23,7 +23,7 @@ import {
 } from '../core/dates.js';
 import { makeZakatRecord } from '../core/schema.js';
 import {
-  END_OF_TIME, accountBalances, accountCurrencies, holdingPositions, sortTransactions,
+  END_OF_TIME, accountBalances, accountCurrencies, holdingPositions, sortTransactions, txCurrency,
 } from './ledger.js';
 import { computeDebts } from './debts.js';
 import { computePurification } from './purification.js';
@@ -132,7 +132,10 @@ function openHawl(state) {
 }
 
 /**
- * Which hawl each zakat payment dated <= cutoff pays: Map hawlKey -> [{ accountId, date, amount }].
+ * Which hawl each zakat payment dated <= cutoff pays: Map hawlKey -> [{ accountId, date, amount, native, currency }].
+ * `native` is the part of the payment in its account currency (`currency`); `amount` is the same part in the hawl
+ * currency (a saved hawl: its record.currency; any other hawl: the base currency), converted at the rate of the
+ * payment's own date (flow rule), so what was paid toward a hawl never moves with later rates.
  * - A payment tagged with a hawl (tx.hawlKey) pays that hawl.
  * - An untagged payment (a recurring zakat rule, a quick entry) pays, oldest first, the saved hawls
  *   that still have zakat left and had started before it was paid (a saved hawl without a start date:
@@ -141,54 +144,88 @@ function openHawl(state) {
  *   paid; a payment that fits no hawl (made before any hawl started) pays none.
  */
 function allocateZakatPayments(state, cutoff = END_OF_TIME) {
-  const out = new Map();
-  const add = (key, tx, amount) => {
-    if (!out.has(key)) out.set(key, []);
-    out.get(key).push({ accountId: tx.accountId, date: tx.date, amount });
-  };
-  const payments = sortTransactions((state?.transactions || []).filter((tx) => tx.type === 'zakat' && tx.date <= cutoff));
+  const settings = state?.settings || {};
+  const base = baseCurrency(settings);
+  const currencies = accountCurrencies(state);
   const records = (state?.zakatRecords || [])
     .filter((r) => isValidISO(r.hawlEnd))
     .sort((a, b) => (a.hawlEnd < b.hawlEnd ? -1 : a.hawlEnd > b.hawlEnd ? 1 : 0));
-  const left = new Map(); // saved hawl -> zakat not paid yet
-  for (const r of records) left.set(r.hawlEnd, (left.get(r.hawlEnd) || 0) + Math.max(0, Number(r.due) || 0));
+  const hawlCurrency = new Map(); // saved hawl -> the currency of its record (the first one when two share a hawl)
+  for (const r of records) if (!hawlCurrency.has(r.hawlEnd)) hawlCurrency.set(r.hawlEnd, itemCurrency(r, settings));
+  const currencyOf = (key) => hawlCurrency.get(key) || base;
+  // Flow rule: a payment converts into the hawl currency at the rate of its own date.
+  const inHawl = (native, currency, key, date) => convert(native, currency, currencyOf(key), settings, date);
+  const out = new Map();
+  const add = (key, tx, native, currency, amount) => {
+    if (!out.has(key)) out.set(key, []);
+    out.get(key).push({ accountId: tx.accountId, date: tx.date, amount, native, currency });
+  };
+  const left = new Map(); // saved hawl -> zakat not paid yet, in the hawl currency
+  for (const r of records) {
+    const due = Math.max(0, Number(r.due) || 0);
+    // Two records of one hawl in different currencies (the app never makes them): at the hawl date's rate.
+    const dueHere = convert(due, itemCurrency(r, settings), currencyOf(r.hawlEnd), settings, r.hawlEnd);
+    left.set(r.hawlEnd, (left.get(r.hawlEnd) || 0) + dueHere);
+  }
+  const payments = sortTransactions((state?.transactions || []).filter((tx) => tx.type === 'zakat' && tx.date <= cutoff));
   const untagged = [];
   for (const tx of payments) {
-    const amount = Number(tx.amount) || 0;
-    if (isValidISO(tx.hawlKey)) {
-      add(tx.hawlKey, tx, amount);
-      if (left.has(tx.hawlKey)) left.set(tx.hawlKey, left.get(tx.hawlKey) - amount);
-    } else {
+    if (!isValidISO(tx.hawlKey)) {
       untagged.push(tx);
+      continue;
     }
+    const native = Number(tx.amount) || 0;
+    const currency = txCurrency(state, tx, currencies);
+    const amount = inHawl(native, currency, tx.hawlKey, tx.date);
+    add(tx.hawlKey, tx, native, currency, amount);
+    if (left.has(tx.hawlKey)) left.set(tx.hawlKey, left.get(tx.hawlKey) - amount);
   }
   const open = openHawl(state);
   const openKey = open && !left.has(open.key) ? open.key : null;
   for (const tx of untagged) {
-    let rest = Number(tx.amount) || 0;
+    const currency = txCurrency(state, tx, currencies);
+    let rest = Number(tx.amount) || 0; // in the payment's currency
     let last = null;
     for (const r of records) {
       if (rest <= 0) break;
       const start = isValidISO(r.hawlStart) ? r.hawlStart : addDays(r.hawlEnd, -PAYMENT_LOOKBACK_DAYS);
       const due = left.get(r.hawlEnd);
       if (!(due > 0) || tx.date <= start) continue;
-      const part = Math.min(rest, due);
-      add(r.hawlEnd, tx, part);
-      left.set(r.hawlEnd, due - part);
+      const dueHere = convert(due, currencyOf(r.hawlEnd), currency, settings, tx.date); // flow rule
+      const part = Math.min(rest, dueHere);
+      // Settling all that is left pays it exactly: no rounding remainder stays on the hawl.
+      const amount = part === dueHere ? due : Math.min(due, inHawl(part, currency, r.hawlEnd, tx.date));
+      add(r.hawlEnd, tx, part, currency, amount);
+      left.set(r.hawlEnd, due - amount);
       rest -= part;
       last = r.hawlEnd;
     }
-    if (rest > 0 && openKey && tx.date > open.start) add(openKey, tx, rest);
-    else if (rest > 0 && last) add(last, tx, rest);
+    let key = null;
+    if (rest > 0 && openKey && tx.date > open.start) key = openKey;
+    else if (rest > 0 && last) key = last;
+    if (key) add(key, tx, rest, currency, inHawl(rest, currency, key, tx.date));
   }
   return out;
 }
 
+/** Sum of the allocated payments of a hawl, in the hawl currency. */
 const paidFrom = (allocation, hawlKey) => (allocation.get(hawlKey) || []).reduce((s, p) => s + p.amount, 0);
 
 /**
+ * Zakat paid toward a hawl in the base currency. A hawl in the base currency already has its payments in it; a
+ * saved hawl in another currency converts each payment into the base currency at the rate of its own date (flow
+ * rule).
+ */
+function paidInBase(allocation, hawlKey, hawlCurrency, settings) {
+  const base = baseCurrency(settings);
+  if (hawlCurrency === base) return paidFrom(allocation, hawlKey);
+  return (allocation.get(hawlKey) || []).reduce((s, p) => s + convert(p.native, p.currency, base, settings, p.date), 0);
+}
+
+/**
  * Zakat paid for a hawl (its key = its end date), counting payments dated <= asOf: payments tagged
- * with that hawl plus the share of untagged payments it receives (see allocateZakatPayments).
+ * with that hawl plus the share of untagged payments it receives (see allocateZakatPayments). In the hawl
+ * currency: the record currency for a saved hawl, else the base currency; each payment converted at its own date.
  */
 export function zakatPaidFor(state, hawlKey, asOf = END_OF_TIME) {
   if (!hawlKey) return 0;
@@ -199,12 +236,15 @@ export function zakatPaidFor(state, hawlKey, asOf = END_OF_TIME) {
 // Zakatable base
 // ---------------------------------------------------------------------------
 
-/** Zakat already paid in advance for `hawlKey` (dated <= date), per account it was paid from. */
+/** -n without ever giving -0. */
+const negate = (n) => (n === 0 ? 0 : -n);
+
+/** Zakat already paid in advance for `hawlKey` (dated <= date), per account it was paid from (account currency). */
 function prepaidByAccount(state, date, hawlKey) {
   const out = new Map();
   if (!hawlKey) return out;
   for (const p of allocateZakatPayments(state, date).get(hawlKey) || []) {
-    out.set(p.accountId, (out.get(p.accountId) || 0) + p.amount);
+    out.set(p.accountId, (out.get(p.accountId) || 0) + p.native);
   }
   return out;
 }
@@ -212,8 +252,10 @@ function prepaidByAccount(state, date, hawlKey) {
 /**
  * Cash in every account (any type) is zakatable. A negative balance (overdraft, credit card) is a
  * debt due now: a deduction item when `deductDebts`, else listed at 0. Returns { accounts, negatives }.
+ * `value` is the balance in the account currency (`currency`); `valueBase` and `zakatable` are in the base currency.
  */
 function accountItems(state, date, hawlKey, deductDebts) {
+  const settings = state.settings || {};
   const balances = accountBalances(state, date);
   const prepaid = prepaidByAccount(state, date, hawlKey);
   const accounts = [];
@@ -222,6 +264,9 @@ function accountItems(state, date, hawlKey, deductDebts) {
     const addBack = prepaid.get(account.id) || 0;
     const value = (balances[account.id] || 0) + addBack;
     if (value === 0 && (account.archived || (account.openingDate || '') > date)) continue;
+    const currency = itemCurrency(account, settings);
+    // Stock rule: the balance on the valuation date, at that date's rate.
+    const valueBase = toBase(value, currency, settings, date);
     const prepaidNote = addBack > 0 ? NOTE.prepaid : '';
     if (value < 0 && deductDebts) {
       negatives.push({
@@ -229,8 +274,10 @@ function accountItems(state, date, hawlKey, deductDebts) {
         id: account.id,
         label: account.name,
         value: -value,
+        currency,
+        valueBase: negate(valueBase),
         pct: 100,
-        zakatable: value,
+        zakatable: valueBase,
         note: joinNotes(prepaidNote, NOTE.negativeBalance),
       });
       continue;
@@ -241,8 +288,10 @@ function accountItems(state, date, hawlKey, deductDebts) {
       id: account.id,
       label: account.name,
       value,
+      currency,
+      valueBase,
       pct: negative ? 0 : 100,
-      zakatable: negative ? 0 : value,
+      zakatable: negative ? 0 : valueBase,
       note: joinNotes(
         prepaidNote,
         negative ? NOTE.negativeBalanceKept : '',
@@ -276,6 +325,7 @@ function holdingNote(assetClass, pct, jewelry, jewelryZakatable, priceKnown) {
 /**
  * Held investments at market value x zakatablePct. Personal-use gold/silver jewelry counts only
  * when settings.zakatJewelry === 'zakatable'. Items with 0% stay listed (zakatable 0) with a note.
+ * `value` is in the holding currency; the zakatable share is taken of the base value.
  */
 function holdingItems(state, date, settings) {
   const positions = holdingPositions(state, date);
@@ -289,13 +339,18 @@ function holdingItems(state, date, settings) {
     const setPct = isNum(holding.zakatablePct) ? holding.zakatablePct : ASSET_CLASSES[assetClass].zakatablePct;
     const basePct = Math.min(100, Math.max(0, setPct));
     const pct = jewelry && !jewelryZakatable ? 0 : basePct;
+    const currency = pos.currency || itemCurrency(holding, settings);
+    // Stock rule: the market value on the valuation date, at that date's rate.
+    const valueBase = toBase(pos.value, currency, settings, date);
     items.push({
       kind: 'holding',
       id: holding.id,
       label: holdingLabel(holding, assetClass),
       value: pos.value,
+      currency,
+      valueBase,
       pct,
-      zakatable: percentOf(pos.value, pct),
+      zakatable: percentOf(valueBase, pct),
       note: holdingNote(assetClass, pct, jewelry, jewelryZakatable, pos.price != null),
     });
   }
@@ -327,7 +382,8 @@ function debtNote(debt, deductible, outstanding) {
 /**
  * Receivables (owed_to_me, open): collectible ones are zakatable, doubtful ones listed at 0.
  * Deductions (i_owe, open, when settings.zakatDeductDebts): amounts due within 12 months of `date`.
- * Deduction items carry a negative `zakatable` (their effect on the base).
+ * Deduction items carry a negative `zakatable` (their effect on the base). `value` is the outstanding amount in
+ * the debt currency; `valueBase` and `zakatable` are in the base currency.
  */
 function debtItems(state, date, settings) {
   const receivables = [];
@@ -338,6 +394,9 @@ function debtItems(state, date, settings) {
     const outstanding = Math.max(0, item.outstanding);
     if (debt.closed || outstanding <= 0) continue;
     const person = String(debt.person || '').trim() || 'شخص';
+    const currency = itemCurrency(debt, settings);
+    // Stock rule: what is owed on the valuation date, at that date's rate.
+    const valueBase = toBase(outstanding, currency, settings, date);
     if (debt.direction === 'owed_to_me') {
       const collectible = !!debt.collectible;
       receivables.push({
@@ -345,19 +404,24 @@ function debtItems(state, date, settings) {
         id: debt.id,
         label: `مستحق من ${person}`,
         value: outstanding,
+        currency,
+        valueBase,
         pct: collectible ? 100 : 0,
-        zakatable: collectible ? outstanding : 0,
+        zakatable: collectible ? valueBase : 0,
         note: collectible ? '' : NOTE.doubtfulDebt,
       });
     } else if (debt.direction === 'i_owe' && settings.zakatDeductDebts) {
       const deductible = deductibleAmount(debt, item, outstanding, limit);
+      const deductibleBase = toBase(deductible, currency, settings, date);
       deductions.push({
         kind: 'deduction',
         id: debt.id,
         label: `دين لـ ${person}`,
         value: outstanding,
+        currency,
+        valueBase,
         pct: (deductible * 100) / outstanding,
-        zakatable: deductible > 0 ? -deductible : 0, // never -0
+        zakatable: deductibleBase > 0 ? -deductibleBase : 0, // never -0
         note: debtNote(debt, deductible, outstanding),
       });
     }
@@ -367,22 +431,28 @@ function debtItems(state, date, settings) {
 
 /**
  * Zakat of saved hawls that ended before `date` and is still unpaid on `date`: a debt due now, deducted
- * like the user's other debts.
+ * like the user's other debts. `value` is in the record currency.
  */
 function unpaidZakatItems(state, date, digits) {
+  const settings = state.settings || {};
   const allocation = allocateZakatPayments(state, date);
   const items = [];
   for (const record of state.zakatRecords || []) {
     if (!isValidISO(record.hawlEnd) || record.hawlEnd >= date) continue;
     const remaining = Math.max(0, (Number(record.due) || 0) - paidFrom(allocation, record.hawlEnd));
     if (!(remaining > 0)) continue;
+    const currency = itemCurrency(record, settings);
+    // Stock rule: zakat still owed on the valuation date, at that date's rate.
+    const valueBase = toBase(remaining, currency, settings, date);
     items.push({
       kind: 'deduction',
       id: record.id,
       label: `زكاة حول سابق لم تُخرج (${formatHijri(record.hawlEnd, { digits })})`,
       value: remaining,
+      currency,
+      valueBase,
       pct: 100,
-      zakatable: -remaining,
+      zakatable: negate(valueBase),
       note: NOTE.unpaidZakat,
     });
   }
@@ -390,21 +460,36 @@ function unpaidZakatItems(state, date, digits) {
 }
 
 /**
- * Riba interest and impermissible profit not given away yet (computePurification.remaining): not the
- * user's property, so never zakatable. Always deducted, whatever the debts setting.
+ * Riba interest and impermissible profit not given away yet (computePurification byCurrency remaining): not the
+ * user's property, so never zakatable. Always deducted, whatever the debts setting. One item per currency it is
+ * owed in (id 'purification' for the base currency, 'purification:<code>' for another), valued at `date`.
  */
 function purificationItems(state, date) {
-  const { remaining } = computePurification(state, date);
-  if (!(remaining > 0)) return [];
-  return [{
-    kind: 'deduction',
-    id: 'purification',
-    label: 'مبالغ التطهير (فوائد ربوية وأرباح غير مشروعة)',
-    value: remaining,
-    pct: 100,
-    zakatable: -remaining,
-    note: NOTE.purification,
-  }];
+  const settings = state.settings || {};
+  const base = baseCurrency(settings);
+  const pur = computePurification(state, date);
+  const byCurrency = pur.byCurrency || { [base]: { remaining: pur.remaining, remainingBase: pur.remaining } };
+  const items = [];
+  for (const [code, row] of Object.entries(byCurrency)) {
+    if (!(row && row.remaining > 0)) continue;
+    const isBase = code === base;
+    // computePurification values what is still owed at the rate of `date` (stock rule).
+    const valueBase = row.remainingBase ?? toBase(row.remaining, code, settings, date);
+    items.push({
+      kind: 'deduction',
+      id: isBase ? 'purification' : `purification:${code}`,
+      label: isBase
+        ? 'مبالغ التطهير (فوائد ربوية وأرباح غير مشروعة)'
+        : `مبالغ التطهير بال${CURRENCIES[code]?.short || code} (فوائد ربوية وأرباح غير مشروعة)`,
+      value: row.remaining,
+      currency: code,
+      valueBase,
+      pct: 100,
+      zakatable: negate(valueBase),
+      note: NOTE.purification,
+    });
+  }
+  return items;
 }
 
 /**
@@ -412,6 +497,7 @@ function purificationItems(state, date) {
  * for that hawl count as part of the wealth, so prepaying never lowers the amount due.
  * Deductions: negative balances, debts due within 12 months and earlier hawls' unpaid zakat (when
  * settings.zakatDeductDebts), and purification money (always).
+ * Every item is converted into the base currency at the rate of `date`; totals are in the base currency.
  */
 function zakatBase(state, date, hawlKey) {
   const settings = state.settings || {};
@@ -440,29 +526,47 @@ function zakatBase(state, date, hawlKey) {
   };
 }
 
-/** Full assessment at a valuation date: base, nisab, rate, whether zakat is due and how much. */
+/**
+ * Full assessment at a valuation date: base, nisab, rate, whether zakat is due and how much (base currency; the
+ * nisab converted at the rate of the same date as the wealth it is compared with).
+ */
 function assess(state, date, hawlKey) {
   const settings = state.settings || {};
   const base = zakatBase(state, date, hawlKey);
-  const nisab = nisabInfo(settings);
+  const nisab = nisabInfo(settings, date);
   const rate = zakatRate(settings);
   const aboveNisab = !nisab.missingPrice && nisab.value > 0 && base.totals.net >= nisab.value;
   return { ...base, nisab, rate, aboveNisab, due: aboveNisab ? percentOf(base.totals.net, rate) : 0 };
 }
 
-function recordsWithPayments(state, asOf) {
-  const allocation = allocateZakatPayments(state, asOf);
+/**
+ * Saved hawls, newest first: { record, paid, remaining, currency, remainingBase }. paid and remaining are in the
+ * record currency (`currency`); remainingBase is what is still owed in the base currency at the rate of asOf.
+ */
+function recordsWithPayments(state, asOf, allocation = allocateZakatPayments(state, asOf)) {
+  const settings = state?.settings || {};
   return [...(state.zakatRecords || [])]
     .sort((a, b) => String(b.hawlEnd || '').localeCompare(String(a.hawlEnd || ''))
       || String(b.calculatedAt || '').localeCompare(String(a.calculatedAt || ''))
       || String(b.id || '').localeCompare(String(a.id || '')))
     .map((record) => {
       const paid = record.hawlEnd ? paidFrom(allocation, record.hawlEnd) : 0;
-      return { record, paid, remaining: Math.max(0, (record.due || 0) - paid) };
+      const remaining = Math.max(0, (record.due || 0) - paid);
+      const currency = itemCurrency(record, settings);
+      // Stock rule: zakat still owed is valued in the base currency at the rate of asOf.
+      return { record, paid, remaining, currency, remainingBase: toBase(remaining, currency, settings, asOf) };
     });
 }
 
-function zakatWarnings(settings, nisab, hawl, aboveNisab, asOf) {
+/** Currencies other than the base one used by the assessment whose rate is only the indicative placeholder. */
+function estimatedCurrencies(settings, items, nisab, date) {
+  const base = baseCurrency(settings);
+  const used = new Set(items.map((it) => it.currency));
+  if (nisab.pricePerGram > 0) used.add(nisab.priceCurrency);
+  return CURRENCY_CODES.filter((code) => code !== base && used.has(code) && rateFor(settings, code, date).estimated);
+}
+
+function zakatWarnings(settings, nisab, hawl, aboveNisab, asOf, estimated = []) {
   const warnings = [];
   const metal = metalName(nisab.basis);
   const digits = digitsOf(settings);
@@ -484,6 +588,13 @@ function zakatWarnings(settings, nisab, hawl, aboveNisab, asOf) {
         message: `آخر تحديث لسعر ${metal} كان ${relativeDays(updated, asOf, { digits })}: حدّثه ليكون حساب النصاب والزكاة دقيقًا.`,
       });
     }
+  }
+  if (estimated.length) {
+    const names = estimated.map((code) => `ال${CURRENCIES[code]?.short || code}`).join(' و');
+    warnings.push({
+      code: 'fx_estimated',
+      message: `سعر صرف ${names} غير مُدخل: حسبنا قيمة أموالك بهذه العملة بسعر تقريبي. أدخل سعر الصرف من الإعدادات ليكون حساب النصاب والزكاة دقيقًا.`,
+    });
   }
   if (hawl.status === 'not_set') {
     warnings.push({
@@ -507,20 +618,28 @@ function zakatWarnings(settings, nisab, hawl, aboveNisab, asOf) {
 /**
  * Zakat estimate as of a date. Balances are valued at min(asOf, hawl due date), the same snapshot
  * buildZakatRecord uses, so payments made after the due date do not change the amount due.
+ * Amounts are in the base currency (`currency`), every item converted at the rate of the valuation date;
+ * paidCurrent converts each payment at its own date. records[] keep their own currency (see recordsWithPayments);
+ * unpaidRecordsTotal is the sum of their remainingBase.
  */
 export function computeZakat(state, asOf) {
   const settings = state?.settings || {};
+  const base = baseCurrency(settings);
   const hawl = hawlInfo(state, asOf);
   const currentHawlKey = hawl.dueDate || null;
   const valuationDate = currentHawlKey ? minISO(asOf, currentHawlKey) : asOf;
   const a = assess(state, valuationDate, currentHawlKey);
-  const records = recordsWithPayments(state, asOf);
-  const paidCurrent = zakatPaidFor(state, currentHawlKey, asOf);
+  const allocation = allocateZakatPayments(state, asOf);
+  const records = recordsWithPayments(state, asOf, allocation);
   // A saved record for the current hawl already tracks what is owed: never count it twice.
-  const currentClosed = !!currentHawlKey && records.some((r) => r.record.hawlEnd === currentHawlKey);
+  const currentRecord = currentHawlKey ? records.find((r) => r.record.hawlEnd === currentHawlKey) : null;
+  const paidCurrent = currentHawlKey
+    ? paidInBase(allocation, currentHawlKey, currentRecord ? currentRecord.currency : base, settings)
+    : 0;
   return {
     asOf,
     valuationDate,
+    currency: base,
     nisab: a.nisab,
     rate: a.rate,
     items: a.items,
@@ -530,10 +649,11 @@ export function computeZakat(state, asOf) {
     hawl,
     currentHawlKey,
     paidCurrent,
-    remainingCurrent: currentClosed ? 0 : Math.max(0, a.due - paidCurrent),
+    remainingCurrent: currentRecord ? 0 : Math.max(0, a.due - paidCurrent),
     records,
-    unpaidRecordsTotal: records.reduce((s, r) => s + r.remaining, 0),
-    warnings: zakatWarnings(settings, a.nisab, hawl, a.aboveNisab, asOf),
+    unpaidRecordsTotal: records.reduce((s, r) => s + r.remainingBase, 0),
+    warnings: zakatWarnings(settings, a.nisab, hawl, a.aboveNisab, asOf,
+      estimatedCurrencies(settings, a.items, a.nisab, valuationDate)),
   };
 }
 
@@ -543,6 +663,7 @@ export function computeZakat(state, asOf) {
  * the nisab the next hawl starts at hawlEnd; when it was below, the hawl lapses and a new one starts
  * only on the day the wealth reaches the nisab again; without a metal price (record.nisab 0) the nisab
  * cannot be judged and the hawl must not be closed.
+ * The record is in the base currency (record.currency); its breakdown items keep their native value and currency.
  */
 export function buildZakatRecord(state, asOf, env) {
   const hawl = hawlInfo(state, asOf);
@@ -555,6 +676,7 @@ export function buildZakatRecord(state, asOf, env) {
   return makeZakatRecord({
     hawlStart: hawl.startDate,
     hawlEnd,
+    currency: baseCurrency(state?.settings),
     nisab: a.nisab.value,
     rate: a.rate,
     zakatable: a.totals.gross,
@@ -575,14 +697,18 @@ function snapshotDate(snapshot) {
  * Suggested hawl start: the earliest snapshot date (on or before asOf) on which the zakatable net (the
  * computeZakat base, not net worth: a home, exempt jewelry and long-term debts do not count) reached
  * the nisab, valued with today's metal prices; else asOf when today's zakatable net reaches it; else
- * null (also null without a metal price).
+ * null (also null without a metal price). Wealth and nisab are compared in the base currency at the rate of the
+ * same date.
  */
 export function suggestHawlStart(state, asOf) {
-  const nisab = nisabInfo(state?.settings);
+  const settings = state?.settings;
+  const nisab = nisabInfo(settings, asOf);
   if (nisab.missingPrice || nisab.value <= 0) return null;
   const dates = [...new Set((state.snapshots || []).map(snapshotDate).filter((d) => d && d <= asOf))].sort();
   for (const date of dates) {
-    if (zakatBase(state, date, null).totals.net >= nisab.value) return date;
+    // Today's metal price, converted at that date's rate like the wealth it is compared with.
+    const threshold = nisabInfo(settings, date).value;
+    if (threshold > 0 && zakatBase(state, date, null).totals.net >= threshold) return date;
   }
   return zakatBase(state, asOf, null).totals.net >= nisab.value ? asOf : null;
 }

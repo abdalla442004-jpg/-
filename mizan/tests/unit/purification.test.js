@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fixture, egp } from './_helpers.js';
+import { fixture, egp, sar, sarRates } from './_helpers.js';
 import { makeCategory } from '../../src/core/schema.js';
 import { computePurification } from '../../src/domain/purification.js';
 
@@ -20,7 +20,10 @@ function base() {
 
 test('empty state: nothing to purify', () => {
   const f = fixture();
-  assert.deepEqual(computePurification(f.state, f.today), { items: [], total: 0, paid: 0, remaining: 0 });
+  assert.deepEqual(computePurification(f.state, f.today), {
+    items: [], total: 0, paid: 0, remaining: 0, currency: 'EGP',
+    byCurrency: { EGP: { due: 0, disposed: 0, remaining: 0, remainingBase: 0 } }, remainingBase: 0,
+  });
 });
 
 test('riba interest is disposed of in full; normal income is untouched', () => {
@@ -63,7 +66,7 @@ test('holding profits are purified by purificationPct; capital gains only when e
   const r = computePurification(f.state, f.today);
   assert.deepEqual(r.items, [{
     kind: 'holding', holdingId: fund.id, label: 'صندوق أسهم', base: egp(1000), pct: 2.5, amount: egp(25),
-    income: egp(1000), gains: 0, note: r.items[0].note,
+    currency: 'EGP', amountBase: egp(25), income: egp(1000), gains: 0, note: r.items[0].note,
   }]);
   assert.match(r.items[0].note, /العوائد الموزعة/);
   assert.equal(r.total, egp(25));
@@ -141,7 +144,7 @@ test('profits with an unknown purification percentage ask for it instead of coun
   const r = computePurification(f.state, f.today);
   assert.deepEqual(r.items, [{
     kind: 'holding', holdingId: stock.id, label: 'سهم شركة أسمنت', base: egp(3000), pct: null, amount: 0,
-    income: egp(3000), gains: 0, needsPct: true, note: r.items[0].note,
+    currency: 'EGP', amountBase: 0, income: egp(3000), gains: 0, needsPct: true, note: r.items[0].note,
   }]);
   assert.match(r.items[0].note, /لم تحدد نسبة التطهير/);
   assert.equal(r.total, 0);
@@ -210,4 +213,103 @@ test('computePurification does not mutate the state', () => {
   assert.equal(JSON.stringify(f.state), before);
   assert.equal(r.total, egp(53));
   assert.equal(r.remaining, egp(43));
+});
+
+// ---------------------------------------------------------------------------
+// Currencies (SPEC §13.4): owed in the currency it was earned in
+// ---------------------------------------------------------------------------
+
+/** Base EGP with saved riyal rates (14 from Oct, 14.2 from Nov, 14.33 from 7 Dec), an EGP and an SAR account. */
+function fxBase(settings = {}) {
+  const f = fixture({ today: '2026-12-09', settings: { fxRates: sarRates(), ...settings } });
+  const bank = f.account({ type: 'bank', name: 'بنك مصر', currency: 'EGP', openingBalance: egp(100000), openingDate: '2025-01-01' });
+  const rajhi = f.account({ type: 'bank', name: 'الراجحي', currency: 'SAR', openingBalance: sar(20000), openingDate: '2025-01-01' });
+  return { f, bank, rajhi };
+}
+
+test('a purification due in SAR settled partly in SAR and partly in EGP', () => {
+  const { f, bank, rajhi } = fxBase();
+  f.tx({ type: 'income', amount: sar(300), accountId: rajhi.id, categoryId: 'inc_interest', date: '2026-10-10' });
+  f.tx({ type: 'charity', amount: sar(100), accountId: rajhi.id, purification: true, date: '2026-10-20' });
+  // no EGP due: the whole EGP disposal settles riyals at its own date's rate (1,420 / 14.2 = 100 riyals)
+  f.tx({ type: 'charity', amount: egp(1420), accountId: bank.id, purification: true, date: '2026-11-15' });
+  const r = computePurification(f.state, f.today);
+  assert.deepEqual(r.items, [{
+    kind: 'interest', categoryId: 'inc_interest', label: 'فوائد ربوية (للتخلص منها)', base: sar(300), pct: 100,
+    amount: sar(300), currency: 'SAR', amountBase: egp(300 * 14.33), note: r.items[0].note,
+  }]);
+  assert.deepEqual(r.byCurrency, {
+    EGP: { due: 0, disposed: 0, remaining: 0, remainingBase: 0 },
+    SAR: { due: sar(300), disposed: sar(200), remaining: sar(100), remainingBase: egp(1433) },
+  });
+  // still owed: 100 riyals, valued at the asOf rate (14.33), not at the rates the disposals used
+  assert.equal(r.currency, 'EGP');
+  assert.equal(r.remainingBase, egp(1433));
+  assert.equal(r.remaining, egp(1433));
+  assert.equal(r.total, egp(4299));
+  assert.equal(r.paid, egp(4299 - 1433));
+  assert.equal(r.total - r.paid, r.remaining);
+
+  // an EGP disposal at 14.33 settles the last 100 riyals exactly
+  f.tx({ type: 'charity', amount: egp(1433), accountId: bank.id, purification: true, date: '2026-12-08' });
+  const done = computePurification(f.state, f.today);
+  assert.deepEqual(done.byCurrency.SAR, { due: sar(300), disposed: sar(300), remaining: 0, remainingBase: 0 });
+  assert.deepEqual(done.byCurrency.EGP, { due: 0, disposed: 0, remaining: 0, remainingBase: 0 });
+  assert.equal(done.remainingBase, 0);
+  assert.equal(done.paid, done.total);
+
+  // giving more than is owed: the excess stays with its own currency as an over-disposal
+  f.tx({ type: 'charity', amount: sar(10), accountId: rajhi.id, purification: true, date: '2026-12-09' });
+  const over = computePurification(f.state, f.today);
+  assert.deepEqual(over.byCurrency.SAR, { due: sar(300), disposed: sar(310), remaining: 0, remainingBase: 0 });
+  assert.equal(over.remaining, 0);
+  assert.equal(over.paid, egp(4299) + egp(143.3));
+});
+
+test('an SAR disposal settles riyals first, then the base currency at its own date, then nothing more', () => {
+  const { f, bank, rajhi } = fxBase();
+  f.tx({ type: 'income', amount: egp(1000), accountId: bank.id, categoryId: 'inc_interest', date: '2026-10-01' });
+  f.tx({ type: 'income', amount: sar(50), accountId: rajhi.id, categoryId: 'inc_interest', date: '2026-10-02' });
+  f.tx({ type: 'charity', amount: sar(100), accountId: rajhi.id, purification: true, date: '2026-11-10' });
+  const r = computePurification(f.state, f.today);
+  // one line per currency of the same category, the base currency first
+  assert.deepEqual(r.items.map((it) => [it.categoryId, it.currency, it.amount, it.amountBase]), [
+    ['inc_interest', 'EGP', egp(1000), egp(1000)],
+    ['inc_interest', 'SAR', sar(50), egp(50 * 14.33)],
+  ]);
+  // 50 riyals settle the riyal due; the other 50 riyals = 710 EGP at 14.2 (the disposal date) settle EGP
+  assert.deepEqual(r.byCurrency, {
+    EGP: { due: egp(1000), disposed: egp(710), remaining: egp(290), remainingBase: egp(290) },
+    SAR: { due: sar(50), disposed: sar(50), remaining: 0, remainingBase: 0 },
+  });
+  assert.equal(r.remainingBase, egp(290));
+  assert.equal(r.total, egp(1000) + egp(716.5));
+  assert.equal(r.total - r.paid, r.remaining);
+  // a disposal dated after asOf is not counted yet
+  assert.equal(computePurification(f.state, '2026-11-09').remainingBase, egp(1000) + egp(50 * 14.2));
+});
+
+test('holding purification is owed in the holding currency', () => {
+  const { f, rajhi } = fxBase();
+  const fund = f.holding({ name: 'صندوق الراجحي', assetClass: 'equity_fund', currency: 'SAR', price: sar(12), purificationPct: 2.5 });
+  f.tx({ type: 'buy', amount: sar(10000), accountId: rajhi.id, holdingId: fund.id, quantity: 1000, date: '2026-10-05' });
+  f.tx({ type: 'profit', amount: sar(1000), accountId: rajhi.id, holdingId: fund.id, date: '2026-11-05' });
+  const r = computePurification(f.state, f.today);
+  assert.equal(r.items.length, 1);
+  assert.equal(r.items[0].currency, 'SAR');
+  assert.equal(r.items[0].amount, sar(25));
+  assert.equal(r.items[0].amountBase, egp(25 * 14.33), 'valued at the asOf rate');
+  assert.deepEqual(r.byCurrency.SAR, { due: sar(25), disposed: 0, remaining: sar(25), remainingBase: egp(358.25) });
+  assert.equal(r.remainingBase, egp(358.25));
+});
+
+test('base SAR: byCurrency lists the riyal first and values everything in riyals', () => {
+  const { f, bank } = fxBase({ currency: 'SAR' });
+  f.tx({ type: 'income', amount: egp(1433), accountId: bank.id, categoryId: 'inc_interest', date: '2026-12-08' });
+  const r = computePurification(f.state, f.today);
+  assert.deepEqual(Object.keys(r.byCurrency), ['SAR', 'EGP']);
+  assert.equal(r.currency, 'SAR');
+  assert.deepEqual(r.byCurrency.EGP, { due: egp(1433), disposed: 0, remaining: egp(1433), remainingBase: sar(100) });
+  assert.equal(r.remainingBase, sar(100));
+  assert.equal(r.total, sar(100));
 });

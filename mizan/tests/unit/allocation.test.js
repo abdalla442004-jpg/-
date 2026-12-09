@@ -36,7 +36,9 @@ function withFullEmergency(f) {
 
 const codes = (plan) => plan.warnings.map((w) => w.code);
 const brief = (plan) => plan.actions.map((a) => [a.id, a.amount]);
-const sumOf = (list) => list.reduce((s, x) => s + x.amount, 0);
+const sumOf = (list, key = 'amount') => list.reduce((s, x) => s + x[key], 0);
+/** A source row (idle.byAccount / fromAccounts) of a base-currency (EGP) account: its base value is its amount. */
+const from = (accountId, amount) => ({ accountId, currency: 'EGP', amount, amountBase: amount });
 
 // ---------------------------------------------------------------------------
 // Empty / blocked plans
@@ -50,7 +52,7 @@ test('no data: an empty idle plan that asks for the spending estimate', () => {
   assert.equal(plan.available, 0);
   assert.deepEqual(plan.actions, []);
   assert.deepEqual(plan.summary, {
-    allocated: 0, leftover: 0, expectedAnnualProfit: 0, expectedMonthlyProfit: 0, blendedReturnPct: 0,
+    allocated: 0, leftover: 0, expectedAnnualProfit: 0, expectedMonthlyProfit: 0, blendedReturnPct: 0, currency: 'EGP',
   });
   assert.deepEqual(codes(plan), ['needs_estimate']);
   assert.match(plan.warnings[0].message, /مصاريفك/);
@@ -107,7 +109,7 @@ test('emergency-only plan: the gap is filled 50/50 in liquid halal vehicles', ()
       label: ASSET_CLASSES.islamic_savings.label,
       amount: egp(14250),
       target: 'account',
-      fromAccounts: [{ accountId: bank.id, amount: egp(14250) }],
+      fromAccounts: [from(bank.id, egp(14250))],
       expectedReturnPct: 12,
       expectedAnnualProfit: egp(1710),
       expectedMonthlyProfit: egp(142.5),
@@ -122,7 +124,7 @@ test('emergency-only plan: the gap is filled 50/50 in liquid halal vehicles', ()
       label: ASSET_CLASSES.money_market.label,
       amount: egp(14250),
       target: 'holding',
-      fromAccounts: [{ accountId: bank.id, amount: egp(14250) }],
+      fromAccounts: [from(bank.id, egp(14250))],
       expectedReturnPct: 17,
       expectedAnnualProfit: egp(2422.5),
       expectedMonthlyProfit: 20188, // 1,425,000 x 17% / 12 = 20,187.5
@@ -137,6 +139,7 @@ test('emergency-only plan: the gap is filled 50/50 in liquid halal vehicles', ()
     expectedAnnualProfit: egp(4132.5),
     expectedMonthlyProfit: egp(142.5) + 20188,
     blendedReturnPct: 14.5,
+    currency: 'EGP',
   });
   assert.deepEqual(plan.warnings, []);
 });
@@ -204,7 +207,7 @@ test('goals: priority order, horizon splits, goal fields and reasons', () => {
   ]);
   for (const a of plan.actions) {
     assert.equal(a.step, 'goal');
-    assert.deepEqual(a.fromAccounts, [{ accountId: bank.id, amount: a.amount }]);
+    assert.deepEqual(a.fromAccounts, [from(bank.id, a.amount)]);
   }
   const first = plan.actions[0];
   assert.equal(first.goalId, medium.id);
@@ -490,13 +493,10 @@ test('fromAccounts consume the idle sources in order across actions', () => {
   const wallet = f.account({ type: 'wallet', openingBalance: egp(20000) });
   const bank = f.account({ type: 'bank', openingBalance: egp(30000) });
   const plan = buildAllocationPlan(f.state, TODAY);
-  assert.deepEqual(plan.liquidity.idle.byAccount, [
-    { accountId: bank.id, amount: egp(30000) },
-    { accountId: wallet.id, amount: egp(13500) },
-  ]);
+  assert.deepEqual(plan.liquidity.idle.byAccount, [from(bank.id, egp(30000)), from(wallet.id, egp(13500))]);
   assert.deepEqual(plan.actions.map((a) => a.fromAccounts), [
-    [{ accountId: bank.id, amount: egp(21750) }],
-    [{ accountId: bank.id, amount: egp(8250) }, { accountId: wallet.id, amount: egp(13500) }],
+    [from(bank.id, egp(21750))],
+    [from(bank.id, egp(8250)), from(wallet.id, egp(13500))],
   ]);
   assert.ok(!plan.actions.some((a) => a.fromAccounts.some((s) => s.accountId === cash.id)));
 });
@@ -599,6 +599,7 @@ test('demo household: a sensible plan whose numbers add up', () => {
   const state = buildDemoState({ today: TODAY });
   const plan = buildAllocationPlan(state, TODAY);
   assert.equal(plan.mode, 'idle');
+  assert.equal(plan.summary.currency, state.settings.currency);
   assert.equal(plan.available, plan.liquidity.idle.amount);
   assert.ok(plan.actions.length > 0);
   assert.equal(plan.actions[0].step, 'emergency'); // the demo emergency fund is only partly funded
@@ -606,7 +607,8 @@ test('demo household: a sensible plan whose numbers add up', () => {
   assert.equal(plan.summary.leftover, plan.available - plan.summary.allocated);
   assert.ok(plan.summary.leftover >= 0 && plan.summary.leftover < state.settings.minActionAmount * 3);
   for (const a of plan.actions) {
-    assert.equal(sumOf(a.fromAccounts), a.amount);
+    assert.equal(sumOf(a.fromAccounts, 'amountBase'), a.amount);
+    assert.ok(a.fromAccounts.every((f) => f.amount > 0 && f.currency === state.accounts.find((x) => x.id === f.accountId).currency));
     assert.equal(a.amount % state.settings.roundingStep, 0);
     assert.ok(a.amount >= state.settings.minActionAmount);
     assert.ok(typeof a.reason === 'string' && a.reason.length > 10);

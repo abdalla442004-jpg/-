@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fixture, egp } from './_helpers.js';
+import { fixture, egp, sar, sarRates } from './_helpers.js';
 import { makeZakatRecord } from '../../src/core/schema.js';
 import { addDays } from '../../src/core/dates.js';
 import { resolveAccountBucket } from '../../src/domain/ledger.js';
@@ -26,6 +26,10 @@ function setup(settings = {}, today = TODAY) {
 
 const sum = (list, key = 'amount') => list.reduce((s, x) => s + x[key], 0);
 const kinds = (l) => l.obligations.items.map((it) => it.kind);
+/** An obligation item in the base currency (EGP): its base value is its amount. */
+const obl = (item) => ({ currency: 'EGP', amountBase: item.amount, ...item });
+/** An idle source row in the base currency (EGP): its base value is its amount. */
+const src = (accountId, amount) => ({ accountId, currency: 'EGP', amount, amountBase: amount });
 
 // ---------------------------------------------------------------------------
 // Empty state / needs estimate
@@ -34,8 +38,9 @@ const kinds = (l) => l.obligations.items.map((it) => it.kind);
 test('empty state: everything is zero and the average is unknown', () => {
   const f = fixture();
   const l = computeLiquidity(f.state, TODAY);
+  assert.equal(l.currency, 'EGP');
   assert.equal(l.needsEstimate, true);
-  assert.deepEqual(l.avgExpenses, { amount: 0, monthsUsed: 0, source: 'none', months: [] });
+  assert.deepEqual(l.avgExpenses, { amount: 0, monthsUsed: 0, source: 'none', months: [], currency: 'EGP' });
   assert.deepEqual(l.operating, {
     accounts: [], available: 0, target: 0, minTarget: 0, daysToPayday: null, cycleFraction: 1, nextPayday: null,
   });
@@ -94,6 +99,7 @@ test('no payday: target is a full month plus the buffer; idle and its cost are c
   assert.equal(l.needsEstimate, false);
   assert.equal(l.avgExpenses.source, 'estimate');
   assert.deepEqual(l.operating.accounts.map((r) => [r.account.id, r.balance]), [[bank.id, egp(50000)], [cash.id, egp(3000)]]);
+  assert.ok(l.operating.accounts.every((r) => r.currency === 'EGP' && r.balanceBase === r.balance));
   assert.equal(l.operating.available, egp(53000));
   assert.equal(l.operating.minTarget, egp(2500)); // 25% of 10,000
   assert.equal(l.operating.cycleFraction, 1);
@@ -101,7 +107,7 @@ test('no payday: target is a full month plus the buffer; idle and its cost are c
   assert.equal(l.operating.nextPayday, null);
   assert.equal(l.operating.target, egp(11500)); // 10,000 x 1 x 1.15
   assert.equal(l.idle.amount, egp(41500));
-  assert.deepEqual(l.idle.byAccount, [{ accountId: bank.id, amount: egp(41500) }]);
+  assert.deepEqual(l.idle.byAccount, [src(bank.id, egp(41500))]);
   assert.equal(l.idle.referenceReturnPct, 17);
   assert.equal(l.idle.lostMonthlyProfit, 58792); // 4,150,000 x 17% / 12 = 58,791.67
   assert.equal(l.idle.lostYearlyProfit, 705500); // 4,150,000 x 17%
@@ -254,11 +260,11 @@ test('debt obligations: unpaid i_owe installments due within 30 days or overdue,
 
   const l = computeLiquidity(f.state, TODAY);
   assert.deepEqual(l.obligations.items, [
-    { kind: 'debt', label: 'قسط لـ معرض الأجهزة', amount: egp(600), dueDate: '2026-11-20', refId: fridge.id, overdue: true },
-    { kind: 'debt', label: 'قسط لـ معرض الأجهزة', amount: egp(1000), dueDate: '2026-12-20', refId: fridge.id, overdue: false },
-    { kind: 'debt', label: 'قسط لـ تقسيط', amount: egp(800), dueDate: '2026-12-25', refId: odd.id, overdue: false },
-    { kind: 'debt', label: 'سداد دين لـ خالد', amount: egp(2000), dueDate: '2026-12-30', refId: friend.id, overdue: false },
-    { kind: 'debt', label: 'قسط لـ تقسيط', amount: egp(200), dueDate: '2027-01-05', refId: odd.id, overdue: false },
+    obl({ kind: 'debt', label: 'قسط لـ معرض الأجهزة', amount: egp(600), dueDate: '2026-11-20', refId: fridge.id, overdue: true }),
+    obl({ kind: 'debt', label: 'قسط لـ معرض الأجهزة', amount: egp(1000), dueDate: '2026-12-20', refId: fridge.id, overdue: false }),
+    obl({ kind: 'debt', label: 'قسط لـ تقسيط', amount: egp(800), dueDate: '2026-12-25', refId: odd.id, overdue: false }),
+    obl({ kind: 'debt', label: 'سداد دين لـ خالد', amount: egp(2000), dueDate: '2026-12-30', refId: friend.id, overdue: false }),
+    obl({ kind: 'debt', label: 'قسط لـ تقسيط', amount: egp(200), dueDate: '2027-01-05', refId: odd.id, overdue: false }),
   ]);
   assert.equal(l.obligations.total, egp(4600));
   assert.equal(l.operating.available, egp(100000 - 400));
@@ -315,9 +321,9 @@ test('zakat of the current hawl is protected when its due date is within 30 days
   const hawl = hawlInfo(f.state, TODAY);
   assert.ok(hawl.daysLeft > 0 && hawl.daysLeft <= 30, `setup: days left ${hawl.daysLeft}`);
   const l = computeLiquidity(f.state, TODAY);
-  assert.deepEqual(l.obligations.items, [{
+  assert.deepEqual(l.obligations.items, [obl({
     kind: 'zakat', label: 'زكاة الحول الحالي', amount: egp(2500), dueDate: hawl.dueDate, refId: hawl.dueDate, overdue: false,
-  }]);
+  })]);
   assert.equal(l.idle.amount, egp(100000 - 11500 - 2500));
 });
 
@@ -400,9 +406,9 @@ test('yearly recurring outflows due within 30 days are protected; monthly ones a
   });
   const l = computeLiquidity(f.state, TODAY);
   assert.deepEqual(l.obligations.items, [
-    { kind: 'recurring', label: 'رخصة العربية (سنوي)', amount: egp(800), dueDate: addDays(TODAY, -10), refId: late.id, overdue: true },
-    { kind: 'recurring', label: 'تأمين العربية (سنوي)', amount: egp(6000), dueDate: addDays(TODAY, 15), refId: insurance.id, overdue: false },
-    { kind: 'recurring', label: 'صدقة (سنوي)', amount: egp(1000), dueDate: addDays(TODAY, 20), refId: gift.id, overdue: false },
+    obl({ kind: 'recurring', label: 'رخصة العربية (سنوي)', amount: egp(800), dueDate: addDays(TODAY, -10), refId: late.id, overdue: true }),
+    obl({ kind: 'recurring', label: 'تأمين العربية (سنوي)', amount: egp(6000), dueDate: addDays(TODAY, 15), refId: insurance.id, overdue: false }),
+    obl({ kind: 'recurring', label: 'صدقة (سنوي)', amount: egp(1000), dueDate: addDays(TODAY, 20), refId: gift.id, overdue: false }),
   ]);
   assert.equal(l.obligations.total, egp(7800));
 });
@@ -469,7 +475,7 @@ test('monthly and weekly repayment rules are reserved (repayments are not in the
   });
   let l = computeLiquidity(f.state, TODAY);
   assert.deepEqual(l.obligations.items, [
-    { kind: 'recurring', label: 'سداد خالي (شهري)', amount: egp(5000), dueDate: '2026-12-15', refId: monthly.id, overdue: false },
+    obl({ kind: 'recurring', label: 'سداد خالي (شهري)', amount: egp(5000), dueDate: '2026-12-15', refId: monthly.id, overdue: false }),
   ]);
   assert.equal(l.idle.amount, 0);
   assert.equal(l.deficit, egp(1500)); // 11,500 target + 5,000 due - 15,000
@@ -534,9 +540,9 @@ test('unpaid purification money is protected and never idle', () => {
   f.tx({ type: 'income', amount: egp(500), accountId: old.id, categoryId: 'inc_interest', date: '2026-11-30' });
   f.tx({ type: 'charity', amount: egp(200), accountId: old.id, purification: true, date: '2026-12-02' });
   const l = computeLiquidity(f.state, TODAY);
-  assert.deepEqual(l.obligations.items, [{
+  assert.deepEqual(l.obligations.items, [obl({
     kind: 'purification', label: l.obligations.items[0].label, amount: egp(300), dueDate: TODAY, refId: null, overdue: false,
-  }]);
+  })]);
   assert.match(l.obligations.items[0].label, /تطهير/);
   assert.equal(l.idle.amount, egp(20000 + 500 - 200 - 11500 - 300));
 });
@@ -570,11 +576,7 @@ test('idle money is taken from the largest operating balances first (bank, walle
   const l = computeLiquidity(f.state, TODAY);
   assert.equal(l.operating.available, egp(65000));
   assert.equal(l.idle.amount, egp(53500));
-  assert.deepEqual(l.idle.byAccount, [
-    { accountId: bank.id, amount: egp(20000) },
-    { accountId: wallet.id, amount: egp(20000) },
-    { accountId: cash.id, amount: egp(13500) },
-  ]);
+  assert.deepEqual(l.idle.byAccount, [src(bank.id, egp(20000)), src(wallet.id, egp(20000)), src(cash.id, egp(13500))]);
   assert.ok(!l.idle.byAccount.some((s) => s.accountId === other.id));
 });
 
@@ -586,11 +588,7 @@ test('ties among equal balances follow bank, wallet, other, cash; never more tha
   const bank = f.account({ type: 'bank', openingBalance: egp(10000) });
   const l = computeLiquidity(f.state, TODAY);
   assert.equal(l.idle.amount, egp(28500));
-  assert.deepEqual(l.idle.byAccount, [
-    { accountId: bank.id, amount: egp(10000) },
-    { accountId: wallet.id, amount: egp(10000) },
-    { accountId: other.id, amount: egp(8500) },
-  ]);
+  assert.deepEqual(l.idle.byAccount, [src(bank.id, egp(10000)), src(wallet.id, egp(10000)), src(other.id, egp(8500))]);
   assert.ok(!l.idle.byAccount.some((s) => s.accountId === cash.id));
   assert.equal(sum(l.idle.byAccount), l.idle.amount);
 });
@@ -602,7 +600,7 @@ test('a savings account outside the emergency fund is operating money, used last
   const l = computeLiquidity(f.state, TODAY);
   assert.equal(resolveAccountBucket(savings), 'operating');
   assert.equal(l.operating.available, egp(20000));
-  assert.deepEqual(l.idle.byAccount, [{ accountId: cash.id, amount: egp(8500) }]);
+  assert.deepEqual(l.idle.byAccount, [src(cash.id, egp(8500))]);
   assert.equal(l.totals.earningLiquid, egp(10000));
   assert.equal(l.totals.nonEarningLiquid, egp(10000));
 });
@@ -619,7 +617,7 @@ test('archived, negative, goal and emergency accounts are never idle sources', (
   assert.equal(l.operating.accounts.length, 2);
   assert.equal(l.operating.available, egp(30000));
   assert.equal(l.idle.amount, egp(18500));
-  assert.deepEqual(l.idle.byAccount, [{ accountId: bank.id, amount: egp(18500) }]);
+  assert.deepEqual(l.idle.byAccount, [src(bank.id, egp(18500))]);
   assert.equal(l.totals.liquid, egp(30000 + 80000)); // goal money is earmarked, not liquidity
 });
 
@@ -725,17 +723,214 @@ test('pure: never mutates the state and is deterministic', () => {
 test('demo household: idle money sits in the bank, the emergency fund is building, numbers add up', () => {
   const state = buildDemoState({ today: TODAY });
   const l = computeLiquidity(state, TODAY);
+  assert.equal(l.currency, state.settings.currency);
   assert.equal(l.needsEstimate, false);
   assert.ok(l.idle.amount > 0);
-  assert.equal(sum(l.idle.byAccount), l.idle.amount);
+  assert.equal(sum(l.idle.byAccount, 'amountBase'), l.idle.amount);
   const accounts = new Map(state.accounts.map((a) => [a.id, a]));
   assert.equal(accounts.get(l.idle.byAccount[0].accountId).type, 'bank');
-  for (const s of l.idle.byAccount) assert.equal(resolveAccountBucket(accounts.get(s.accountId)), 'operating');
+  for (const s of l.idle.byAccount) {
+    const account = accounts.get(s.accountId);
+    assert.equal(resolveAccountBucket(account), 'operating');
+    assert.equal(s.currency, account.currency);
+    assert.ok(s.amount > 0 && s.amount <= l.operating.accounts.find((r) => r.account === account).balance);
+  }
+  assert.equal(l.operating.available, sum(l.operating.accounts.filter((r) => r.balance > 0), 'balanceBase'));
   assert.equal(l.idle.amount, Math.max(0, l.operating.available - l.operating.target - l.obligations.total));
-  assert.equal(l.obligations.total, sum(l.obligations.items));
+  assert.equal(l.obligations.total, sum(l.obligations.items, 'amountBase'));
   assert.equal(l.emergency.status, 'building');
   assert.ok(l.emergency.gap > 0);
-  assert.equal(l.emergency.current, sum(l.emergency.accounts, 'balance') + sum(l.emergency.holdings, 'value'));
+  assert.equal(l.emergency.current, sum(l.emergency.accounts, 'balanceBase') + sum(l.emergency.holdings, 'valueBase'));
   assert.equal(l.totals.liquid, l.operating.available + l.emergency.current);
   assert.equal(l.totals.liquid, l.totals.earningLiquid + l.totals.nonEarningLiquid);
+});
+
+// ---------------------------------------------------------------------------
+// Currencies (SPEC §13.4): every figure in the base currency, stocks at the rate of asOf
+// ---------------------------------------------------------------------------
+
+/** Base EGP with the saved SAR rates of sarRates(): 14.33 EGP per riyal on TODAY, 14.2 in November. */
+const sarSetup = (settings = {}) => setup({ fxRates: sarRates(), ...settings });
+/** Base EGP with SAR at 14 EGP all year (round numbers for the rounding cases). */
+const at14 = () => setup({ fxRates: [{ date: '2026-01-01', currency: 'SAR', rate: 14 }] });
+/** Base SAR: spending estimate 3,000 SAR (operating target 3,450 SAR), 14.33 EGP per riyal on TODAY. */
+const riyalBase = () => fixture({
+  today: TODAY, settings: { currency: 'SAR', fxRates: sarRates(), estimatedMonthlyExpenses: sar(3000) },
+});
+const rowsOf = (list) => list.map((r) => [r.account.id, r.currency, r.balance, r.balanceBase]);
+
+test('currencies: an SAR account next to an EGP one; rows add currency and balanceBase; idle is split in base terms', () => {
+  const f = sarSetup();
+  const bank = f.account({ type: 'bank', currency: 'EGP', openingBalance: egp(20000), openingDate: EARLY });
+  const riyal = f.account({ type: 'bank', name: 'الراجحي', currency: 'SAR', openingBalance: sar(1000), openingDate: EARLY });
+  const l = computeLiquidity(f.state, TODAY);
+  assert.equal(l.currency, 'EGP');
+  assert.deepEqual(rowsOf(l.operating.accounts), [
+    [bank.id, 'EGP', egp(20000), egp(20000)],
+    [riyal.id, 'SAR', sar(1000), egp(14330)], // 1,000 SAR x 14.33
+  ]);
+  assert.equal(l.operating.available, egp(34330));
+  assert.equal(l.idle.amount, egp(22830)); // 34,330 - 11,500
+  // the EGP bank first (the larger in base terms), all of it; then 2,830 EGP of riyals: 2,830 / 14.33 = 197.4878 SAR
+  assert.deepEqual(l.idle.byAccount, [
+    src(bank.id, egp(20000)),
+    { accountId: riyal.id, currency: 'SAR', amount: sar(197.49), amountBase: egp(2830) },
+  ]);
+  assert.equal(l.deficit, 0);
+  assert.equal(l.totals.liquid, egp(34330));
+});
+
+test('currencies: balances convert at the rate of asOf, not at the latest saved rate', () => {
+  const f = sarSetup();
+  const riyal = f.account({ type: 'wallet', currency: 'SAR', openingBalance: sar(1000), openingDate: EARLY });
+  const nov = computeLiquidity(f.state, '2026-11-15'); // 14.2, saved on 2026-11-01
+  assert.equal(nov.operating.accounts[0].balanceBase, egp(14200));
+  assert.equal(nov.idle.amount, egp(2700));
+  // 2,700 / 14.2 = 190.1408 SAR
+  assert.deepEqual(nov.idle.byAccount, [{ accountId: riyal.id, currency: 'SAR', amount: sar(190.14), amountBase: egp(2700) }]);
+  const dec = computeLiquidity(f.state, TODAY); // 14.33, saved on 2026-12-07
+  assert.equal(dec.operating.accounts[0].balanceBase, egp(14330));
+  assert.equal(dec.idle.amount, egp(2830));
+});
+
+test('currencies: idle money leaves the account with the largest balance in base terms first', () => {
+  const f = sarSetup();
+  const bank = f.account({ type: 'bank', currency: 'EGP', openingBalance: egp(50000), openingDate: EARLY });
+  const riyal = f.account({ type: 'wallet', currency: 'SAR', openingBalance: sar(5000), openingDate: EARLY }); // 71,650 EGP
+  const l = computeLiquidity(f.state, TODAY);
+  assert.equal(l.idle.amount, egp(110150)); // 50,000 + 71,650 - 11,500
+  // 5,000 riyals are worth more than 50,000 EGP (the bank would only win a tie): all of them, then the rest from the bank
+  assert.deepEqual(l.idle.byAccount, [
+    { accountId: riyal.id, currency: 'SAR', amount: sar(5000), amountBase: egp(71650) },
+    src(bank.id, egp(38500)),
+  ]);
+});
+
+test('currencies: the native part of a partly used account is its base amount at the rate of asOf, rounded', () => {
+  const f = at14();
+  const bank = f.account({ type: 'bank', currency: 'EGP', openingBalance: egp(20000), openingDate: EARLY });
+  const riyal = f.account({ type: 'bank', currency: 'SAR', openingBalance: sar(1000), openingDate: EARLY }); // 14,000 EGP
+  f.account({ type: 'cash', currency: 'EGP', openingBalance: 5, openingDate: EARLY }); // makes the idle amount end in 5
+  const l = computeLiquidity(f.state, TODAY);
+  assert.equal(l.idle.amount, egp(22500) + 5);
+  // 2,500.05 EGP / 14 = 17,857.5 halalas: rounded half away from zero to 17,858
+  assert.deepEqual(l.idle.byAccount, [
+    src(bank.id, egp(20000)),
+    { accountId: riyal.id, currency: 'SAR', amount: 17858, amountBase: egp(2500) + 5 },
+  ]);
+});
+
+test('currencies: an account whose whole balance is idle gives exactly that balance, not a rounded conversion back', () => {
+  const f = riyalBase();
+  const bank = f.account({ type: 'bank', currency: 'EGP', openingBalance: egp(100000), openingDate: EARLY });
+  const riyal = f.account({ type: 'bank', openingBalance: sar(6000), openingDate: EARLY });
+  assert.equal(riyal.currency, 'SAR'); // a new account is in the base currency
+  const l = computeLiquidity(f.state, TODAY);
+  assert.equal(l.currency, 'SAR');
+  assert.deepEqual(rowsOf(l.operating.accounts), [
+    [bank.id, 'EGP', egp(100000), sar(6978.37)], // 100,000 / 14.33 = 6,978.367
+    [riyal.id, 'SAR', sar(6000), sar(6000)],
+  ]);
+  assert.equal(l.idle.amount, sar(9528.37)); // 6,978.37 + 6,000 - 3,450
+  // all of the EGP account (6,978.37 SAR beats 6,000 SAR): exactly 100,000 EGP, although 6,978.37 x 14.33 would
+  // convert back to 100,000.04 EGP, more than the account holds; then 2,550 SAR
+  assert.deepEqual(l.idle.byAccount, [
+    { accountId: bank.id, currency: 'EGP', amount: egp(100000), amountBase: sar(6978.37) },
+    { accountId: riyal.id, currency: 'SAR', amount: sar(2550), amountBase: sar(2550) },
+  ]);
+});
+
+test('currencies: a remainder worth less than half a halala is not listed as a source', () => {
+  const f = at14();
+  const bank = f.account({ type: 'bank', currency: 'EGP', openingBalance: egp(20000), openingDate: EARLY });
+  f.account({ type: 'bank', currency: 'SAR', openingBalance: sar(1000), openingDate: EARLY }); // 14,000 EGP
+  f.debt({ direction: 'i_owe', person: 'خالد', openingAmount: egp(2499.95), dueDate: addDays(TODAY, 10) });
+  const l = computeLiquidity(f.state, TODAY);
+  assert.equal(l.idle.amount, egp(20000) + 5); // 34,000 - 11,500 - 2,499.95
+  // all of the bank; the last 5 piasters would be 0.36 halala: nothing to move
+  assert.deepEqual(l.idle.byAccount, [src(bank.id, egp(20000))]);
+});
+
+test('currencies: low riyal balances leave a deficit once converted', () => {
+  const f = sarSetup();
+  f.account({ type: 'wallet', currency: 'SAR', openingBalance: sar(500), openingDate: EARLY }); // 7,165 EGP
+  f.account({ type: 'cash', currency: 'EGP', openingBalance: egp(1000), openingDate: EARLY });
+  const l = computeLiquidity(f.state, TODAY);
+  assert.equal(l.operating.available, egp(8165));
+  assert.equal(l.deficit, egp(3335)); // 11,500 - 8,165
+  assert.equal(l.idle.amount, 0);
+  assert.deepEqual(l.idle.byAccount, []);
+});
+
+test('currencies: base SAR — an EGP balance counts at its riyal value and the shortfall is in riyals', () => {
+  const f = riyalBase();
+  f.account({ type: 'bank', currency: 'EGP', openingBalance: egp(30000), openingDate: EARLY }); // 2,093.51 SAR
+  f.account({ type: 'cash', openingBalance: sar(1000), openingDate: EARLY });
+  const l = computeLiquidity(f.state, TODAY);
+  assert.equal(l.operating.available, sar(3093.51));
+  assert.equal(l.operating.target, sar(3450));
+  assert.equal(l.deficit, sar(356.49)); // 31,000 pounds and riyals at face value would have looked like plenty
+  assert.equal(l.idle.amount, 0);
+});
+
+test('currencies: obligations keep their own currency and add amountBase; the total is in the base currency', () => {
+  const f = sarSetup();
+  f.account({ type: 'bank', currency: 'EGP', openingBalance: egp(50000), openingDate: EARLY });
+  const riyal = f.account({ type: 'bank', currency: 'SAR', openingBalance: sar(3000), openingDate: EARLY }); // 42,990 EGP
+  const debt = f.debt({ direction: 'i_owe', person: 'أبو فهد', currency: 'SAR', openingAmount: sar(1000), dueDate: addDays(TODAY, 5) });
+  const rule = f.recurring({
+    name: 'تأمين السيارة', template: { type: 'expense', amount: sar(600), accountId: riyal.id, categoryId: 'exp_other' },
+    frequency: 'yearly', startDate: addDays(TODAY, 3), nextDate: addDays(TODAY, 3),
+  });
+  const record = makeZakatRecord({ hawlStart: '2025-01-10', hawlEnd: '2025-12-31', due: sar(250), currency: 'SAR' }, f.env());
+  f.state.zakatRecords.push(record);
+  const l = computeLiquidity(f.state, TODAY);
+  assert.deepEqual(l.obligations.items.map((it) => [it.kind, it.refId, it.currency, it.amount, it.amountBase]), [
+    ['zakat', record.id, 'SAR', sar(250), egp(3582.5)], // a closed hawl, unpaid: overdue
+    ['recurring', rule.id, 'SAR', sar(600), egp(8598)], // the currency of the rule's account
+    ['debt', debt.id, 'SAR', sar(1000), egp(14330)],
+  ]);
+  assert.equal(l.obligations.total, egp(26510.5));
+  assert.equal(l.idle.amount, egp(50000 + 42990 - 11500) - egp(26510.5));
+});
+
+test('currencies: the emergency fund adds riyal savings and holdings at their base value', () => {
+  const f = sarSetup();
+  f.account({ type: 'bank', currency: 'EGP', openingBalance: egp(11500), openingDate: EARLY });
+  const savings = f.account({ type: 'savings', currency: 'SAR', openingBalance: sar(2000), openingDate: EARLY });
+  const fund = f.holding({
+    assetClass: 'money_market', bucket: 'emergency', currency: 'SAR',
+    openingQuantity: 100, openingCost: sar(1000), openingDate: EARLY, price: sar(10),
+  });
+  const l = computeLiquidity(f.state, TODAY);
+  const e = l.emergency;
+  assert.deepEqual(rowsOf(e.accounts), [[savings.id, 'SAR', sar(2000), egp(28660)]]);
+  assert.deepEqual(e.holdings.map((x) => [x.holding.id, x.currency, x.value, x.valueBase]), [[fund.id, 'SAR', sar(1000), egp(14330)]]);
+  assert.equal(e.current, egp(42990));
+  assert.equal(e.gap, egp(17010)); // 60,000 - 42,990
+  assert.equal(e.coverageMonths, 4.299);
+  assert.equal(e.status, 'building');
+  assert.equal(l.totals.earningLiquid, egp(42990));
+  assert.equal(l.totals.liquid, egp(11500 + 42990));
+});
+
+test('currencies: with every account in the base currency nothing converts, whatever the base', () => {
+  const run = (currency) => {
+    const f = fixture({ today: TODAY, settings: { currency, fxRates: sarRates(), estimatedMonthlyExpenses: 1000000, payday: 25 } });
+    const bank = f.account({ type: 'bank', openingBalance: 4000000, openingDate: EARLY });
+    f.account({ type: 'cash', openingBalance: 150000, openingDate: EARLY });
+    f.account({ type: 'savings', openingBalance: 2000000, openingDate: EARLY });
+    f.debt({ direction: 'i_owe', person: 'خالد', openingAmount: 200000, dueDate: addDays(TODAY, 5) });
+    f.recurring({
+      name: 'تأمين', template: { type: 'expense', amount: 60000, accountId: bank.id, categoryId: 'exp_other' },
+      frequency: 'yearly', startDate: addDays(TODAY, 3), nextDate: addDays(TODAY, 3),
+    });
+    return computeLiquidity(f.state, TODAY);
+  };
+  const inEgp = run('EGP');
+  const inSar = run('SAR');
+  assert.equal(inSar.currency, 'SAR');
+  assert.ok(inSar.idle.amount > 0 && inSar.obligations.items.length === 2);
+  assert.ok(inSar.operating.accounts.every((r) => r.currency === 'SAR' && r.balanceBase === r.balance));
+  assert.equal(JSON.stringify(inSar).replaceAll('"SAR"', '"EGP"'), JSON.stringify(inEgp));
 });

@@ -53,6 +53,7 @@ function interestItems(state, asOf) {
     for (const currency of orderedCodes(baseCode, byCurrency)) {
       const base = byCurrency.get(currency);
       if (!(base > 0)) continue;
+      // Stock rule: an amount still to give away is valued in the base currency at the rate of asOf.
       items.push({
         kind: 'interest', categoryId: c.id, label: c.name, base, pct: 100, amount: base,
         currency, amountBase: toBase(base, currency, settings, asOf), note: NOTE.interest,
@@ -101,6 +102,7 @@ function holdingItems(state, asOf) {
     if (noncompliant) note = NOTE.noncompliant;
     else if (withGains) note = NOTE.incomeAndGains;
     const amount = percentOf(base, pct);
+    // Stock rule: an amount still to give away is valued in the base currency at the rate of asOf.
     items.push({
       kind: 'holding', holdingId: holding.id, label: holding.name, base, pct, amount,
       currency, amountBase: toBase(amount, currency, settings, asOf), income, gains, note,
@@ -139,6 +141,7 @@ function settleDisposals(state, asOf, due) {
       if (!(rest > 0)) break;
       const left = open.get(code) || 0;
       if (code === own || !(left > 0)) continue;
+      // Flow rule: the excess converts at the rate of the disposal's own date.
       const restThere = convert(rest, own, code, settings, tx.date);
       if (restThere <= left) {
         credit(code, restThere);

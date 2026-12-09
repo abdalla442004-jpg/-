@@ -241,6 +241,7 @@ function recurringObligations(ctx, debts, skipZakat) {
       const id = debtItem.debt.id;
       const debtCurrency = itemCurrency(debtItem.debt, settings); // the same as the account's in consistent data
       const left = debtLeft.has(id) ? debtLeft.get(id) : debtItem.outstanding;
+      // stock rule: what is still owed compares at the rate of asOf
       let reserved = convert(value, currency, debtCurrency, settings, asOf);
       if (reserved >= left) {
         value = convert(left, debtCurrency, currency, settings, asOf);
@@ -326,6 +327,7 @@ function idleSources(ctx, operatingRows, idleAmount) {
     left -= amountBase;
     const amount = amountBase === row.balanceBase
       ? row.balance
+      // stock rule: the base amount converts back at the rate of asOf
       : Math.min(row.balance, convert(amountBase, ctx.base, row.currency, ctx.settings, ctx.asOf));
     if (amount > 0) out.push({ accountId: row.account.id, currency: row.currency, amount, amountBase });
   }

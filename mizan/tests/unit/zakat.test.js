@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fixture, egp } from './_helpers.js';
+import { fixture, egp, sar, sarRates } from './_helpers.js';
 import { makeZakatRecord, makeSnapshot } from '../../src/core/schema.js';
 import { percentOf } from '../../src/core/money.js';
 import { buildInstallments } from '../../src/domain/debts.js';
@@ -38,9 +38,11 @@ function deepFreeze(o) {
 test('nisabInfo: 85 g of 24K gold by default, 595 g of silver on request', () => {
   assert.deepEqual(nisabInfo({ metalPrices: PRICES }), {
     basis: 'gold', grams: 85, pricePerGram: egp(6000), value: NISAB, missingPrice: false,
+    currency: 'EGP', priceCurrency: 'EGP', pricePerGramBase: egp(6000),
   });
   assert.deepEqual(nisabInfo({ nisabBasis: 'silver', metalPrices: { ...PRICES, silver: egp(75.5) } }), {
     basis: 'silver', grams: 595, pricePerGram: egp(75.5), value: 595 * 7550, missingPrice: false,
+    currency: 'EGP', priceCurrency: 'EGP', pricePerGramBase: egp(75.5),
   });
   // fractional minor price rounds the nisab half away from zero: 85 x 660000.5 = 56100042.5
   assert.equal(nisabInfo({ metalPrices: { gold24: 660000.5 } }).value, 56100043);
@@ -199,7 +201,10 @@ test('computeZakat: every account counts; a negative balance is a debt due now, 
   const s = fullScenario();
   const z = computeZakat(s.f.state, s.f.today);
   const bank = byId(z, s.bank.id);
-  assert.deepEqual(bank, { kind: 'account', id: s.bank.id, label: 'بنك مصر', value: egp(389000), pct: 100, zakatable: egp(389000), note: '' });
+  assert.deepEqual(bank, {
+    kind: 'account', id: s.bank.id, label: 'بنك مصر', value: egp(389000), currency: 'EGP', valueBase: egp(389000),
+    pct: 100, zakatable: egp(389000), note: '',
+  });
   assert.equal(byId(z, s.savings.id).zakatable, egp(100000), 'emergency savings are zakatable too');
   const wallet = byId(z, s.wallet.id);
   assert.equal(wallet.kind, 'deduction');
@@ -299,7 +304,8 @@ test('computeZakat: receivables and debt deductions', () => {
   const s = fullScenario();
   const z = computeZakat(s.f.state, s.f.today);
   assert.deepEqual(byId(z, s.brother.id), {
-    kind: 'receivable', id: s.brother.id, label: 'مستحق من أخويا محمد', value: egp(4000), pct: 100, zakatable: egp(4000), note: '',
+    kind: 'receivable', id: s.brother.id, label: 'مستحق من أخويا محمد', value: egp(4000), currency: 'EGP', valueBase: egp(4000),
+    pct: 100, zakatable: egp(4000), note: '',
   });
   const friend = byId(z, s.friend.id);
   assert.equal(friend.label, 'مستحق من صاحبي');
@@ -544,6 +550,8 @@ test('computeZakat: riba and impermissible income waiting to be given away is no
     id: 'purification',
     label: 'مبالغ التطهير (فوائد ربوية وأرباح غير مشروعة)',
     value: egp(10000),
+    currency: 'EGP',
+    valueBase: egp(10000),
     pct: 100,
     zakatable: -egp(10000),
     note: byId(z, 'purification').note,
@@ -887,4 +895,244 @@ test('zakat functions never mutate the state', () => {
   hawlInfo(s.f.state, s.f.today);
   zakatPaidFor(s.f.state, '2025-12-31');
   assert.equal(JSON.stringify(s.f.state), before);
+});
+
+// ---------------------------------------------------------------------------
+// Currencies (SPEC §13.4): valued in the base currency at the rate of the hawl date
+// ---------------------------------------------------------------------------
+
+/** Base EGP with saved riyal rates (14 from Oct, 14.2 from Nov, 14.33 from 7 Dec), an EGP bank and riyal wealth. */
+function riyalScenario(today = '2026-12-25') {
+  const f = zf({ fxRates: sarRates() }, today);
+  const bank = f.account({ type: 'bank', name: 'بنك مصر', openingBalance: egp(400000), openingDate: '2025-06-01' });
+  const rajhi = f.account({ type: 'bank', name: 'الراجحي', currency: 'SAR', openingBalance: sar(20000), openingDate: '2025-06-01' });
+  const fund = f.holding({ name: 'صندوق الراجحي', assetClass: 'equity_fund', currency: 'SAR', price: sar(12) });
+  f.tx({ type: 'buy', amount: sar(10000), accountId: rajhi.id, holdingId: fund.id, quantity: 1000, date: '2026-10-05' });
+  const brother = f.debt({ direction: 'owed_to_me', person: 'أخويا في الرياض', currency: 'SAR', openingAmount: sar(1000), date: '2026-03-01' });
+  const colleague = f.debt({ direction: 'i_owe', person: 'زميل', currency: 'SAR', openingAmount: sar(500), date: '2026-05-01' });
+  return { f, bank, rajhi, fund, brother, colleague };
+}
+
+const pick = (it) => [it.value, it.currency, it.valueBase, it.zakatable];
+
+test('single currency: every item is in the base currency and valueBase equals value', () => {
+  const s = fullScenario();
+  const z = computeZakat(s.f.state, s.f.today);
+  assert.equal(z.currency, 'EGP');
+  assert.equal(z.nisab.currency, 'EGP');
+  assert.equal(z.nisab.pricePerGramBase, z.nisab.pricePerGram);
+  for (const it of z.items) {
+    assert.equal(it.currency, 'EGP', it.label);
+    assert.equal(it.valueBase, it.value, it.label);
+  }
+  assert.equal(codes(z).includes('fx_estimated'), false);
+});
+
+test('a hawl where the riyal rate changed during the year: every item is valued at the hawl date rate', () => {
+  const s = riyalScenario('2026-12-25');
+  const z = computeZakat(s.f.state, s.f.today);
+  assert.equal(z.currency, 'EGP');
+  assert.equal(z.valuationDate, '2026-12-21');
+  // the rate of the due date (14.33, saved 7 Dec), not the 14 or 14.2 of earlier in the year
+  assert.deepEqual(byId(z, s.rajhi.id), {
+    kind: 'account', id: s.rajhi.id, label: 'الراجحي', value: sar(10000), currency: 'SAR', valueBase: egp(143300),
+    pct: 100, zakatable: egp(143300), note: '',
+  });
+  assert.deepEqual(pick(byId(z, s.fund.id)), [sar(12000), 'SAR', egp(171960), egp(171960)]);
+  assert.deepEqual(pick(byId(z, s.brother.id)), [sar(1000), 'SAR', egp(14330), egp(14330)]);
+  assert.deepEqual(pick(byId(z, s.colleague.id)), [sar(500), 'SAR', egp(7165), -egp(7165)]);
+  assert.deepEqual(pick(byId(z, s.bank.id)), [egp(400000), 'EGP', egp(400000), egp(400000)]);
+  assert.deepEqual(z.totals, {
+    cash: egp(400000 + 143300), investments: egp(171960), receivables: egp(14330),
+    gross: egp(729590), deductions: egp(7165), net: egp(722425),
+  });
+  assert.equal(z.aboveNisab, true);
+  assert.equal(z.due, percentOf(egp(722425), 2.5));
+  assert.equal(codes(z).includes('fx_estimated'), false, 'every rate is saved');
+
+  // while the hawl runs the wealth is valued on asOf, at that day's rate: 14.2 on 15 Nov
+  const mid = computeZakat(s.f.state, '2026-11-15');
+  assert.equal(mid.valuationDate, '2026-11-15');
+  assert.equal(byId(mid, s.rajhi.id).valueBase, egp(142000));
+  assert.equal(byId(mid, s.fund.id).valueBase, egp(170400));
+  assert.equal(byId(mid, s.brother.id).valueBase, egp(14200));
+  assert.equal(byId(mid, s.colleague.id).zakatable, -egp(7100));
+  assert.equal(mid.totals.net, egp(400000 + 142000 + 170400 + 14200 - 7100));
+
+  // the record that closes the hawl is in the base currency; its breakdown keeps native value, currency and base value
+  const rec = buildZakatRecord(s.f.state, s.f.today, s.f.env());
+  assert.equal(rec.currency, 'EGP');
+  assert.equal(rec.hawlEnd, '2026-12-21');
+  assert.equal(rec.net, egp(722425));
+  assert.equal(rec.due, z.due);
+  assert.deepEqual(rec.breakdown.find((it) => it.id === s.rajhi.id), byId(z, s.rajhi.id));
+});
+
+test('a payment made in SAR toward an EGP-base hawl is converted at the payment date', () => {
+  const f = zf({ fxRates: sarRates() });
+  f.account({ type: 'bank', name: 'بنك مصر', openingBalance: egp(600000), openingDate: '2025-01-01' });
+  const rajhi = f.account({ type: 'bank', name: 'الراجحي', currency: 'SAR', openingBalance: sar(5000), openingDate: '2025-01-01' });
+  const old = makeZakatRecord({ hawlStart: '2025-01-13', hawlEnd: '2026-01-01', currency: 'EGP', due: egp(10000) }, f.env());
+  f.state.zakatRecords.push(old);
+  f.tx({ type: 'zakat', amount: sar(500), accountId: rajhi.id, hawlKey: '2026-01-01', date: '2026-10-15' }); // x 14 = 7,000
+  f.tx({ type: 'zakat', amount: sar(100), accountId: rajhi.id, hawlKey: '2026-01-01', date: '2026-11-15' }); // x 14.2 = 1,420
+  assert.equal(zakatPaidFor(f.state, '2026-01-01', f.today), egp(8420));
+  let z = computeZakat(f.state, f.today);
+  assert.deepEqual(z.records, [{ record: old, paid: egp(8420), remaining: egp(1580), currency: 'EGP', remainingBase: egp(1580) }]);
+  assert.equal(z.unpaidRecordsTotal, egp(1580));
+  assert.deepEqual(pick(byId(z, old.id)), [egp(1580), 'EGP', egp(1580), -egp(1580)]);
+
+  // a later rate never changes what was already paid
+  f.state.settings.fxRates = [...sarRates(), { date: '2026-12-08', currency: 'SAR', rate: 15 }];
+  assert.equal(zakatPaidFor(f.state, '2026-01-01', f.today), egp(8420));
+  f.state.settings.fxRates = sarRates();
+
+  // an untagged riyal payment settles the old hawl first (1,580 / 14.33 = 110.26 riyals); the other 89.74 riyals
+  // are paid in advance for the open hawl, at the same date's rate (x 14.33 = 1,285.97)
+  f.tx({ type: 'zakat', amount: sar(200), accountId: rajhi.id, date: '2026-12-08' });
+  assert.equal(zakatPaidFor(f.state, '2026-01-01', f.today), egp(10000));
+  assert.equal(zakatPaidFor(f.state, '2026-12-21', f.today), egp(1285.97));
+  z = computeZakat(f.state, f.today);
+  assert.equal(z.records[0].remaining, 0);
+  assert.equal(z.records[0].remainingBase, 0);
+  assert.equal(z.unpaidRecordsTotal, 0);
+  assert.equal(z.paidCurrent, egp(1285.97));
+  assert.equal(z.remainingCurrent, z.due - egp(1285.97));
+  // the advance still counts as wealth, in riyals, in the account it was paid from: 4,200 + 89.74 riyals
+  const acc = byId(z, rajhi.id);
+  assert.equal(acc.value, sar(4289.74));
+  assert.equal(acc.currency, 'SAR');
+  assert.equal(acc.valueBase, Math.round(sar(4289.74) * 14.33));
+  assert.match(acc.note, /مقدمًا/);
+});
+
+test('a saved hawl in riyals keeps its currency: EGP payments convert into riyals at their own date', () => {
+  const f = zf({ fxRates: sarRates(), hawlStartDate: '2026-11-01' });
+  const bank = f.account({ type: 'bank', name: 'بنك مصر', openingBalance: egp(600000), openingDate: '2025-01-01' });
+  const rec = makeZakatRecord({ hawlStart: '2025-11-12', hawlEnd: '2026-11-01', currency: 'SAR', due: sar(1000) }, f.env());
+  f.state.zakatRecords.push(rec);
+  f.tx({ type: 'zakat', amount: egp(7100), accountId: bank.id, hawlKey: '2026-11-01', date: '2026-11-10' }); // / 14.2 = 500 riyals
+  assert.equal(zakatPaidFor(f.state, '2026-11-01', f.today), sar(500), 'in the record currency');
+  const z = computeZakat(f.state, f.today);
+  // still owed: 500 riyals, worth 7,165 EGP at the asOf rate (14.33)
+  assert.deepEqual(z.records, [{ record: rec, paid: sar(500), remaining: sar(500), currency: 'SAR', remainingBase: egp(7165) }]);
+  assert.equal(z.unpaidRecordsTotal, egp(7165));
+  assert.deepEqual(pick(byId(z, rec.id)), [sar(500), 'SAR', egp(7165), -egp(7165)]);
+});
+
+test('paidCurrent is in the base currency even when the current hawl was saved in riyals', () => {
+  const f = zf({ fxRates: sarRates() }, '2026-12-25');
+  const bank = f.account({ type: 'bank', name: 'بنك مصر', openingBalance: egp(600000), openingDate: '2025-01-01' });
+  const rajhi = f.account({ type: 'bank', name: 'الراجحي', currency: 'SAR', openingBalance: sar(5000), openingDate: '2025-01-01' });
+  const rec = makeZakatRecord({ hawlStart: '2026-01-01', hawlEnd: '2026-12-21', currency: 'SAR', due: sar(1000) }, f.env());
+  f.state.zakatRecords.push(rec);
+  f.tx({ type: 'zakat', amount: sar(300), accountId: rajhi.id, hawlKey: '2026-12-21', date: '2026-12-22' });
+  f.tx({ type: 'zakat', amount: egp(1433), accountId: bank.id, hawlKey: '2026-12-21', date: '2026-12-23' }); // = 100 riyals
+  const z = computeZakat(f.state, f.today);
+  assert.equal(z.currentHawlKey, '2026-12-21');
+  assert.equal(z.records[0].paid, sar(400));
+  assert.equal(z.records[0].remaining, sar(600));
+  assert.equal(z.records[0].remainingBase, egp(600 * 14.33));
+  assert.equal(z.unpaidRecordsTotal, egp(600 * 14.33));
+  assert.equal(z.paidCurrent, egp(300 * 14.33) + egp(1433), 'each payment in EGP at its own date');
+  assert.equal(z.remainingCurrent, 0, 'the saved record tracks what is owed');
+});
+
+test('nisab: the metal price converts from metalPricesCurrency into the base currency at the valuation date', () => {
+  const settings = { metalPrices: { gold24: sar(420) }, metalPricesCurrency: 'SAR', fxRates: sarRates() };
+  // 420 riyals x 14.33 = 6,018.60 EGP a gram on the hawl date -> 85 g = 511,581 EGP
+  assert.deepEqual(nisabInfo(settings, '2026-12-21'), {
+    basis: 'gold', grams: 85, pricePerGram: sar(420), value: egp(511581), missingPrice: false,
+    currency: 'EGP', priceCurrency: 'SAR', pricePerGramBase: egp(6018.6),
+  });
+  assert.equal(nisabInfo(settings, '2026-11-15').value, egp(506940), 'x 14.2 in November');
+  assert.equal(nisabInfo(settings).value, egp(511581), 'no date: the latest rate');
+  // base SAR, prices in EGP: 6,000 / 14.33 = 418.70202373 riyals a gram (6 decimals of a halala kept) -> 35,589.67
+  const inRiyals = nisabInfo({ currency: 'SAR', metalPrices: { gold24: egp(6000) }, fxRates: sarRates() }, '2026-12-21');
+  assert.equal(inRiyals.currency, 'SAR');
+  assert.equal(inRiyals.priceCurrency, 'EGP');
+  assert.equal(inRiyals.pricePerGram, egp(6000));
+  assert.equal(inRiyals.pricePerGramBase, 41870.202373);
+  assert.equal(inRiyals.value, 3558967);
+
+  // computeZakat compares the wealth with the nisab of the same date
+  const f = zf(settings);
+  f.account({ type: 'bank', openingBalance: egp(509000), openingDate: '2025-01-01' });
+  const z = computeZakat(f.state, '2026-11-15');
+  assert.equal(z.nisab.value, egp(506940));
+  assert.equal(z.aboveNisab, true, '509,000 >= 506,940 at the November rate');
+  assert.equal(computeZakat(f.state, '2026-12-25').aboveNisab, false, 'below 511,581 on the due date');
+});
+
+test('base SAR: EGP money is converted into riyals at the hawl date and the record is in riyals', () => {
+  const f = zf({ currency: 'SAR', fxRates: sarRates() });
+  const bank = f.account({ type: 'bank', name: 'بنك مصر', currency: 'EGP', openingBalance: egp(143300), openingDate: '2025-01-01' });
+  f.account({ type: 'bank', name: 'الراجحي', currency: 'SAR', openingBalance: sar(30000), openingDate: '2025-01-01' });
+  const z = computeZakat(f.state, f.today);
+  assert.equal(z.currency, 'SAR');
+  assert.deepEqual(pick(byId(z, bank.id)), [egp(143300), 'EGP', sar(10000), sar(10000)]);
+  assert.equal(z.totals.net, sar(40000));
+  assert.equal(z.nisab.currency, 'SAR');
+  assert.equal(z.nisab.value, 3558967, 'the EGP gold price in riyals: 35,589.67');
+  assert.equal(z.due, sar(1000));
+  // the UI passes no currency in env: the record still takes the base currency
+  const rec = buildZakatRecord(f.state, f.today, { uid: f.uid, now: '2026-12-09T10:00:00.000Z', today: f.today });
+  assert.equal(rec.currency, 'SAR');
+  assert.equal(rec.due, sar(1000));
+  assert.equal(rec.nisab, 3558967);
+});
+
+test('purification money is deducted per currency it is owed in, at the valuation date rate', () => {
+  const f = zf({ fxRates: sarRates() });
+  const bank = f.account({ type: 'bank', name: 'بنك مصر', openingBalance: egp(600000), openingDate: '2025-01-01' });
+  const rajhi = f.account({ type: 'bank', name: 'الراجحي', currency: 'SAR', openingBalance: sar(1000), openingDate: '2025-01-01' });
+  f.tx({ type: 'income', amount: egp(500), accountId: bank.id, categoryId: 'inc_interest', date: '2026-06-01' });
+  f.tx({ type: 'income', amount: sar(100), accountId: rajhi.id, categoryId: 'inc_interest', date: '2026-10-10' });
+  const z = computeZakat(f.state, f.today);
+  const own = byId(z, 'purification');
+  assert.deepEqual(pick(own), [egp(500), 'EGP', egp(500), -egp(500)]);
+  assert.deepEqual(byId(z, 'purification:SAR'), {
+    kind: 'deduction',
+    id: 'purification:SAR',
+    label: 'مبالغ التطهير بالريال (فوائد ربوية وأرباح غير مشروعة)',
+    value: sar(100),
+    currency: 'SAR',
+    valueBase: egp(1433),
+    pct: 100,
+    zakatable: -egp(1433),
+    note: own.note,
+  });
+  assert.equal(z.totals.deductions, egp(500 + 1433));
+  // once the riyals are given away only the EGP line is left
+  f.tx({ type: 'charity', amount: sar(100), accountId: rajhi.id, purification: true, date: '2026-12-01' });
+  const after = computeZakat(f.state, f.today);
+  assert.equal(byId(after, 'purification:SAR'), undefined);
+  assert.equal(after.totals.deductions, egp(500));
+});
+
+test('riyal wealth valued without a saved rate is flagged', () => {
+  const f = zf();
+  f.account({ type: 'bank', name: 'بنك مصر', openingBalance: egp(600000), openingDate: '2025-01-01' });
+  const rajhi = f.account({ type: 'bank', name: 'الراجحي', currency: 'SAR', openingBalance: sar(1000), openingDate: '2025-01-01' });
+  const z = computeZakat(f.state, f.today);
+  assert.equal(byId(z, rajhi.id).valueBase, egp(14330), 'the indicative rate (14.33) until a rate is saved');
+  const w = z.warnings.find((x) => x.code === 'fx_estimated');
+  assert.ok(w);
+  assert.match(w.message, /الريال/);
+  f.state.settings.fxRates = sarRates();
+  assert.equal(codes(computeZakat(f.state, f.today)).includes('fx_estimated'), false);
+  // metal prices quoted in riyals need the rate too
+  const g = zf({ metalPricesCurrency: 'SAR', metalPrices: { gold24: sar(420) } });
+  g.account({ type: 'bank', openingBalance: egp(600000), openingDate: '2025-01-01' });
+  assert.ok(codes(computeZakat(g.state, g.today)).includes('fx_estimated'));
+});
+
+test('suggestHawlStart compares each snapshot date with the nisab at that date\'s rate', () => {
+  // metal prices in riyals: 85 g x 420 riyals = 35,700 riyals = 499,800 EGP at 14 (Oct), 506,940 at 14.2 (Nov)
+  const f = zf({ metalPricesCurrency: 'SAR', metalPrices: { gold24: sar(420) }, fxRates: sarRates(), hawlStartDate: null });
+  f.account({ type: 'bank', openingBalance: egp(503000), openingDate: '2025-01-01' });
+  f.state.snapshots.push(makeSnapshot({ month: '2026-11', date: '2026-11-05' }), makeSnapshot({ month: '2026-10', date: '2026-10-05' }));
+  assert.equal(suggestHawlStart(f.state, f.today), '2026-10-05', '503,000 >= 499,800 on 5 Oct');
+  f.state.snapshots = [makeSnapshot({ month: '2026-11', date: '2026-11-05' })];
+  assert.equal(suggestHawlStart(f.state, f.today), null, '503,000 < 506,940 in November and < 511,581 today');
 });
