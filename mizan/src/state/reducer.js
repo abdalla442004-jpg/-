@@ -1,16 +1,25 @@
 // Pure state reducer. reduce(state, action, env) -> newState. Never mutates `state`; only the
 // collections/items that change are copied. Invalid input throws ValidationError (Arabic message).
 // env = { uid: (prefix) => id, now: ISO timestamp, today: ISO date }.
+// Currencies (SPEC §13.5): accounts, holdings, debts and goals carry a currency (default: the base currency,
+// settings.currency). Money crosses currencies only through a transfer that records the amount received
+// (toAmount); exchange rates change only through fx/setRate and fx/deleteRate, the base only through
+// settings/setBaseCurrency.
 
 import {
   FALLBACK_CATEGORY, TX_TYPES, RECURRING_FREQUENCIES, DEBT_DIRECTIONS, DEBT_KINDS, ACCOUNT_TYPES,
   ASSET_CLASSES, UNITS, PRICE_SOURCES, LIQUIDITY_LEVELS, SHARIA_STATUS,
 } from '../core/constants.js';
+import { FX_PIVOT, isCurrencyCode, currencyInfo } from '../core/currencies.js';
+import {
+  baseCurrency, itemCurrency, convert, convertInfo, normalizeRate, upsertRate, removeRate,
+} from '../core/fx.js';
+import { roundMinor } from '../core/money.js';
 import { isValidISO, isValidMonthKey } from '../core/dates.js';
 import {
   createEmptyState, migrate, validateState, makeAccount, makeCategory, makeTransaction, makeHolding,
   makeGoal, makeDebt, makeRecurring, makeZakatRecord, makeSnapshot, settingsPatchErrors, ledgerViolations,
-  MAX_MINOR, MAX_QUANTITY,
+  txCurrencyIssue, MAX_MINOR, MAX_QUANTITY,
 } from '../core/schema.js';
 import { holdingPositions, debtBalances } from '../domain/ledger.js';
 import { nextOccurrence, materializeRecurring } from '../domain/recurring.js';
@@ -86,6 +95,84 @@ function reqDate(raw, k, message, { nullable = false } = {}) {
 const MSG_PCT = 'النسبة لازم تكون بين 0 و100';
 
 // ---------------------------------------------------------------------------
+// Currencies (SPEC §13.2): codes, defaults and locks
+// ---------------------------------------------------------------------------
+
+const MSG_CURRENCY = 'العملة لازم تكون جنيه مصري أو ريال سعودي';
+
+/** env for the entity factories: a new entity (or record, snapshot) without a currency is in the base currency. */
+const entityEnv = (state, env) => ({ ...env, currency: baseCurrency(state.settings) });
+
+/** A currency field that is present (not undefined) must be a catalog code; null is not a currency. */
+function reqCurrency(raw, k = 'currency') {
+  if (present(raw, k) && !isCurrencyCode(raw[k])) fail(MSG_CURRENCY, k);
+}
+
+/** Currency of an existing account (null when there is no such account). */
+function accountCurrencyOf(state, id) {
+  const account = state.accounts.find((a) => a.id === id);
+  return account ? itemCurrency(account, state.settings) : null;
+}
+
+const MSG_LOCK = {
+  accountTx: 'عملة الحساب مينفعش تتغير بعد ما اتسجلت عليه معاملات. افتح حساب جديد بالعملة التانية وحوّل له الفلوس.',
+  accountRule: 'عملة الحساب مينفعش تتغير وهو مستخدم في معاملة متكررة. عدّل المعاملة المتكررة أو احذفها الأول.',
+  holdingTx: 'عملة الاستثمار مينفعش تتغير بعد ما اتسجلت عليه معاملات. لو عايز عملة تانية أنشئ استثمار جديد.',
+  debtTx: 'عملة الدين مينفعش تتغير بعد ما اتسجلت عليه معاملات (سلفة أو سداد).',
+  debtRule: 'عملة الدين مينفعش تتغير وهو مستخدم في معاملة متكررة. عدّل المعاملة المتكررة أو احذفها الأول.',
+};
+
+/**
+ * A used entity keeps its currency (SPEC §13.2): an account once a transaction (accountId or toAccountId) or a
+ * recurring template uses it, a holding once a transaction uses it, a debt once a transaction or a recurring
+ * template uses it (the template's account would no longer match the debt). Goals may change at any time.
+ */
+function assertCurrencyUnchanged(state, kind, old, next) {
+  const s = state.settings;
+  if (itemCurrency(next, s) === itemCurrency(old, s)) return;
+  const { id } = old;
+  const usedBy = (pred) => state.transactions.some(pred);
+  const ruleUses = (pred) => state.recurring.some((r) => pred(r.template || {}));
+  if (kind === 'account') {
+    if (usedBy((t) => t.accountId === id || t.toAccountId === id)) fail(MSG_LOCK.accountTx, 'currency');
+    if (ruleUses((t) => t.accountId === id || t.toAccountId === id)) fail(MSG_LOCK.accountRule, 'currency');
+  } else if (kind === 'holding') {
+    if (usedBy((t) => t.holdingId === id)) fail(MSG_LOCK.holdingTx, 'currency');
+  } else if (kind === 'debt') {
+    if (usedBy((t) => t.debtId === id)) fail(MSG_LOCK.debtTx, 'currency');
+    if (ruleUses((t) => t.debtId === id)) fail(MSG_LOCK.debtRule, 'currency');
+  }
+}
+
+const MSG_TO_AMOUNT = 'المبلغ اللي وصل لازم يكون رقم صحيح أكبر من صفر';
+
+/**
+ * Transfer amounts (SPEC §13.2): between accounts of the same currency the received amount is the amount, so
+ * toAmount is dropped; between currencies a given toAmount must be a valid amount (that it is present at all is
+ * checked with the other currency rules, since a recurring template may omit it).
+ */
+function checkTransferAmount(state, tx, raw) {
+  if (accountCurrencyOf(state, tx.accountId) === accountCurrencyOf(state, tx.toAccountId)) {
+    delete tx.toAmount;
+    return;
+  }
+  const v = raw.toAmount;
+  if (v === undefined || v === null) return;
+  if (!(isInt(v) && v > 0)) fail(MSG_TO_AMOUNT, 'toAmount');
+  if (v > MAX_MINOR) fail('المبلغ كبير جدًا', 'toAmount');
+}
+
+/** A transaction is in the currency of its account: a `currency` sent with it must say the same. */
+function checkTxCurrencyField(state, raw, accountId) {
+  if (raw.currency === undefined) return;
+  if (!isCurrencyCode(raw.currency)) fail(MSG_CURRENCY, 'currency');
+  const cur = accountCurrencyOf(state, accountId);
+  if (cur && raw.currency !== cur) {
+    fail(`المعاملة بتتسجل بعملة حسابها، والحساب ده عملته ${currencyInfo(cur).name}. اختار حساب بنفس عملة المبلغ.`, 'currency');
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Ledger consistency (selling more than held / repaying more than owed)
 // ---------------------------------------------------------------------------
 
@@ -112,8 +199,16 @@ function validateSettingsPatch(patch) {
   if (first) fail(first.message, first.path);
 }
 
+/** Settings that only their own actions may change (SPEC §13.5), with the Arabic pointer to that action. */
+const DEDICATED_SETTINGS = {
+  currency: 'العملة الأساسية مبتتغيرش من هنا: غيّرها من «العملات وأسعار الصرف» في الإعدادات (settings/setBaseCurrency) عشان الميزانيات والتقديرات تتحوّل معاها',
+  fxRates: 'أسعار الصرف مبتتعدّلش من هنا: سجّل أو احذف كل سعر لوحده من «العملات وأسعار الصرف» في الإعدادات (fx/setRate و fx/deleteRate)',
+};
+
 function settingsUpdate(state, action, env) {
-  const patch = requirePatch(action);
+  // an undefined value means "not sent" (as in the validation), so it never wipes a setting
+  const patch = Object.fromEntries(Object.entries(requirePatch(action)).filter(([, v]) => v !== undefined));
+  for (const [k, message] of Object.entries(DEDICATED_SETTINGS)) if (k in patch) fail(message, k);
   validateSettingsPatch(patch);
   const next = { ...state.settings, ...patch };
   if ('expectedReturns' in patch) next.expectedReturns = { ...state.settings.expectedReturns, ...patch.expectedReturns };
@@ -122,6 +217,88 @@ function settingsUpdate(state, action, env) {
     if (Object.keys(patch.metalPrices).length) next.metalPricesUpdatedAt = env.today;
   }
   return withMeta(state, { settings: next }, env);
+}
+
+/**
+ * `minor` of `from` in `to` at the rate of `date`, rounded to a multiple of `stepUnits` whole units of `to`, at
+ * least `minUnits` units and at most MAX_MINOR.
+ */
+function convertSetting(minor, from, to, settings, date, { stepUnits = 1, minUnits = 0 } = {}) {
+  const info = convertInfo(isInt(minor) ? minor : 0, from, to, settings, date);
+  if (!info.ok) fail('مفيش سعر صرف للعملة دي، سجّل السعر الأول', 'currency');
+  const unit = 10 ** (currencyInfo(to)?.decimals ?? 2);
+  const step = unit * stepUnits;
+  return Math.min(MAX_MINOR, Math.max(roundMinor(info.amount / step) * step, minUnits * unit));
+}
+
+/**
+ * settings/setBaseCurrency { currency }: budgets and the money settings are in the base currency, so they are
+ * converted at the current rate (SPEC §13.5): budgets and the monthly estimates to whole units (a positive one
+ * stays at least 1 unit), minActionAmount to tens of units (at least 10 units when positive), roundingStep to
+ * whole units (at least 1). Balances, rates, metal prices, goals, zakat records and snapshots keep their own
+ * currency. Same currency: no-op (the state is returned as is).
+ */
+function settingsSetBaseCurrency(state, action, env) {
+  const to = action.currency;
+  if (!isCurrencyCode(to)) fail('العملة الأساسية لازم تكون جنيه مصري أو ريال سعودي', 'currency');
+  const s = state.settings;
+  const from = baseCurrency(s);
+  if (to === from) return state;
+  // a budget or a setting is a standing amount, not a dated flow: it converts at today's rate
+  const conv = (minor, opts) => convertSetting(minor, from, to, s, env.today, opts);
+  const whole = (minor) => conv(minor, { minUnits: minor > 0 ? 1 : 0 });
+  const budgets = {};
+  for (const [month, map] of Object.entries(state.budgets)) {
+    budgets[month] = Object.fromEntries(Object.entries(map).map(([catId, amount]) => [catId, whole(amount)]));
+  }
+  const settings = {
+    ...s,
+    currency: to,
+    estimatedMonthlyIncome: whole(s.estimatedMonthlyIncome),
+    estimatedMonthlyExpenses: whole(s.estimatedMonthlyExpenses),
+    minActionAmount: conv(s.minActionAmount, { stepUnits: 10, minUnits: s.minActionAmount > 0 ? 10 : 0 }),
+    roundingStep: conv(s.roundingStep, { minUnits: 1 }),
+  };
+  return withMeta(state, { settings, budgets }, env);
+}
+
+// ---------------------------------------------------------------------------
+// Exchange rates (settings.fxRates: { date, currency, rate }, rate = EGP per 1 unit)
+// ---------------------------------------------------------------------------
+
+const MAX_RATE = 1000000;
+
+function checkRateCurrency(code) {
+  if (code === FX_PIVOT) fail('الجنيه هو العملة اللي بنقيس بيها كل الأسعار، وسعره دايمًا 1', 'currency');
+  if (!isCurrencyCode(code)) fail('اختار العملة اللي هتسجل سعرها بالجنيه، زي الريال السعودي', 'currency');
+}
+
+function checkRateDate(date) {
+  if (!isValidISO(date)) fail('تاريخ سعر الصرف غير صحيح', 'date');
+}
+
+/** fx/setRate { currency, rate, date }: upserts the rate of (currency, date); the list stays sorted and capped. */
+function fxSetRate(state, action, env) {
+  checkRateCurrency(action.currency);
+  const { rate } = action;
+  if (!(isNum(rate) && rate > 0 && rate < MAX_RATE) || normalizeRate(rate) === null) {
+    fail('سعر الصرف لازم يكون رقم أكبر من صفر وأقل من مليون', 'rate');
+  }
+  checkRateDate(action.date);
+  const fxRates = upsertRate(state.settings.fxRates, { date: action.date, currency: action.currency, rate });
+  return withMeta(state, { settings: { ...state.settings, fxRates } }, env);
+}
+
+/** fx/deleteRate { currency, date }: removes that saved rate (lookups then fall back to the others or the placeholder). */
+function fxDeleteRate(state, action, env) {
+  checkRateCurrency(action.currency);
+  checkRateDate(action.date);
+  const list = Array.isArray(state.settings.fxRates) ? state.settings.fxRates : [];
+  if (!list.some((e) => e && e.currency === action.currency && e.date === action.date)) {
+    fail('سعر الصرف ده مش متسجل', 'date');
+  }
+  const fxRates = removeRate(list, action.currency, action.date);
+  return withMeta(state, { settings: { ...state.settings, fxRates } }, env);
 }
 
 function metaUpdate(state, action, env) {
@@ -151,6 +328,7 @@ function checkAccount(state, account) {
 function checkAccountRaw(raw) {
   reqInt(raw, 'openingBalance', 'الرصيد الافتتاحي لازم يكون رقم صحيح', { min: -MAX_MINOR });
   reqEnum(raw, 'type', ACCOUNT_TYPES, 'نوع الحساب غير معروف');
+  reqCurrency(raw);
   reqDate(raw, 'openingDate', 'تاريخ افتتاح الحساب غير صحيح');
   reqNum(raw, 'expectedReturnPct', 'نسبة العائد المتوقع لازم تكون بين 0 و100', { max: 100, nullable: true });
 }
@@ -159,7 +337,7 @@ function accountAdd(state, action, env) {
   const raw = requireObj(action.account, 'account');
   if (!hasText(raw.name)) fail('اسم الحساب مطلوب', 'name');
   checkAccountRaw(raw);
-  const account = makeAccount({ ...raw, id: env.uid('acc'), createdAt: env.now }, env);
+  const account = makeAccount({ ...raw, id: env.uid('acc'), createdAt: env.now }, entityEnv(state, env));
   checkAccount(state, account);
   return withMeta(state, { accounts: [...state.accounts, account] }, env);
 }
@@ -169,8 +347,9 @@ function accountUpdate(state, action, env) {
   const merged = { ...old, ...requirePatch(action), id: old.id, createdAt: old.createdAt };
   if (!hasText(merged.name)) fail('اسم الحساب مطلوب', 'name');
   checkAccountRaw(merged);
-  const account = makeAccount(merged, env);
+  const account = makeAccount(merged, entityEnv(state, env));
   checkAccount(state, account);
+  assertCurrencyUnchanged(state, 'account', old, account);
   return withMeta(state, { accounts: replaceById(state.accounts, old.id, account) }, env);
 }
 
@@ -276,7 +455,8 @@ const DEBT_TX_DIRECTION = { lend: 'owed_to_me', repay_in: 'owed_to_me', borrow: 
  * Validates a raw tx object (merged input) and returns the normalized tx.
  * ctx.excludeId: id of the tx being updated (ignored in quantity/debt checks).
  * ctx.previous: the stored tx being updated (its archived accounts remain allowed).
- * ctx.template: skip checks that depend on the ledger state at posting time (rule definitions).
+ * ctx.template: skip checks that depend on the ledger state at posting time (rule definitions); a template
+ * transfer between currencies may also omit toAmount (posting fills it).
  */
 function normalizeTx(state, raw, env, ctx = {}) {
   if (!TX_TYPES[raw.type]) fail('نوع المعاملة غير معروف', 'type');
@@ -296,6 +476,7 @@ function normalizeTx(state, raw, env, ctx = {}) {
     if (acc.archived && !unchanged) fail('الحساب ده مؤرشف. اختار حساب تاني أو ألغِ الأرشفة.', field);
   };
   checkAcc(tx.accountId, 'accountId');
+  checkTxCurrencyField(state, raw, tx.accountId);
 
   if (tx.type === 'income' || tx.type === 'expense') {
     const found = state.categories.find((c) => c.id === tx.categoryId);
@@ -306,6 +487,7 @@ function normalizeTx(state, raw, env, ctx = {}) {
     if (!tx.toAccountId) fail('اختار الحساب اللي هتحوّل له', 'toAccountId');
     if (tx.toAccountId === tx.accountId) fail('لازم التحويل يكون بين حسابين مختلفين', 'toAccountId');
     checkAcc(tx.toAccountId, 'toAccountId');
+    checkTransferAmount(state, tx, raw);
   }
   if (tx.goalId) checkGoalRef(state, tx.goalId);
 
@@ -316,21 +498,25 @@ function normalizeTx(state, raw, env, ctx = {}) {
     if (!(isNum(tx.quantity) && tx.quantity > 0)) fail('الكمية لازم تكون أكبر من صفر', 'quantity');
     if (tx.quantity > MAX_QUANTITY) fail('الكمية كبيرة جدًا', 'quantity');
   }
+  const debt = TX_TYPES[tx.type].needsDebt ? state.debts.find((d) => d.id === tx.debtId) : null;
+  if (TX_TYPES[tx.type].needsDebt) {
+    if (!debt) fail('الدين غير موجود', 'debtId');
+    if (debt.direction !== DEBT_TX_DIRECTION[tx.type]) fail('نوع المعاملة مش مناسب لاتجاه الدين', 'debtId');
+  }
+  // SPEC §13.2: a transfer between currencies records toAmount; buy/sell/profit need an account in the holding's
+  // currency and debt transactions one in the debt's currency (same Arabic messages as validateState)
+  const issue = txCurrencyIssue(state, tx);
+  if (issue && !(ctx.template && issue.code === 'transfer_to_amount_missing')) fail(issue.message, issue.field);
+
   if (tx.type === 'sell' && !ctx.template) {
     const others = { ...state, transactions: state.transactions.filter((t) => t.id !== ctx.excludeId) };
     const held = holdingPositions(others, tx.date)[tx.holdingId]?.quantity || 0;
     if (tx.quantity > held + QTY_EPSILON) fail('الكمية المباعة أكبر من الكمية اللي عندك وقت البيع', 'quantity');
   }
-
-  if (TX_TYPES[tx.type].needsDebt) {
-    const debt = state.debts.find((d) => d.id === tx.debtId);
-    if (!debt) fail('الدين غير موجود', 'debtId');
-    if (debt.direction !== DEBT_TX_DIRECTION[tx.type]) fail('نوع المعاملة مش مناسب لاتجاه الدين', 'debtId');
-    if ((tx.type === 'repay_in' || tx.type === 'repay_out') && !ctx.template) {
-      const others = { ...state, transactions: state.transactions.filter((t) => t.id !== ctx.excludeId) };
-      const outstanding = debtBalances(others)[debt.id]?.outstanding || 0;
-      if (tx.amount > outstanding) fail('المبلغ أكبر من المتبقي على الدين', 'amount');
-    }
+  if ((tx.type === 'repay_in' || tx.type === 'repay_out') && !ctx.template) {
+    const others = { ...state, transactions: state.transactions.filter((t) => t.id !== ctx.excludeId) };
+    const outstanding = debtBalances(others)[debt.id]?.outstanding || 0;
+    if (tx.amount > outstanding) fail('المبلغ أكبر من المتبقي على الدين', 'amount');
   }
   return tx;
 }
