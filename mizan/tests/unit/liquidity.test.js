@@ -894,6 +894,22 @@ test('currencies: obligations keep their own currency and add amountBase; the to
   assert.equal(l.idle.amount, egp(50000 + 42990 - 11500) - egp(26510.5));
 });
 
+test('currencies: purification money is protected in the currency it was earned in', () => {
+  const f = sarSetup();
+  const old = f.account({ type: 'bank', name: 'بنك تقليدي', currency: 'EGP', openingBalance: egp(20000), openingDate: EARLY });
+  const riyal = f.account({ type: 'bank', name: 'حساب ريال بفايدة', currency: 'SAR', openingBalance: sar(1000), openingDate: EARLY });
+  f.tx({ type: 'income', amount: egp(500), accountId: old.id, categoryId: 'inc_interest', date: '2026-11-30' });
+  f.tx({ type: 'income', amount: sar(40), accountId: riyal.id, categoryId: 'inc_interest', date: '2026-11-30' });
+  f.tx({ type: 'charity', amount: egp(200), accountId: old.id, purification: true, date: '2026-12-02' });
+  const l = computeLiquidity(f.state, TODAY);
+  // one item per currency, the base currency first
+  assert.deepEqual(l.obligations.items.map((it) => [it.kind, it.currency, it.amount, it.amountBase]), [
+    ['purification', 'EGP', egp(300), egp(300)],
+    ['purification', 'SAR', sar(40), egp(573.2)], // 40 x 14.33
+  ]);
+  assert.equal(l.obligations.total, egp(873.2));
+});
+
 test('currencies: the emergency fund adds riyal savings and holdings at their base value', () => {
   const f = sarSetup();
   f.account({ type: 'bank', currency: 'EGP', openingBalance: egp(11500), openingDate: EARLY });
