@@ -4,7 +4,33 @@
 // A listed claim supports the item's principle; the item's provenance still says where its numbers come from.
 import { sourceIdsForClaims } from './sources.js';
 
-export const ADVICE_CLAIMS = Object.freeze({});
+// Rules with no entry (zakat-first, liquidity-first, estimate-expenses) have no verified claim for their principle.
+// Mizan's numbers (rebalance band, concentration limits, soonMoneyMaxRisk, review months) are never from these sources.
+export const ADVICE_CLAIMS = Object.freeze({
+  // SS21 3/4/8: if the screening rules stop being met, giving up the investment is obligatory (shares and funds).
+  'exit-noncompliant': Object.freeze(['sharia:aaoifi-ss21-screening-thresholds']),
+  // SS21 3/4/6: eliminating prohibited income is obligatory and it may not be used (the text is about shares).
+  'purify-first': Object.freeze(['sharia:aaoifi-ss21-purification']),
+  // FINRA: paying off high-interest debt is one of the best steps; Mizan adds the riba reason itself.
+  'interest-debt': Object.freeze(['portfolio:finra-high-cost-debt-first']),
+  'emergency-first': Object.freeze(['portfolio:finra-emergency-fund-months', 'portfolio:finra-emergency-fund-liquid']),
+  'soon-money': Object.freeze(['portfolio:finra-horizon-more-risk', 'portfolio:finra-emergency-fund-liquid']),
+  'risk-profile': Object.freeze(['portfolio:finra-risk-tolerance-definition', 'portfolio:finra-allocation-horizon']),
+  // FINRA: yearly review, new money to the lagging classes; it gives no drift band.
+  rebalance: Object.freeze(['portfolio:finra-rebalancing-annual-and-methods']),
+  // The definition fits holdings and classes; finra-single-stock-10pct fits single-stock items only.
+  concentration: Object.freeze(['portfolio:finra-concentration-risk-definition']),
+  'review-holdings': Object.freeze(['sharia:aaoifi-ss21-screening-thresholds']),
+  contribution: Object.freeze(['portfolio:finra-dca-regular-investing']),
+  'idle-money': Object.freeze(['portfolio:vanguard-lump-sum-vs-dca']),
+  // Goals, allocation, costs and discipline; the written policy itself is Mizan's aid, not the source's.
+  'start-investing': Object.freeze(['portfolio:finra-vanguard-written-plan']),
+  'confirm-debt-kind': Object.freeze(['portfolio:finra-high-cost-debt-first']),
+  // SS21 3/4/6/4: the per-share method for the amount to purify.
+  'screen-stocks': Object.freeze(['sharia:aaoifi-ss21-purification']),
+  // FINRA: consider a yearly review of your investments.
+  'all-good': Object.freeze(['portfolio:finra-rebalancing-annual-and-methods']),
+});
 
 /** Verified claim ids that back an advice item (by its id), or []. */
 export function claimsForAdvice(adviceId) {
