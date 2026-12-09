@@ -12,7 +12,7 @@ import {
 } from '../core/constants.js';
 import { FX_PIVOT, isCurrencyCode, currencyInfo } from '../core/currencies.js';
 import {
-  baseCurrency, itemCurrency, convert, convertInfo, normalizeRate, upsertRate, removeRate,
+  baseCurrency, itemCurrency, convertInfo, normalizeRate, upsertRate, removeRate,
 } from '../core/fx.js';
 import { roundMinor } from '../core/money.js';
 import { isValidISO, isValidMonthKey } from '../core/dates.js';
@@ -248,8 +248,8 @@ function settingsSetBaseCurrency(state, action, env) {
   const conv = (minor, opts) => convertSetting(minor, from, to, s, env.today, opts);
   const whole = (minor) => conv(minor, { minUnits: minor > 0 ? 1 : 0 });
   const budgets = {};
-  for (const [month, map] of Object.entries(state.budgets)) {
-    budgets[month] = Object.fromEntries(Object.entries(map).map(([catId, amount]) => [catId, whole(amount)]));
+  for (const [month, map] of Object.entries(state.budgets || {})) {
+    budgets[month] = Object.fromEntries(Object.entries(map || {}).map(([catId, amount]) => [catId, whole(amount)]));
   }
   const settings = {
     ...s,
@@ -498,8 +498,9 @@ function normalizeTx(state, raw, env, ctx = {}) {
     if (!(isNum(tx.quantity) && tx.quantity > 0)) fail('الكمية لازم تكون أكبر من صفر', 'quantity');
     if (tx.quantity > MAX_QUANTITY) fail('الكمية كبيرة جدًا', 'quantity');
   }
-  const debt = TX_TYPES[tx.type].needsDebt ? state.debts.find((d) => d.id === tx.debtId) : null;
+  let debt = null;
   if (TX_TYPES[tx.type].needsDebt) {
+    debt = state.debts.find((d) => d.id === tx.debtId);
     if (!debt) fail('الدين غير موجود', 'debtId');
     if (debt.direction !== DEBT_TX_DIRECTION[tx.type]) fail('نوع المعاملة مش مناسب لاتجاه الدين', 'debtId');
   }
@@ -563,7 +564,9 @@ function checkHoldingRaw(raw) {
   reqNum(raw, 'openingQuantity', 'الكمية الافتتاحية لازم تكون رقم لا يقل عن صفر', { max: MAX_QUANTITY });
   reqInt(raw, 'openingCost', 'التكلفة الافتتاحية لازم تكون رقم صحيح لا يقل عن صفر');
   reqNum(raw, 'price', 'السعر لازم يكون رقم لا يقل عن صفر');
-  reqNum(raw, 'purificationPct', MSG_PCT, { max: 100 });
+  reqCurrency(raw);
+  // null = unknown purification percentage (SPEC §6.3), not a declared 0%
+  reqNum(raw, 'purificationPct', MSG_PCT, { max: 100, nullable: true });
   reqNum(raw, 'zakatablePct', MSG_PCT, { max: 100 });
   reqNum(raw, 'expectedReturnPct', MSG_PCT, { max: 100, nullable: true });
   reqDate(raw, 'openingDate', 'تاريخ الاستثمار غير صحيح');
@@ -571,11 +574,21 @@ function checkHoldingRaw(raw) {
   reqDate(raw, 'priceDate', 'تاريخ السعر غير صحيح', { nullable: true });
 }
 
+/**
+ * The stored holding for validated input: makeHolding, except that a purificationPct sent as null stays null
+ * (unknown) for every asset class, so the purification engine asks for it instead of assuming 0%.
+ */
+function buildHolding(state, raw, env) {
+  const holding = makeHolding(raw, entityEnv(state, env));
+  if (raw.purificationPct === null) holding.purificationPct = null;
+  return holding;
+}
+
 function holdingAdd(state, action, env) {
   const raw = requireObj(action.holding, 'holding');
   if (!hasText(raw.name)) fail('اسم الاستثمار مطلوب', 'name');
   checkHoldingRaw(raw);
-  const holding = makeHolding({ ...raw, id: env.uid('hld'), createdAt: env.now }, env);
+  const holding = buildHolding(state, { ...raw, id: env.uid('hld'), createdAt: env.now }, env);
   checkHolding(state, holding);
   return withMeta(state, { holdings: [...state.holdings, holding] }, env);
 }
@@ -585,8 +598,9 @@ function holdingUpdate(state, action, env) {
   const merged = { ...old, ...requirePatch(action), id: old.id, createdAt: old.createdAt };
   if (!hasText(merged.name)) fail('اسم الاستثمار مطلوب', 'name');
   checkHoldingRaw(merged);
-  const holding = makeHolding(merged, env);
+  const holding = buildHolding(state, merged, env);
   checkHolding(state, holding);
+  assertCurrencyUnchanged(state, 'holding', old, holding);
   const next = withMeta(state, { holdings: replaceById(state.holdings, old.id, holding) }, env);
   assertLedger(state, next);
   return next;
@@ -638,8 +652,13 @@ function normalizeRule(state, raw, env) {
   const rule = makeRecurring(raw, env);
   if (!rule.name) rule.name = rule.template.note || TX_TYPES[rule.template.type].label;
   if (rule.endDate && rule.endDate < rule.startDate) fail('تاريخ النهاية قبل تاريخ البداية', 'endDate');
-  // validate the template like a transaction (ledger-dependent checks happen when it is posted)
-  normalizeTx(state, materializeRecurring(rule, rule.startDate), env, { template: true });
+  // validate the template like a transaction (ledger-dependent checks happen when it is posted), with the
+  // template's own toAmount/currency so an invalid one is refused rather than silently dropped
+  const sample = materializeRecurring(rule, rule.startDate);
+  for (const k of ['toAmount', 'currency']) if (raw.template[k] !== undefined) sample[k] = raw.template[k];
+  const tx = normalizeTx(state, sample, env, { template: true });
+  // a transfer between accounts of the same currency keeps no toAmount (SPEC §13.2)
+  if (tx.toAmount === undefined) delete rule.template.toAmount;
   return rule;
 }
 
@@ -665,14 +684,41 @@ function recurringDelete(state, action, env) {
   return withMeta(state, { recurring: without(state.recurring, action.id) }, env);
 }
 
+/**
+ * toAmount of a posted transfer (SPEC §13.2): the one sent with recurring/post; else, between currencies, the
+ * template's when the posted amount is the template amount, else the amount converted at the posting date.
+ * undefined between accounts of the same currency, or when no positive amount can be worked out (posting then
+ * fails asking for it).
+ */
+function postedToAmount(state, rule, data, action) {
+  if (data.type !== 'transfer') return undefined;
+  if (action.toAmount !== undefined) return action.toAmount;
+  const from = accountCurrencyOf(state, data.accountId);
+  const to = accountCurrencyOf(state, data.toAccountId);
+  if (!from || !to || from === to) return undefined;
+  const t = rule.template;
+  if (isInt(t.toAmount) && t.toAmount > 0 && data.amount === t.amount) return t.toAmount;
+  if (!(isInt(data.amount) && data.amount > 0)) return undefined;
+  // a transfer is a flow: it converts at its own (posting) date
+  const info = convertInfo(data.amount, from, to, state.settings, data.date);
+  return info.ok && info.amount > 0 ? info.amount : undefined;
+}
+
+/**
+ * recurring/post { id, date?, amount?, toAmount? }: posts one occurrence (default: the one due, rule.nextDate) and
+ * moves the schedule one step past the occurrence it posted (rule.nextDate), whatever date it was posted on, so
+ * posting early or late neither repeats an occurrence nor shifts the schedule.
+ */
 function recurringPost(state, action, env) {
   const rule = findIn(state.recurring, action.id);
   const date = action.date === undefined ? rule.nextDate : action.date;
   if (!isValidISO(date)) fail('التاريخ غير صحيح', 'date');
   const data = materializeRecurring(rule, date);
   if (action.amount !== undefined) data.amount = action.amount;
+  const toAmount = postedToAmount(state, rule, data, action);
+  if (toAmount !== undefined) data.toAmount = toAmount;
   const tx = normalizeTx(state, { ...data, id: env.uid('tx'), createdAt: env.now }, env);
-  const nextRule = { ...rule, nextDate: nextOccurrence(date, rule) };
+  const nextRule = { ...rule, nextDate: nextOccurrence(rule.nextDate || date, rule) };
   return withMeta(state, {
     transactions: [...state.transactions, tx],
     recurring: replaceById(state.recurring, rule.id, nextRule),
@@ -691,6 +737,7 @@ function recurringSkip(state, action, env) {
 
 function checkGoalRaw(raw) {
   reqInt(raw, 'targetAmount', 'مبلغ الهدف لازم يكون رقم صحيح أكبر من صفر');
+  reqCurrency(raw);
   if (present(raw, 'priority') && ![1, 2, 3].includes(raw.priority)) fail('أولوية الهدف لازم تكون 1 أو 2 أو 3', 'priority');
   reqDate(raw, 'targetDate', 'تاريخ الهدف غير صحيح', { nullable: true });
 }
@@ -704,7 +751,7 @@ function goalAdd(state, action, env) {
   const raw = requireObj(action.goal, 'goal');
   if (!hasText(raw.name)) fail('اسم الهدف مطلوب', 'name');
   checkGoalRaw(raw);
-  const goal = makeGoal({ ...raw, id: env.uid('goal'), createdAt: env.now }, env);
+  const goal = makeGoal({ ...raw, id: env.uid('goal'), createdAt: env.now }, entityEnv(state, env));
   checkGoal(goal);
   return withMeta(state, { goals: [...state.goals, goal] }, env);
 }
@@ -714,7 +761,7 @@ function goalUpdate(state, action, env) {
   const merged = { ...old, ...requirePatch(action), id: old.id, createdAt: old.createdAt };
   if (!hasText(merged.name)) fail('اسم الهدف مطلوب', 'name');
   checkGoalRaw(merged);
-  const goal = makeGoal(merged, env);
+  const goal = makeGoal(merged, entityEnv(state, env)); // a goal may change currency at any time
   checkGoal(goal);
   return withMeta(state, { goals: replaceById(state.goals, old.id, goal) }, env);
 }
@@ -740,6 +787,7 @@ function checkDebt(debt) {
 
 function checkDebtRaw(raw) {
   reqEnum(raw, 'kind', DEBT_KINDS, 'نوع الدين غير معروف');
+  reqCurrency(raw);
   reqDate(raw, 'date', 'تاريخ الدين غير صحيح');
   reqDate(raw, 'dueDate', 'تاريخ الاستحقاق غير صحيح', { nullable: true });
 }
@@ -754,7 +802,7 @@ function debtAdd(state, action, env) {
     fail('اتجاه الدين غير معروف', 'direction');
   }
   checkDebtRaw(raw);
-  const debt = makeDebt({ ...raw, id: env.uid('debt'), createdAt: env.now }, env);
+  const debt = makeDebt({ ...raw, id: env.uid('debt'), createdAt: env.now }, entityEnv(state, env));
   checkDebt(debt);
   let next = withMeta(state, { debts: [...state.debts, debt] }, env);
   if (action.cash) {
@@ -784,11 +832,12 @@ function debtUpdate(state, action, env) {
     fail('المبلغ الافتتاحي غير صحيح', 'openingAmount');
   }
   checkDebtRaw(merged);
-  const debt = makeDebt(merged, env);
+  const debt = makeDebt(merged, entityEnv(state, env));
   checkDebt(debt);
   if (debt.direction !== old.direction && state.transactions.some((t) => t.debtId === old.id)) {
     fail('مينفعش تغيّر اتجاه دين عليه معاملات', 'direction');
   }
+  assertCurrencyUnchanged(state, 'debt', old, debt);
   const next = withMeta(state, { debts: replaceById(state.debts, old.id, debt) }, env);
   assertLedger(state, next);
   return next;
@@ -809,6 +858,13 @@ function debtDelete(state, action, env) {
 // Zakat, snapshots, whole-state actions
 // ---------------------------------------------------------------------------
 
+const MSG_NISAB_MISSING = 'أدخل سعر الذهب أو الفضة قبل إقفال الحول: من غير السعر مش هنعرف أموالك بلغت النصاب ولا لأ';
+
+/**
+ * zakat/closeHawl { record }: stores the record (amounts in record.currency, default the base currency). Refused
+ * when the nisab is 0 (no metal price). The next hawl starts at record.hawlEnd when net >= nisab; below the nisab
+ * the hawl lapses (settings.hawlStartDate = null).
+ */
 function zakatCloseHawl(state, action, env) {
   const raw = requireObj(action.record, 'record');
   if (raw.hawlEnd !== undefined && !isValidISO(raw.hawlEnd)) fail('تاريخ نهاية الحول غير صحيح', 'hawlEnd');
@@ -819,10 +875,16 @@ function zakatCloseHawl(state, action, env) {
     reqInt(raw, k, 'مبالغ الزكاة لازم تكون أرقام صحيحة لا تقل عن صفر');
   }
   reqNum(raw, 'rate', 'نسبة الزكاة لازم تكون بين 0 و100', { max: 100 });
-  const record = makeZakatRecord({ ...raw, id: env.uid('zk') }, env);
+  reqCurrency(raw);
+  const record = makeZakatRecord({ ...raw, id: env.uid('zk') }, entityEnv(state, env));
   if (record.hawlStart && record.hawlStart > record.hawlEnd) fail('بداية الحول بعد نهايته', 'hawlStart');
   if (state.zakatRecords.some((z) => z.hawlEnd === record.hawlEnd)) fail('الحول ده اتقفل قبل كده', 'hawlEnd');
-  const settings = { ...state.settings, hawlStartDate: record.hawlEnd };
+  // without a nisab (no gold/silver price) nobody can tell whether the wealth reached it: refuse to close
+  if (!(record.nisab > 0)) fail(MSG_NISAB_MISSING, 'nisab');
+  // AAOIFI Shari'ah Standard No. 35 (Zakah): below the nisab at the end of the hawl no zakat is due and the hawl
+  // lapses; a new one starts only when the wealth reaches the nisab again, so no next hawl start is set
+  const hawlStartDate = record.net >= record.nisab ? record.hawlEnd : null;
+  const settings = { ...state.settings, hawlStartDate };
   return withMeta(state, { zakatRecords: [...state.zakatRecords, record], settings }, env);
 }
 
@@ -833,7 +895,8 @@ function zakatDeleteRecord(state, action, env) {
 
 function snapshotUpsert(state, action, env) {
   const raw = requireObj(action.snapshot, 'snapshot');
-  const snap = makeSnapshot(raw);
+  reqCurrency(raw);
+  const snap = makeSnapshot(raw, entityEnv(state, env)); // without a currency: the base currency
   if (!isValidMonthKey(snap.month)) fail('شهر اللقطة غير صحيح', 'month');
   const list = [...state.snapshots.filter((s) => s.month !== snap.month), snap]
     .sort((a, b) => (a.month < b.month ? -1 : a.month > b.month ? 1 : 0));
@@ -860,6 +923,9 @@ function stateReset(state, action, env) {
 
 const HANDLERS = {
   'settings/update': settingsUpdate,
+  'settings/setBaseCurrency': settingsSetBaseCurrency,
+  'fx/setRate': fxSetRate,
+  'fx/deleteRate': fxDeleteRate,
   'meta/update': metaUpdate,
   'account/add': accountAdd,
   'account/update': accountUpdate,

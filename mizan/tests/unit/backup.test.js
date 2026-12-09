@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fixture, egp } from './_helpers.js';
+import { fixture, egp, sar, sarRates } from './_helpers.js';
 import {
   serializeBackup, parseBackup, encryptBackup, decryptBackup, transactionsToCSV, csvCell, backupFileName,
-  downloadText, KDF_ITERATIONS,
+  downloadText, KDF_ITERATIONS, CSV_HEADERS,
 } from '../../src/data/backup.js';
 import { createEmptyState } from '../../src/core/schema.js';
 
@@ -130,14 +130,35 @@ test('CSV: BOM, Arabic headers, pounds with 2 decimals, names not ids, Arabic ty
   assert.ok(csv.startsWith('﻿'));
   const lines = csv.slice(1).split('\r\n');
   assert.equal(lines.pop(), '', 'ends with a newline');
-  assert.equal(lines[0], 'التاريخ,النوع,المبلغ,الحساب,إلى حساب,التصنيف,الاستثمار,الكمية,ملاحظة');
+  assert.equal(lines[0], 'التاريخ,النوع,المبلغ,العملة,الحساب,إلى حساب,المبلغ المستلم,التصنيف,الاستثمار,الكمية,ملاحظة');
+  assert.equal(lines[0], CSV_HEADERS.join(','));
   assert.equal(lines.length, 5);
-  // same date: later created first
-  assert.equal(lines[1], '2026-12-05,تحويل بين حساباتي,500.00,بنك مصر,كاش,,,,سحب');
-  assert.equal(lines[2], '2026-12-05,دخل,28000.00,بنك مصر,,راتب,,,راتب');
-  assert.equal(lines[3], '2026-12-01,مصروف,123.45,كاش,,أكل وبقالة,,,سوبر ماركت');
-  assert.equal(lines[4], '2026-11-20,شراء استثمار,1000.00,بنك مصر,,,صندوق السيولة,40.5,');
+  // same date: later created first; a same-currency transfer has no received amount
+  assert.equal(lines[1], '2026-12-05,تحويل بين حساباتي,500.00,EGP,بنك مصر,كاش,,,,,سحب');
+  assert.equal(lines[2], '2026-12-05,دخل,28000.00,EGP,بنك مصر,,,راتب,,,راتب');
+  assert.equal(lines[3], '2026-12-01,مصروف,123.45,EGP,كاش,,,أكل وبقالة,,,سوبر ماركت');
+  assert.equal(lines[4], '2026-11-20,شراء استثمار,1000.00,EGP,بنك مصر,,,,صندوق السيولة,40.5,');
   assert.ok(!csv.includes('acc_') && !csv.includes('hld_') && !csv.includes('exp_food'));
+});
+
+test('CSV: the currency column is the account currency; a cross-currency transfer shows the amount received', () => {
+  const f = fixture({ settings: { fxRates: sarRates() } });
+  const bank = f.account({ name: 'بنك مصر', type: 'bank', currency: 'EGP', openingBalance: egp(10000) });
+  const rajhi = f.account({ name: 'الراجحي (ريال)', type: 'bank', currency: 'SAR', openingBalance: sar(5000) });
+  const legacy = f.account({ name: 'قديم', type: 'cash' });
+  delete legacy.currency; // older data: the base currency
+  f.tx({ type: 'income', amount: sar(8000), accountId: rajhi.id, categoryId: 'inc_salary', date: '2026-12-01', note: 'راتب' });
+  f.tx({ type: 'transfer', amount: sar(1000), toAmount: egp(14250.75), accountId: rajhi.id, toAccountId: bank.id, date: '2026-12-02', note: 'تحويل لمصر' });
+  f.tx({ type: 'transfer', amount: egp(1433), toAmount: sar(100), accountId: bank.id, toAccountId: rajhi.id, date: '2026-12-03' });
+  f.tx({ type: 'expense', amount: 250, accountId: legacy.id, categoryId: 'exp_food', date: '2026-12-04' });
+  const lines = transactionsToCSV(f.state).slice(1).split('\r\n');
+  assert.equal(lines[1], '2026-12-04,مصروف,2.50,EGP,قديم,,,أكل وبقالة,,,');
+  assert.equal(lines[2], '2026-12-03,تحويل بين حساباتي,1433.00,EGP,بنك مصر,الراجحي (ريال),100.00,,,,');
+  assert.equal(lines[3], '2026-12-02,تحويل بين حساباتي,1000.00,SAR,الراجحي (ريال),بنك مصر,14250.75,,,,تحويل لمصر');
+  assert.equal(lines[4], '2026-12-01,دخل,8000.00,SAR,الراجحي (ريال),,,راتب,,,راتب');
+  // under an SAR base an account without a currency is in riyals
+  f.state.settings.currency = 'SAR';
+  assert.ok(transactionsToCSV(f.state).includes('2026-12-04,مصروف,2.50,SAR,قديم,'));
 });
 
 test('CSV: escaping of commas, quotes and newlines; small amounts; custom tx list; empty state', () => {

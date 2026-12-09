@@ -2,6 +2,8 @@
 
 import { migrate, validateState } from '../core/schema.js';
 import { TX_TYPES } from '../core/constants.js';
+import { currencyInfo } from '../core/currencies.js';
+import { itemCurrency } from '../core/fx.js';
 
 export const BACKUP_APP = 'mizan';
 export const BACKUP_FORMAT = 1;
@@ -184,14 +186,23 @@ export async function decryptBackup(text, password) {
 // CSV export
 // ---------------------------------------------------------------------------
 
-export const CSV_HEADERS = ['التاريخ', 'النوع', 'المبلغ', 'الحساب', 'إلى حساب', 'التصنيف', 'الاستثمار', 'الكمية', 'ملاحظة'];
+/**
+ * SPEC §13.6: "العملة" is the code of the transaction's account currency (the currency of المبلغ); "المبلغ المستلم"
+ * is a transfer's toAmount (in the currency of إلى حساب), empty otherwise.
+ */
+export const CSV_HEADERS = ['التاريخ', 'النوع', 'المبلغ', 'العملة', 'الحساب', 'إلى حساب', 'المبلغ المستلم', 'التصنيف', 'الاستثمار', 'الكمية', 'ملاحظة'];
 
-/** Minor units -> "1250.50" (integer math, no float rounding). */
-function poundsText(minor) {
+/** Minor units -> "1250.50" (integer math, no float rounding); `decimals` = minor digits of the currency. */
+function poundsText(minor, decimals = 2) {
   const n = Math.round(Number(minor) || 0);
   const abs = Math.abs(n);
-  return `${n < 0 ? '-' : ''}${Math.floor(abs / 100)}.${String(abs % 100).padStart(2, '0')}`;
+  const sign = n < 0 ? '-' : '';
+  if (!(decimals > 0)) return `${sign}${abs}`;
+  const unit = 10 ** decimals;
+  return `${sign}${Math.floor(abs / unit)}.${String(abs % unit).padStart(decimals, '0')}`;
 }
+
+const decimalsOf = (code) => currencyInfo(code)?.decimals ?? 2;
 
 /** Escapes one CSV cell and neutralizes spreadsheet formulas (=, +, -, @, tab, CR at the start). */
 export function csvCell(value) {
@@ -213,14 +224,22 @@ export function transactionsToCSV(state, txs = state.transactions || []) {
   const accounts = names(state.accounts);
   const categories = names(state.categories);
   const holdings = names(state.holdings);
+  // an account without a currency (or an unknown account) is in the base currency
+  const accountById = new Map((state.accounts || []).map((a) => [a.id, a]));
+  const currencyOf = (id) => itemCurrency(accountById.get(id) || {}, state.settings);
   const rows = [CSV_HEADERS.map(csvCell).join(',')];
   for (const t of [...txs].sort(newestFirst)) {
+    const cur = currencyOf(t.accountId);
+    const received = t.type === 'transfer' && t.toAmount != null
+      ? poundsText(t.toAmount, decimalsOf(currencyOf(t.toAccountId))) : '';
     rows.push([
       t.date,
       TX_TYPES[t.type]?.label || t.type,
-      poundsText(t.amount),
+      poundsText(t.amount, decimalsOf(cur)),
+      cur,
       accounts.get(t.accountId) || '',
       t.type === 'transfer' ? accounts.get(t.toAccountId) || '' : '',
+      received,
       t.categoryId ? categories.get(t.categoryId) || '' : '',
       t.holdingId ? holdings.get(t.holdingId) || '' : '',
       typeof t.quantity === 'number' ? String(t.quantity) : '',
