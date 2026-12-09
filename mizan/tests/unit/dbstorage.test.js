@@ -649,6 +649,9 @@ test('F-15: a commit whose outcome cannot be read back is settled before the nex
   const a = await open(fake);
   const state = smallState();
   await a.save(state);
+  const events = [];
+  const off = a.onExternalSave((m) => events.push(m));
+  await sleep(30);
   let armed = false;
   let failedReads = 0;
   const unhook = fake.hook(({ op, path }) => {
@@ -660,6 +663,9 @@ test('F-15: a commit whose outcome cannot be read back is settled before the nex
   const next = { ...state, goals: [{ id: 'g1', name: 'هدف' }] };
   await assert.rejects(a.save(next), (e) => e.transient === true);
   unhook();
+  await sleep(60);
+  assert.deepEqual(events, [], 'the echo of our own write is not an external save (F-14)');
+  off();
   fake.clearWrites();
   const at = await a.save(next); // the earlier commit did land: nothing left to write
   assert.equal(fake.writes.length, 0);
@@ -961,6 +967,7 @@ test('F-14: late echoes of own saves and of older versions never raise an extern
 
   await b.load();
   await b.save({ ...state, meta: { ...state.meta, updatedAt: 'b1' } });
+  await sleep(40); // longer than the debounce: b1's echo would fire before b2's echo arrives
   await b.save({ ...state, meta: { ...state.meta, updatedAt: 'b2' } });
   await a.load(); // the newest version, before its echoes arrive
   await sleep(200);
