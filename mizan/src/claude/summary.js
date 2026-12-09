@@ -7,6 +7,8 @@ import { monthKey, addDays } from '../core/dates.js';
 import { isCurrencyCode } from '../core/currencies.js';
 import { baseCurrency, fxStatus, toBase } from '../core/fx.js';
 import { getDerived } from '../domain/derive.js';
+import { RISK_PROFILES } from '../core/constants.js';
+import { getAdvice } from '../domain/advice.js';
 
 export const SUMMARY_VERSION = 1;
 
