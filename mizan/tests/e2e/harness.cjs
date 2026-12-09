@@ -54,6 +54,9 @@ const SERVE = path.join(ROOT, 'scripts/serve.mjs');
 const SHOTS_DIR = process.env.SHOTS_DIR || path.join(os.tmpdir(), 'mizan-shots');
 const SHOT_DIR = SHOTS_DIR;
 
+/** Every real route of the app (onboarding excluded: it only shows before onboarding is done). */
+const ROUTES = ['dashboard', 'transactions', 'plan', 'investments', 'accounts', 'budget', 'zakat', 'goals', 'debts', 'reports', 'learn', 'settings'];
+
 const VIEWPORTS = { mobile: { width: 390, height: 844 }, desktop: { width: 1280, height: 800 } };
 
 const servers = [];
@@ -270,4 +273,4 @@ async function shot(page, name, { fullPage = true, ...rest } = {}) {
 const close = closeAll;
 function errorsOf(page) { return [...(page.consoleErrors || []), ...(page.pageErrors || [])]; }
 
-module.exports = { startServer, buildBundle, launch, openApp, h, closeAll, assert, VIEWPORTS, SHOTS_DIR, SHOT_DIR, openPage, shot, close, errorsOf };
+module.exports = { startServer, buildBundle, launch, openApp, h, closeAll, assert, VIEWPORTS, ROUTES, SHOTS_DIR, SHOT_DIR, openPage, shot, close, errorsOf };
