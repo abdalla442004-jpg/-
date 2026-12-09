@@ -12,10 +12,15 @@ import {
   addDays, addMonths, monthKey, monthStart, monthEnd, monthKeysBetween, addMonthKey, diffDays,
 } from '../core/dates.js';
 import { roundMinor, roundQty, allocateProportional } from '../core/money.js';
+import { convert } from '../core/fx.js';
 import { netWorth, txAccountDeltas } from '../domain/ledger.js';
 
 const SEED = 20261209;
 const egp = (pounds) => roundMinor(pounds * 100);
+const sar = (riyals) => roundMinor(riyals * 100);
+// Reference EGP-per-riyal rates, one per month (oldest first); the last one is the current rate (SPEC 13.7).
+const SAR_RATES = [14.04, 14.12, 14.2, 14.17, 14.29, 14.38, 14.33];
+const REMITTANCE_RATE_HAIRCUT = 0.005; // the remittance office pays about 0.5% less than the reference rate
 const roundTo = (n, step) => Math.round(n / step) * step;
 
 function mulberry32(seed) {
@@ -33,6 +38,9 @@ function mulberry32(seed) {
 export function buildDemoState({ today = '2026-12-09' } = {}) {
   const uid = makeSeqUid('d');
   const rnd = mulberry32(SEED);
+  const rndSa = mulberry32(SEED ^ 0x5a5a5a); // the Saudi side has its own stream, so the Egyptian history never shifts
+  const intSa = (a, b) => a + Math.floor(rndSa() * (b - a + 1));
+  const pickSa = (list) => list[Math.floor(rndSa() * list.length)];
   const int = (a, b) => a + Math.floor(rnd() * (b - a + 1));
   const chance = (p) => rnd() < p;
   const pick = (list) => list[Math.floor(rnd() * list.length)];
@@ -52,6 +60,13 @@ export function buildDemoState({ today = '2026-12-09' } = {}) {
   state.meta.demo = true;
   state.meta.onboarded = true;
   state.meta.updatedAt = `${today}T09:00:00.000Z`;
+
+  // ---- exchange rates: one reference rate per month, the latest 2 days before today (14.33 on 2026-12-07) ----
+  state.settings.fxRates = keys.map((key, i) => ({
+    date: key === curKey ? addDays(today, -2) : `${key}-01`,
+    currency: 'SAR',
+    rate: SAR_RATES[Math.min(i + SAR_RATES.length - keys.length, SAR_RATES.length - 1)],
+  }));
 
   // ---- goals --------------------------------------------------------------
   const goalEnv = envAt(start);
@@ -78,6 +93,10 @@ export function buildDemoState({ today = '2026-12-09' } = {}) {
   const old = mkAccount({
     name: 'حساب قديم (بنك تقليدي)', type: 'bank', openingBalance: egp(3000), color: '#78716c',
     notes: 'حساب قديم بيجيب فوائد، لازم نتخلص منها أو نقفله',
+  });
+  const rajhi = mkAccount({
+    name: 'الراجحي (ريال)', type: 'bank', currency: 'SAR', openingBalance: sar(2500), color: '#1d4ed8',
+    notes: 'حساب الراتب في الرياض',
   });
   const umraBox = mkAccount({ name: 'حصّالة العمرة', type: 'cash', openingBalance: 0, goalId: umra.id, color: '#d4a017' });
   const accountById = new Map(state.accounts.map((a) => [a.id, a]));
@@ -114,7 +133,7 @@ export function buildDemoState({ today = '2026-12-09' } = {}) {
     bucket: 'emergency', expectedReturnPct: 17, notes: 'جزء من صندوق الطوارئ',
   });
   const cert = mkHolding({
-    name: 'شهادة ادخار إسلامية (3 سنوات)', assetClass: 'islamic_deposit', unit: 'egp', institution: 'بنك فيصل الإسلامي',
+    name: 'شهادة ادخار إسلامية (3 سنوات)', assetClass: 'islamic_deposit', unit: 'money', institution: 'بنك فيصل الإسلامي',
     openingQuantity: 50000, openingCost: egp(50000), openingDate: addMonths(certMaturity, -36),
     price: 100, priceDate: start, maturityDate: certMaturity, expectedReturnPct: 15, liquidity: 'locked',
     notes: 'العائد الشهري متوقع وليس مضمونًا',
@@ -124,6 +143,15 @@ export function buildDemoState({ today = '2026-12-09' } = {}) {
     openingQuantity: 100, openingCost: 100 * 3100, openingDate: addMonths(start, -9),
     price: lastOf(eqPrices).price, priceDate: lastOf(eqPrices).date, prices: eqPrices,
     purificationPct: 4, expectedReturnPct: 18, notes: 'نسبة التطهير حسب تقرير الصندوق',
+  });
+
+  // a small Saudi Islamic commodity-murabaha money-market fund, priced in riyals (unit price about 10.4 SAR)
+  const sarFundPrices = navSeries(1040, 0.0035, 0);
+  const sarFund = mkHolding({
+    name: 'صندوق مرابحة بالريال (سلع)', assetClass: 'money_market', currency: 'SAR', unit: 'unit', institution: 'مصرف الراجحي',
+    openingQuantity: 150, openingCost: 150 * 1000, openingDate: addMonths(start, -4),
+    price: lastOf(sarFundPrices).price, priceDate: lastOf(sarFundPrices).date, prices: sarFundPrices,
+    expectedReturnPct: 4.5, liquidity: 'short', notes: 'ادخار بالريال، العائد متوقع وليس مضمونًا',
   });
 
   // ---- debts --------------------------------------------------------------
@@ -160,7 +188,16 @@ export function buildDemoState({ today = '2026-12-09' } = {}) {
     name: 'فاتورة الإنترنت', frequency: 'monthly', startDate: internetStart, nextDate: nextAfterToday(12), autoPost: true,
     template: { type: 'expense', amount: egp(310), accountId: bank.id, categoryId: 'exp_utilities', note: 'فاتورة الإنترنت المنزلي' },
   }, ruleEnv);
-  state.recurring.push(rSalary, rRent, rNet);
+  const rSarSalary = makeRecurring({
+    name: 'الراتب بالريال', frequency: 'monthly', startDate: start, nextDate: nextAfterToday(1), autoPost: true,
+    template: { type: 'income', amount: sar(4200), accountId: rajhi.id, categoryId: 'inc_salary', note: 'راتب الرياض' },
+  }, ruleEnv);
+  const rRemit = makeRecurring({
+    name: 'تحويل شهري للأهل', frequency: 'monthly', startDate: addDays(start, 2), nextDate: nextAfterToday(3), autoPost: false,
+    // no toAmount: posting converts at the posting date, and the posted transaction can be edited to the real amount
+    template: { type: 'transfer', amount: sar(1000), accountId: rajhi.id, toAccountId: bank.id, note: 'تحويل شهري للأهل في مصر' },
+  }, ruleEnv);
+  state.recurring.push(rSalary, rRent, rNet, rSarSalary, rRemit);
 
   // ---- plan the events (dates only; balances are checked while posting) ---
   const events = [];
@@ -265,6 +302,40 @@ export function buildDemoState({ today = '2026-12-09' } = {}) {
     add(D(6), 2, { type: 'charity', accountId: cash.id, amount: egp(roundTo(int(300, 500), 50)), note: 'صدقة شهرية' });
   });
 
+  // ---- the Saudi side: salary, Riyadh living costs, a monthly remittance home, a monthly fund purchase ------
+  keys.forEach((key) => {
+    const D = (day) => dayOf(key, day);
+    const sarExpense = (day, categoryId, amount, note, extra = {}) => expense(D(day), rajhi.id, categoryId, amount, note, extra);
+
+    income(D(1), rajhi.id, 'inc_salary', sar(4200), 'راتب الرياض', { recurringId: rSarSalary.id });
+    sarExpense(1, 'exp_housing', sar(1200), 'إيجار السكن في الرياض');
+    sarExpense(3, 'exp_phone', sar(100), 'باقة اتصال STC');
+    for (const day of [6, 13, 20, 27]) {
+      sarExpense(day, 'exp_food', sar(intSa(140, 230)), pickSa(['بقالة الأسبوع', 'تموينات', 'خضار ولحوم', 'سوبرماركت']));
+    }
+    for (const day of [9, 22]) sarExpense(day, 'exp_transport', sar(intSa(90, 150)), pickSa(['بنزين', 'مشاوير أوبر', 'بنزين']));
+    for (let k = intSa(2, 3); k > 0; k -= 1) {
+      sarExpense(intSa(2, 28), 'exp_dining', sar(intSa(25, 70)), pickSa(['غدا في مطعم', 'شاورما وعصير', 'قهوة مع الزمايل']));
+    }
+    if (rndSa() < 0.5) sarExpense(intSa(5, 25), 'exp_shopping', sar(intSa(80, 220)), pickSa(['ملابس عمل', 'أدوات منزلية', 'مشتريات أونلاين']));
+    if (rndSa() < 0.3) sarExpense(intSa(5, 25), 'exp_health', sar(intSa(60, 160)), pickSa(['صيدلية', 'كشف عيادة']));
+
+    // remittance: the office pays about 0.5% less than that day's reference rate (SPEC 13.7)
+    const remitDate = D(3);
+    const remitSar = sar(1000);
+    const referenceEgp = convert(remitSar, 'SAR', state.settings.currency, state.settings, remitDate); // flow: the rate of its own date
+    add(remitDate, 1, {
+      type: 'transfer', accountId: rajhi.id, toAccountId: bank.id, amount: remitSar,
+      toAmount: roundMinor(referenceEgp * (1 - REMITTANCE_RATE_HAIRCUT)), note: 'تحويل شهري للأهل في مصر', recurringId: rRemit.id,
+    });
+
+    const fundAmount = sar(300);
+    add(D(5), 1, {
+      type: 'buy', accountId: rajhi.id, holdingId: sarFund.id, amount: fundAmount,
+      quantity: roundQty(fundAmount / navAt(sarFundPrices, D(5))), note: 'اشتراك شهري في صندوق المرابحة بالريال',
+    });
+  });
+
   // murabaha installments: paid on the due date, so every installment up to today is settled
   fridgeDebt.installments.forEach((inst) => {
     add(inst.dueDate, 2, { type: 'repay_out', accountId: bank.id, debtId: fridgeDebt.id, amount: inst.amount, note: 'قسط الثلاجة (مرابحة)' });
@@ -324,16 +395,18 @@ export function buildDemoState({ today = '2026-12-09' } = {}) {
 
   // ---- budgets, settings, snapshots ----------------------------------------
   Object.assign(state.budgets.default, {
-    exp_food: egp(5500), exp_housing: egp(6000), exp_utilities: egp(1500), exp_transport: egp(1600),
-    exp_family: egp(1500), exp_dining: egp(900), exp_entertainment: egp(600), exp_shopping: egp(800),
-    exp_clothes: egp(700), exp_health: egp(500), exp_subscriptions: egp(550), exp_personal: egp(250),
+    // base currency (EGP): the Egyptian budget plus the Riyadh costs converted at about 14.3
+    exp_food: egp(16500), exp_housing: egp(23500), exp_utilities: egp(1500), exp_transport: egp(5000),
+    exp_family: egp(1500), exp_dining: egp(2800), exp_entertainment: egp(600), exp_shopping: egp(1900),
+    exp_clothes: egp(700), exp_health: egp(800), exp_subscriptions: egp(550), exp_personal: egp(250),
   });
 
   const metalPrices = { ...INDICATIVE_METAL_PRICES };
   delete metalPrices.asOf;
   Object.assign(state.settings, {
-    estimatedMonthlyIncome: egp(31000),
-    estimatedMonthlyExpenses: egp(18000),
+    // base currency (EGP): Egyptian salary and household plus the Saudi salary and Riyadh costs at about 14.3
+    estimatedMonthlyIncome: egp(92000),
+    estimatedMonthlyExpenses: egp(52000),
     payday: 1,
     emergencyMonths: 6,
     riskProfile: 'balanced',

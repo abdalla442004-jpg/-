@@ -8,10 +8,12 @@ import {
   accountBalances, netWorth, sortTransactions, txAccountDeltas, monthlySummary, averageMonthlyExpenses, debtBalances,
   holdingPositions,
 } from '../../src/domain/ledger.js';
+import { convert, rateFor, impliedRate } from '../../src/core/fx.js';
 import { parseBackup, serializeBackup } from '../../src/data/backup.js';
 
 const TODAY = '2026-12-09';
 const demo = buildDemoState();
+const currencyOf = (accountId) => demo.accounts.find((a) => a.id === accountId).currency;
 const byName = (list, name) => list.find((x) => (x.name || x.person).includes(name));
 
 test('demo state passes validateState and has the demo/onboarded flags', () => {
@@ -44,10 +46,10 @@ test('ids are sequential d-ids and unique; no raw Math.random or clock leakage',
 test('counts: accounts, transactions, holdings, goals, debts, rules, snapshots, budgets', () => {
   assert.ok(demo.transactions.length >= 150, `transactions: ${demo.transactions.length}`);
   assert.ok(demo.accounts.length >= 4);
-  assert.equal(demo.holdings.length, 4);
+  assert.equal(demo.holdings.length, 5);
   assert.equal(demo.goals.length, 2);
   assert.equal(demo.debts.length, 2);
-  assert.equal(demo.recurring.length, 3);
+  assert.equal(demo.recurring.length, 5);
   assert.ok(demo.snapshots.length >= 3);
   assert.ok(Object.keys(demo.budgets.default).length >= 6);
   for (const [cat, amount] of Object.entries(demo.budgets.default)) {
@@ -102,7 +104,8 @@ test('accounts match the household described in the spec', () => {
 
 test('settings follow section 12', () => {
   const s = demo.settings;
-  assert.equal(s.estimatedMonthlyExpenses, 1800000);
+  assert.equal(s.currency, 'EGP', 'base currency stays EGP');
+  assert.equal(s.estimatedMonthlyExpenses, 5200000);
   assert.equal(s.payday, 1);
   assert.equal(s.emergencyMonths, 6);
   assert.equal(s.riskProfile, 'balanced');
@@ -119,14 +122,15 @@ test('settings follow section 12', () => {
 test('monthly salary, spending level and charity look realistic', () => {
   for (const key of ['2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11']) {
     const m = monthlySummary(demo, key);
-    assert.ok(m.income >= 2800000, `${key} income ${m.income}`);
-    assert.ok(m.expenses >= 1600000 && m.expenses <= 2800000, `${key} expenses ${m.expenses}`);
+    assert.equal(m.currency, 'EGP');
+    assert.ok(m.income >= 7500000 && m.income <= 11500000, `${key} income ${m.income} (EGP salary + SAR salary in EGP)`);
+    assert.ok(m.expenses >= 4300000 && m.expenses <= 6600000, `${key} expenses ${m.expenses}`);
     assert.ok(m.charity >= 30000 && m.charity <= 55000, `${key} charity ${m.charity}`);
   }
   const avg = averageMonthlyExpenses(demo, TODAY);
   assert.equal(avg.source, 'history');
-  assert.ok(avg.amount >= 1700000 && avg.amount <= 2000000, `avg ${avg.amount}`);
-  const sal = demo.transactions.filter((t) => t.categoryId === 'inc_salary');
+  assert.ok(avg.amount >= 4600000 && avg.amount <= 5600000, `avg ${avg.amount}`);
+  const sal = demo.transactions.filter((t) => t.categoryId === 'inc_salary' && currencyOf(t.accountId) === 'EGP');
   assert.ok(sal.length >= 7 && sal.every((t) => t.amount === 2800000));
   const freelance = demo.transactions.filter((t) => t.categoryId === 'inc_freelance');
   assert.ok(freelance.length >= 2 && freelance.every((t) => t.amount >= 300000 && t.amount <= 600000));
@@ -155,10 +159,12 @@ test('holdings: gold, money-market fund, Islamic certificate and equity fund wit
   assert.equal(gold.priceSource, 'gold21');
   assert.ok(gold.openingCost / 15 < INDICATIVE_METAL_PRICES.gold21, 'bought at a lower price');
   const mm = byName(demo.holdings, 'نقدي');
+  assert.equal(mm.currency, 'EGP');
   assert.equal(mm.assetClass, 'money_market');
   assert.equal(mm.bucket, 'emergency');
   const cert = byName(demo.holdings, 'شهادة');
-  assert.equal(cert.unit, 'egp');
+  assert.equal(cert.unit, 'money');
+  assert.equal(cert.currency, 'EGP');
   assert.equal(cert.openingQuantity, 50000);
   assert.equal(cert.price, 100);
   assert.equal(cert.maturityDate.slice(0, 4), '2027');
@@ -288,4 +294,126 @@ test('a different today shifts every date and stays valid, deterministic and non
   assert.equal(later.goals[0].targetDate, addMonths('2027-03-15', 10));
   assert.equal(later.holdings.find((h) => h.assetClass === 'islamic_deposit').maturityDate, addMonths('2027-03-15', 8));
   assert.equal(later.snapshots.at(-1).month, monthKey(addMonths('2027-03-15', -1)));
+});
+
+// ---- the Saudi side (SPEC 13.7) -------------------------------------------------------------------------------
+
+const rajhi = () => demo.accounts.find((a) => a.currency === 'SAR');
+const sarTxs = () => demo.transactions.filter((t) => currencyOf(t.accountId) === 'SAR');
+
+test('fx rates: one SAR entry per month, sorted, drifting 14.0 to 14.4, the latest 14.33 on 2026-12-07', () => {
+  const rates = demo.settings.fxRates;
+  assert.equal(rates.length, 7);
+  assert.ok(rates.every((e) => e.currency === 'SAR' && e.rate >= 14.0 && e.rate <= 14.4));
+  const dates = rates.map((e) => e.date);
+  assert.deepEqual([...dates].sort(), dates, 'sorted by date');
+  assert.equal(new Set(dates).size, dates.length);
+  assert.deepEqual(rates.map((e) => e.date.slice(0, 7)), monthKeysBetween('2026-06', '2026-12'), 'one entry per month');
+  assert.deepEqual(rates.at(-1), { date: '2026-12-07', currency: 'SAR', rate: 14.33 });
+  assert.ok(rates.every((e) => e.date <= TODAY));
+  for (const today of ['2027-03-15', '2026-12-01']) {
+    const other = buildDemoState({ today }).settings.fxRates;
+    assert.deepEqual([...other.map((e) => e.date)].sort(), other.map((e) => e.date));
+    assert.equal(other.at(-1).date, addDays(today, -2));
+    assert.equal(other.at(-1).rate, 14.33);
+  }
+});
+
+test('Saudi account: a SAR bank account that never goes negative, with every SAR transaction using SAR correctly', () => {
+  const sa = rajhi();
+  assert.match(sa.name, /الراجحي/);
+  assert.equal(sa.type, 'bank');
+  assert.equal(demo.accounts.filter((a) => a.currency === 'SAR').length, 1);
+  assert.ok(demo.accounts.filter((a) => a.id !== sa.id).every((a) => a.currency === 'EGP'));
+  const txs = sarTxs();
+  assert.ok(txs.length >= 60, `SAR transactions: ${txs.length}`);
+  for (const t of txs) {
+    assert.ok(t.accountId === sa.id, 'only the Rajhi account carries SAR flows');
+    // a SAR account may only touch holdings in SAR and send transfers with a toAmount
+    if (t.holdingId) assert.equal(demo.holdings.find((h) => h.id === t.holdingId).currency, 'SAR');
+    assert.equal(t.debtId, undefined, 'no debts in SAR');
+  }
+  // EGP transactions never reference the SAR account except as the source of a remittance (checked below)
+  for (const t of demo.transactions.filter((x) => currencyOf(x.accountId) === 'EGP')) {
+    assert.notEqual(t.toAccountId, sa.id, 'nothing is transferred into the SAR account');
+  }
+  for (const t of demo.transactions) {
+    if (t.holdingId) {
+      const h = demo.holdings.find((x) => x.id === t.holdingId);
+      assert.equal(currencyOf(t.accountId), h.currency, `${t.note}: holding and account currencies match`);
+    }
+  }
+  assert.equal(validateState(demo).errors.filter((e) => e.ledger).length, 0, 'no ledger-consistency errors');
+  const bal = accountBalances(demo, TODAY);
+  assert.ok(bal[sa.id] > 0 && bal[sa.id] < 800000, `SAR balance ${bal[sa.id]}`);
+});
+
+test('Saudi salary, Riyadh costs and the monthly SAR savings are realistic', () => {
+  const sa = rajhi();
+  for (const key of monthKeysBetween('2026-06', '2026-12')) {
+    const inMonth = sarTxs().filter((t) => t.date.startsWith(key));
+    const salary = inMonth.filter((t) => t.categoryId === 'inc_salary');
+    assert.equal(salary.length, 1, `${key}: one SAR salary`);
+    assert.equal(salary[0].amount, 420000);
+    assert.equal(salary[0].date.slice(8), '01');
+    const spent = inMonth.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
+    if (key !== '2026-12') assert.ok(spent >= 200000 && spent <= 330000, `${key}: SAR expenses ${spent}`);
+    assert.ok(inMonth.some((t) => t.categoryId === 'exp_housing' && t.amount === 120000), `${key}: rent in Riyadh`);
+    assert.ok(inMonth.some((t) => t.categoryId === 'exp_food'));
+    assert.ok(inMonth.some((t) => t.categoryId === 'exp_transport'));
+  }
+  const all = demo.transactions.filter((t) => t.accountId === sa.id && t.type === 'expense');
+  assert.ok(all.every((t) => /[؀-ۿ]/.test(t.note)));
+});
+
+test('remittances: SAR to the Egyptian bank with toAmount about 0.5% worse than the reference rate', () => {
+  const bank = byName(demo.accounts, 'بنك مصر');
+  const sa = rajhi();
+  const remits = demo.transactions.filter((t) => t.type === 'transfer' && t.accountId === sa.id);
+  assert.equal(remits.length, 7, 'one per month');
+  for (const t of remits) {
+    assert.equal(t.toAccountId, bank.id);
+    assert.equal(t.amount, 100000, '1,000 SAR a month');
+    assert.ok(Number.isInteger(t.toAmount) && t.toAmount > 0, 'cross-currency transfer carries toAmount');
+    const reference = convert(t.amount, 'SAR', 'EGP', demo.settings, t.date);
+    const ratio = t.toAmount / reference;
+    assert.ok(ratio > 0.994 && ratio < 0.996, `${t.date}: ${ratio}`);
+    const implied = impliedRate(t.amount, 'SAR', t.toAmount, 'EGP');
+    assert.ok(implied < rateFor(demo.settings, 'SAR', t.date).rate, 'worse than the reference');
+    assert.ok(implied > 13.9 && implied < 14.4);
+  }
+  // no transfer between accounts of the same currency has a toAmount; every cross-currency one has it
+  for (const t of demo.transactions.filter((x) => x.type === 'transfer')) {
+    const cross = currencyOf(t.accountId) !== currencyOf(t.toAccountId);
+    assert.equal(t.toAmount !== undefined, cross, `${t.date} ${t.note}`);
+  }
+  const rule = demo.recurring.find((r) => r.template.type === 'transfer' && r.template.toAccountId === bank.id);
+  assert.ok(rule && rule.template.toAmount === undefined && rule.template.amount === 100000);
+});
+
+test('SAR money-market fund: priced in riyals, bought monthly from the SAR account', () => {
+  const fund = demo.holdings.find((h) => h.currency === 'SAR');
+  assert.match(fund.name, /ريال/);
+  assert.equal(fund.assetClass, 'money_market');
+  const buys = demo.transactions.filter((t) => t.holdingId === fund.id && t.type === 'buy');
+  assert.equal(buys.length, 7);
+  assert.ok(buys.every((t) => t.accountId === rajhi().id && t.amount === 30000));
+  const pos = holdingPositions(demo, TODAY)[fund.id];
+  assert.equal(pos.currency, 'SAR');
+  assert.ok(pos.value > 300000 && pos.value < 600000, `value ${pos.value} SAR minor`);
+  assert.equal(pos.valueBase, convert(pos.value, 'SAR', 'EGP', demo.settings, TODAY));
+  assert.ok(pos.unrealizedGain > 0, 'NAV grew');
+});
+
+test('net worth in EGP and per currency: plausible, below the gold nisab, above the silver nisab', () => {
+  const nw = netWorth(demo, TODAY);
+  assert.equal(nw.currency, 'EGP');
+  assert.deepEqual(Object.keys(nw.byCurrency).sort(), ['EGP', 'SAR']);
+  assert.ok(nw.byCurrency.SAR.total > 800000 && nw.byCurrency.SAR.total < 1300000, `SAR total ${nw.byCurrency.SAR.total}`);
+  const sarBase = convert(nw.byCurrency.SAR.total, 'SAR', 'EGP', demo.settings, TODAY);
+  assert.ok(Math.abs(nw.total - nw.byCurrency.EGP.total - sarBase) <= 2, 'total = EGP part + SAR part at the current rate');
+  assert.ok(nw.total > 45000000 && nw.total < 56100000, `net worth ${nw.total}`);
+  // idle money in the Egyptian account is still the story
+  const bal = accountBalances(demo, TODAY);
+  assert.ok(bal[byName(demo.accounts, 'بنك مصر').id] > 5000000);
 });
