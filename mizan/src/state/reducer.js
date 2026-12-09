@@ -3,12 +3,14 @@
 // env = { uid: (prefix) => id, now: ISO timestamp, today: ISO date }.
 
 import {
-  FALLBACK_CATEGORY, TX_TYPES, RISK_PROFILES, RECURRING_FREQUENCIES, DEBT_DIRECTIONS,
+  FALLBACK_CATEGORY, TX_TYPES, RECURRING_FREQUENCIES, DEBT_DIRECTIONS, DEBT_KINDS, ACCOUNT_TYPES,
+  ASSET_CLASSES, UNITS, PRICE_SOURCES, LIQUIDITY_LEVELS, SHARIA_STATUS,
 } from '../core/constants.js';
 import { isValidISO, isValidMonthKey } from '../core/dates.js';
 import {
   createEmptyState, migrate, validateState, makeAccount, makeCategory, makeTransaction, makeHolding,
-  makeGoal, makeDebt, makeRecurring, makeZakatRecord, makeSnapshot,
+  makeGoal, makeDebt, makeRecurring, makeZakatRecord, makeSnapshot, settingsPatchErrors, ledgerViolations,
+  MAX_MINOR, MAX_QUANTITY,
 } from '../core/schema.js';
 import { holdingPositions, debtBalances } from '../domain/ledger.js';
 import { nextOccurrence, materializeRecurring } from '../domain/recurring.js';
@@ -57,65 +59,57 @@ function requireObj(value, field) {
   return value;
 }
 
+// Field validators for entity input: a key that is absent (undefined) keeps its default, but a key
+// that is present must be valid; nothing is silently coerced.
+const present = (raw, k) => raw[k] !== undefined;
+
+function reqInt(raw, k, message, { min = 0, max = MAX_MINOR } = {}) {
+  if (present(raw, k) && !(isInt(raw[k]) && raw[k] >= min && raw[k] <= max)) fail(message, k);
+}
+
+function reqNum(raw, k, message, { min = 0, max = MAX_MINOR, nullable = false } = {}) {
+  if (!present(raw, k) || (nullable && raw[k] === null)) return;
+  if (!(isNum(raw[k]) && raw[k] >= min && raw[k] <= max)) fail(message, k);
+}
+
+function reqEnum(raw, k, allowed, message) {
+  if (present(raw, k) && !Object.prototype.hasOwnProperty.call(allowed, raw[k])) fail(message, k);
+}
+
+/** Date fields: absent or '' keep the default; null is accepted only when `nullable`. */
+function reqDate(raw, k, message, { nullable = false } = {}) {
+  if (!present(raw, k) || raw[k] === '') return;
+  if (raw[k] === null) { if (!nullable) fail(message, k); return; }
+  if (!isValidISO(raw[k])) fail(message, k);
+}
+
+const MSG_PCT = 'النسبة لازم تكون بين 0 و100';
+
+// ---------------------------------------------------------------------------
+// Ledger consistency (selling more than held / repaying more than owed)
+// ---------------------------------------------------------------------------
+
+const MSG_LEDGER_SELL = 'التعديل ده هيخلي كمية البيع أكبر من المتاح';
+const MSG_LEDGER_DEBT = 'المبلغ المسدّد أكبر من الدين';
+
+/**
+ * Fails when `next` has an inconsistent holding or debt that `prev` did not already have
+ * (so data that was already inconsistent can still be repaired step by step).
+ */
+function assertLedger(prev, next) {
+  const before = ledgerViolations(prev);
+  const after = ledgerViolations(next);
+  if (after.holdings.some((id) => !before.holdings.includes(id))) fail(MSG_LEDGER_SELL, 'quantity');
+  if (after.debts.some((id) => !before.debts.includes(id))) fail(MSG_LEDGER_DEBT, 'amount');
+}
+
 // ---------------------------------------------------------------------------
 // Settings / meta
 // ---------------------------------------------------------------------------
 
-const PCT_KEYS = ['operatingBufferPct', 'minOperatingPct', 'savingsTargetPct', 'inflationPct'];
-const AMOUNT_KEYS = ['estimatedMonthlyIncome', 'estimatedMonthlyExpenses', 'minActionAmount'];
-const ENUMS = {
-  digits: ['latn', 'arab'],
-  theme: ['auto', 'light', 'dark'],
-  nisabBasis: ['gold', 'silver'],
-  zakatCalendar: ['hijri', 'gregorian'],
-  zakatJewelry: ['exempt', 'zakatable'],
-};
-const ENUM_LABELS = {
-  digits: 'نوع الأرقام', theme: 'المظهر', nisabBasis: 'أساس النصاب', zakatCalendar: 'تقويم الزكاة', zakatJewelry: 'زكاة الحلي',
-};
-const METAL_KEYS = ['gold24', 'gold21', 'gold18', 'silver'];
-
 function validateSettingsPatch(patch) {
-  for (const k of PCT_KEYS) {
-    if (k in patch && !(isNum(patch[k]) && patch[k] >= 0 && patch[k] <= 100)) fail('النسبة لازم تكون بين 0 و100', k);
-  }
-  for (const k of AMOUNT_KEYS) {
-    if (k in patch && !(isInt(patch[k]) && patch[k] >= 0)) fail('المبلغ لازم يكون رقم صحيح لا يقل عن صفر', k);
-  }
-  if ('emergencyMonths' in patch && !(isNum(patch.emergencyMonths) && patch.emergencyMonths >= 0 && patch.emergencyMonths <= 24)) {
-    fail('عدد شهور الطوارئ لازم يكون بين 0 و24', 'emergencyMonths');
-  }
-  if ('payday' in patch && !(isInt(patch.payday) && patch.payday >= 0 && patch.payday <= 31)) {
-    fail('يوم الراتب لازم يكون بين 0 و31', 'payday');
-  }
-  if ('avgMonthsWindow' in patch && !(isInt(patch.avgMonthsWindow) && patch.avgMonthsWindow >= 1 && patch.avgMonthsWindow <= 24)) {
-    fail('عدد الشهور لازم يكون بين 1 و24', 'avgMonthsWindow');
-  }
-  if ('roundingStep' in patch && !(isInt(patch.roundingStep) && patch.roundingStep >= 1)) {
-    fail('خطوة التقريب لازم تكون رقم صحيح موجب', 'roundingStep');
-  }
-  for (const [k, allowed] of Object.entries(ENUMS)) {
-    if (k in patch && !allowed.includes(patch[k])) fail(`قيمة غير مدعومة في خانة ${ENUM_LABELS[k]}`, k);
-  }
-  if ('riskProfile' in patch && !Object.prototype.hasOwnProperty.call(RISK_PROFILES, patch.riskProfile)) {
-    fail('مستوى المخاطرة غير معروف', 'riskProfile');
-  }
-  if ('hawlStartDate' in patch && patch.hawlStartDate !== null && !isValidISO(patch.hawlStartDate)) {
-    fail('تاريخ بداية الحول غير صحيح', 'hawlStartDate');
-  }
-  if ('expectedReturns' in patch) {
-    const er = requireObj(patch.expectedReturns, 'expectedReturns');
-    for (const [k, v] of Object.entries(er)) {
-      if (!(isNum(v) && v >= 0 && v <= 100)) fail('نسبة العائد المتوقع لازم تكون بين 0 و100', `expectedReturns.${k}`);
-    }
-  }
-  if ('metalPrices' in patch) {
-    const mp = requireObj(patch.metalPrices, 'metalPrices');
-    for (const [k, v] of Object.entries(mp)) {
-      if (!METAL_KEYS.includes(k)) fail('معدن غير معروف', `metalPrices.${k}`);
-      if (!(isNum(v) && v >= 0)) fail('سعر المعدن لازم يكون رقمًا لا يقل عن صفر', `metalPrices.${k}`);
-    }
-  }
+  const [first] = settingsPatchErrors(patch, { strictKeys: true });
+  if (first) fail(first.message, first.path);
 }
 
 function settingsUpdate(state, action, env) {
@@ -154,9 +148,17 @@ function checkAccount(state, account) {
   checkGoalRef(state, account.goalId);
 }
 
+function checkAccountRaw(raw) {
+  reqInt(raw, 'openingBalance', 'الرصيد الافتتاحي لازم يكون رقم صحيح', { min: -MAX_MINOR });
+  reqEnum(raw, 'type', ACCOUNT_TYPES, 'نوع الحساب غير معروف');
+  reqDate(raw, 'openingDate', 'تاريخ افتتاح الحساب غير صحيح');
+  reqNum(raw, 'expectedReturnPct', 'نسبة العائد المتوقع لازم تكون بين 0 و100', { max: 100, nullable: true });
+}
+
 function accountAdd(state, action, env) {
   const raw = requireObj(action.account, 'account');
   if (!hasText(raw.name)) fail('اسم الحساب مطلوب', 'name');
+  checkAccountRaw(raw);
   const account = makeAccount({ ...raw, id: env.uid('acc'), createdAt: env.now }, env);
   checkAccount(state, account);
   return withMeta(state, { accounts: [...state.accounts, account] }, env);
@@ -166,6 +168,7 @@ function accountUpdate(state, action, env) {
   const old = findIn(state.accounts, action.id);
   const merged = { ...old, ...requirePatch(action), id: old.id, createdAt: old.createdAt };
   if (!hasText(merged.name)) fail('اسم الحساب مطلوب', 'name');
+  checkAccountRaw(merged);
   const account = makeAccount(merged, env);
   checkAccount(state, account);
   return withMeta(state, { accounts: replaceById(state.accounts, old.id, account) }, env);
@@ -278,6 +281,7 @@ const DEBT_TX_DIRECTION = { lend: 'owed_to_me', repay_in: 'owed_to_me', borrow: 
 function normalizeTx(state, raw, env, ctx = {}) {
   if (!TX_TYPES[raw.type]) fail('نوع المعاملة غير معروف', 'type');
   if (!isInt(raw.amount) || raw.amount <= 0) fail('المبلغ لازم يكون رقم صحيح أكبر من صفر', 'amount');
+  if (raw.amount > MAX_MINOR) fail('المبلغ كبير جدًا', 'amount');
   if (!isValidISO(raw.date)) fail('التاريخ غير صحيح', 'date');
   if (raw.type === 'adjust' && raw.direction !== undefined && raw.direction !== 'in' && raw.direction !== 'out') {
     fail('اتجاه التسوية لازم يكون زيادة أو نقص', 'direction');
@@ -310,6 +314,7 @@ function normalizeTx(state, raw, env, ctx = {}) {
   }
   if (tx.type === 'buy' || tx.type === 'sell') {
     if (!(isNum(tx.quantity) && tx.quantity > 0)) fail('الكمية لازم تكون أكبر من صفر', 'quantity');
+    if (tx.quantity > MAX_QUANTITY) fail('الكمية كبيرة جدًا', 'quantity');
   }
   if (tx.type === 'sell' && !ctx.template) {
     const others = { ...state, transactions: state.transactions.filter((t) => t.id !== ctx.excludeId) };
@@ -333,19 +338,25 @@ function normalizeTx(state, raw, env, ctx = {}) {
 function txAdd(state, action, env) {
   const raw = requireObj(action.tx, 'tx');
   const tx = normalizeTx(state, { ...raw, id: env.uid('tx'), createdAt: env.now }, env);
-  return withMeta(state, { transactions: [...state.transactions, tx] }, env);
+  const next = withMeta(state, { transactions: [...state.transactions, tx] }, env);
+  if (tx.type === 'sell' || tx.type === 'repay_in' || tx.type === 'repay_out') assertLedger(state, next);
+  return next;
 }
 
 function txUpdate(state, action, env) {
   const old = findIn(state.transactions, action.id);
   const merged = { ...old, ...requirePatch(action), id: old.id, createdAt: old.createdAt };
   const tx = normalizeTx(state, merged, env, { excludeId: old.id, previous: old });
-  return withMeta(state, { transactions: replaceById(state.transactions, old.id, tx) }, env);
+  const next = withMeta(state, { transactions: replaceById(state.transactions, old.id, tx) }, env);
+  assertLedger(state, next);
+  return next;
 }
 
 function txDelete(state, action, env) {
   findIn(state.transactions, action.id);
-  return withMeta(state, { transactions: without(state.transactions, action.id) }, env);
+  const next = withMeta(state, { transactions: without(state.transactions, action.id) }, env);
+  assertLedger(state, next);
+  return next;
 }
 
 // ---------------------------------------------------------------------------
@@ -357,9 +368,27 @@ function checkHolding(state, h) {
   checkGoalRef(state, h.goalId);
 }
 
+function checkHoldingRaw(raw) {
+  reqEnum(raw, 'assetClass', ASSET_CLASSES, 'نوع الاستثمار غير معروف');
+  reqEnum(raw, 'unit', UNITS, 'وحدة الاستثمار غير معروفة');
+  reqEnum(raw, 'liquidity', LIQUIDITY_LEVELS, 'مستوى السيولة غير معروف');
+  reqEnum(raw, 'shariaStatus', SHARIA_STATUS, 'الحالة الشرعية غير معروفة');
+  reqEnum(raw, 'priceSource', PRICE_SOURCES, 'مصدر السعر غير معروف');
+  reqNum(raw, 'openingQuantity', 'الكمية الافتتاحية لازم تكون رقم لا يقل عن صفر', { max: MAX_QUANTITY });
+  reqInt(raw, 'openingCost', 'التكلفة الافتتاحية لازم تكون رقم صحيح لا يقل عن صفر');
+  reqNum(raw, 'price', 'السعر لازم يكون رقم لا يقل عن صفر');
+  reqNum(raw, 'purificationPct', MSG_PCT, { max: 100 });
+  reqNum(raw, 'zakatablePct', MSG_PCT, { max: 100 });
+  reqNum(raw, 'expectedReturnPct', MSG_PCT, { max: 100, nullable: true });
+  reqDate(raw, 'openingDate', 'تاريخ الاستثمار غير صحيح');
+  reqDate(raw, 'maturityDate', 'تاريخ الاستحقاق غير صحيح', { nullable: true });
+  reqDate(raw, 'priceDate', 'تاريخ السعر غير صحيح', { nullable: true });
+}
+
 function holdingAdd(state, action, env) {
   const raw = requireObj(action.holding, 'holding');
   if (!hasText(raw.name)) fail('اسم الاستثمار مطلوب', 'name');
+  checkHoldingRaw(raw);
   const holding = makeHolding({ ...raw, id: env.uid('hld'), createdAt: env.now }, env);
   checkHolding(state, holding);
   return withMeta(state, { holdings: [...state.holdings, holding] }, env);
@@ -369,9 +398,12 @@ function holdingUpdate(state, action, env) {
   const old = findIn(state.holdings, action.id);
   const merged = { ...old, ...requirePatch(action), id: old.id, createdAt: old.createdAt };
   if (!hasText(merged.name)) fail('اسم الاستثمار مطلوب', 'name');
+  checkHoldingRaw(merged);
   const holding = makeHolding(merged, env);
   checkHolding(state, holding);
-  return withMeta(state, { holdings: replaceById(state.holdings, old.id, holding) }, env);
+  const next = withMeta(state, { holdings: replaceById(state.holdings, old.id, holding) }, env);
+  assertLedger(state, next);
+  return next;
 }
 
 function holdingDelete(state, action, env) {
@@ -471,6 +503,12 @@ function recurringSkip(state, action, env) {
 // Goals and debts
 // ---------------------------------------------------------------------------
 
+function checkGoalRaw(raw) {
+  reqInt(raw, 'targetAmount', 'مبلغ الهدف لازم يكون رقم صحيح أكبر من صفر');
+  if (present(raw, 'priority') && ![1, 2, 3].includes(raw.priority)) fail('أولوية الهدف لازم تكون 1 أو 2 أو 3', 'priority');
+  reqDate(raw, 'targetDate', 'تاريخ الهدف غير صحيح', { nullable: true });
+}
+
 function checkGoal(goal) {
   if (!hasText(goal.name)) fail('اسم الهدف مطلوب', 'name');
   if (!(goal.targetAmount > 0)) fail('مبلغ الهدف لازم يكون أكبر من صفر', 'targetAmount');
@@ -478,8 +516,9 @@ function checkGoal(goal) {
 
 function goalAdd(state, action, env) {
   const raw = requireObj(action.goal, 'goal');
-  const goal = makeGoal({ ...raw, id: env.uid('goal'), createdAt: env.now }, env);
   if (!hasText(raw.name)) fail('اسم الهدف مطلوب', 'name');
+  checkGoalRaw(raw);
+  const goal = makeGoal({ ...raw, id: env.uid('goal'), createdAt: env.now }, env);
   checkGoal(goal);
   return withMeta(state, { goals: [...state.goals, goal] }, env);
 }
@@ -488,6 +527,7 @@ function goalUpdate(state, action, env) {
   const old = findIn(state.goals, action.id);
   const merged = { ...old, ...requirePatch(action), id: old.id, createdAt: old.createdAt };
   if (!hasText(merged.name)) fail('اسم الهدف مطلوب', 'name');
+  checkGoalRaw(merged);
   const goal = makeGoal(merged, env);
   checkGoal(goal);
   return withMeta(state, { goals: replaceById(state.goals, old.id, goal) }, env);
@@ -512,15 +552,22 @@ function checkDebt(debt) {
   if (!hasText(debt.person)) fail('اسم الشخص مطلوب', 'person');
 }
 
+function checkDebtRaw(raw) {
+  reqEnum(raw, 'kind', DEBT_KINDS, 'نوع الدين غير معروف');
+  reqDate(raw, 'date', 'تاريخ الدين غير صحيح');
+  reqDate(raw, 'dueDate', 'تاريخ الاستحقاق غير صحيح', { nullable: true });
+}
+
 function debtAdd(state, action, env) {
   const raw = requireObj(action.debt, 'debt');
   if (!hasText(raw.person)) fail('اسم الشخص مطلوب', 'person');
-  if (raw.openingAmount !== undefined && !(isInt(raw.openingAmount) && raw.openingAmount >= 0)) {
+  if (raw.openingAmount !== undefined && !(isInt(raw.openingAmount) && raw.openingAmount >= 0 && raw.openingAmount <= MAX_MINOR)) {
     fail('المبلغ الافتتاحي لازم يكون رقم صحيح لا يقل عن صفر', 'openingAmount');
   }
   if (raw.direction !== undefined && !Object.prototype.hasOwnProperty.call(DEBT_DIRECTIONS, raw.direction)) {
     fail('اتجاه الدين غير معروف', 'direction');
   }
+  checkDebtRaw(raw);
   const debt = makeDebt({ ...raw, id: env.uid('debt'), createdAt: env.now }, env);
   checkDebt(debt);
   let next = withMeta(state, { debts: [...state.debts, debt] }, env);
@@ -547,13 +594,18 @@ function debtUpdate(state, action, env) {
   const merged = { ...old, ...requirePatch(action), id: old.id, createdAt: old.createdAt };
   if (!hasText(merged.person)) fail('اسم الشخص مطلوب', 'person');
   if (!Object.prototype.hasOwnProperty.call(DEBT_DIRECTIONS, merged.direction)) fail('اتجاه الدين غير معروف', 'direction');
-  if (!(isInt(merged.openingAmount) && merged.openingAmount >= 0)) fail('المبلغ الافتتاحي غير صحيح', 'openingAmount');
+  if (!(isInt(merged.openingAmount) && merged.openingAmount >= 0 && merged.openingAmount <= MAX_MINOR)) {
+    fail('المبلغ الافتتاحي غير صحيح', 'openingAmount');
+  }
+  checkDebtRaw(merged);
   const debt = makeDebt(merged, env);
   checkDebt(debt);
   if (debt.direction !== old.direction && state.transactions.some((t) => t.debtId === old.id)) {
     fail('مينفعش تغيّر اتجاه دين عليه معاملات', 'direction');
   }
-  return withMeta(state, { debts: replaceById(state.debts, old.id, debt) }, env);
+  const next = withMeta(state, { debts: replaceById(state.debts, old.id, debt) }, env);
+  assertLedger(state, next);
+  return next;
 }
 
 function debtDelete(state, action, env) {
@@ -574,7 +626,16 @@ function debtDelete(state, action, env) {
 function zakatCloseHawl(state, action, env) {
   const raw = requireObj(action.record, 'record');
   if (raw.hawlEnd !== undefined && !isValidISO(raw.hawlEnd)) fail('تاريخ نهاية الحول غير صحيح', 'hawlEnd');
+  if (raw.hawlStart !== undefined && raw.hawlStart !== null && !isValidISO(raw.hawlStart)) {
+    fail('تاريخ بداية الحول غير صحيح', 'hawlStart');
+  }
+  for (const k of ['nisab', 'zakatable', 'deductions', 'net', 'due']) {
+    reqInt(raw, k, 'مبالغ الزكاة لازم تكون أرقام صحيحة لا تقل عن صفر');
+  }
+  reqNum(raw, 'rate', 'نسبة الزكاة لازم تكون بين 0 و100', { max: 100 });
   const record = makeZakatRecord({ ...raw, id: env.uid('zk') }, env);
+  if (record.hawlStart && record.hawlStart > record.hawlEnd) fail('بداية الحول بعد نهايته', 'hawlStart');
+  if (state.zakatRecords.some((z) => z.hawlEnd === record.hawlEnd)) fail('الحول ده اتقفل قبل كده', 'hawlEnd');
   const settings = { ...state.settings, hawlStartDate: record.hawlEnd };
   return withMeta(state, { zakatRecords: [...state.zakatRecords, record], settings }, env);
 }

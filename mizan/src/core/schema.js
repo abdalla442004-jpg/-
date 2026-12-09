@@ -4,11 +4,16 @@
 import {
   SCHEMA_VERSION, APP_VERSION, DEFAULT_SETTINGS, DEFAULT_CATEGORIES, ACCOUNT_TYPES, TX_TYPES,
   ASSET_CLASSES, UNITS, PRICE_SOURCES, SHARIA_STATUS, DEBT_DIRECTIONS, DEBT_KINDS,
-  RECURRING_FREQUENCIES, LIQUIDITY_LEVELS,
+  RECURRING_FREQUENCIES, LIQUIDITY_LEVELS, RISK_PROFILES,
 } from './constants.js';
 import { isValidISO, isValidMonthKey } from './dates.js';
 
 export { SCHEMA_VERSION };
+
+/** Sanity caps so sums of minor units can never lose precision (1e13 minor = 100 billion EGP). */
+export const MAX_MINOR = 1e13;
+export const MAX_QUANTITY = 1e12;
+const QTY_EPSILON = 1e-6;
 
 const COLLECTIONS = ['accounts', 'categories', 'transactions', 'holdings', 'recurring', 'goals', 'debts', 'zakatRecords', 'snapshots'];
 
@@ -276,9 +281,165 @@ export function migrate(raw) {
 }
 
 // ---------------------------------------------------------------------------
-// Validation (used when importing a backup). Returns Arabic messages.
-// errors are fatal; warnings are tolerated.
+// Settings validation (shared by the reducer's settings/update and validateState)
 // ---------------------------------------------------------------------------
+
+const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+const hasText = (v) => typeof v === 'string' && v.trim().length > 0;
+const inRange = (v, lo, hi) => isNum(v) && v >= lo && v <= hi;
+
+const PCT_KEYS = ['operatingBufferPct', 'minOperatingPct', 'savingsTargetPct', 'inflationPct'];
+const AMOUNT_KEYS = ['estimatedMonthlyIncome', 'estimatedMonthlyExpenses', 'minActionAmount'];
+const BOOL_KEYS = ['hideAmounts', 'zakatDeductDebts', 'purifyCapitalGains'];
+const SETTING_ENUMS = {
+  digits: ['latn', 'arab'],
+  theme: ['auto', 'light', 'dark'],
+  nisabBasis: ['gold', 'silver'],
+  zakatCalendar: ['hijri', 'gregorian'],
+  zakatJewelry: ['exempt', 'zakatable'],
+};
+const ENUM_LABELS = {
+  digits: 'نوع الأرقام', theme: 'المظهر', nisabBasis: 'أساس النصاب', zakatCalendar: 'تقويم الزكاة', zakatJewelry: 'زكاة الحلي',
+};
+const METAL_KEYS = ['gold24', 'gold21', 'gold18', 'silver'];
+
+/**
+ * Validates a settings patch (or a whole settings object with strictKeys = false).
+ * Returns [{ path, message }]; an empty list means valid. With strictKeys, keys outside
+ * DEFAULT_SETTINGS are rejected.
+ */
+export function settingsPatchErrors(patch, { strictKeys = true } = {}) {
+  const errors = [];
+  const bad = (path, message) => errors.push({ path, message });
+  const has = (k) => k in patch && patch[k] !== undefined;
+  if (!isObj(patch)) return [{ path: 'settings', message: 'بيانات التعديل غير صحيحة' }];
+  if (strictKeys) {
+    for (const k of Object.keys(patch)) {
+      if (!Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, k)) bad(k, `إعداد غير معروف: ${k}`);
+    }
+  }
+  for (const k of PCT_KEYS) if (has(k) && !inRange(patch[k], 0, 100)) bad(k, 'النسبة لازم تكون بين 0 و100');
+  for (const k of AMOUNT_KEYS) {
+    if (has(k) && !(isInt(patch[k]) && patch[k] >= 0 && patch[k] <= MAX_MINOR)) bad(k, 'المبلغ لازم يكون رقم صحيح لا يقل عن صفر');
+  }
+  for (const k of BOOL_KEYS) if (has(k) && typeof patch[k] !== 'boolean') bad(k, 'القيمة لازم تكون صح أو غلط');
+  if (has('currency') && !hasText(patch.currency)) bad('currency', 'العملة غير صحيحة');
+  if (has('emergencyMonths') && !inRange(patch.emergencyMonths, 0, 24)) bad('emergencyMonths', 'عدد شهور الطوارئ لازم يكون بين 0 و24');
+  if (has('payday') && !(isInt(patch.payday) && patch.payday >= 0 && patch.payday <= 31)) bad('payday', 'يوم الراتب لازم يكون بين 0 و31');
+  if (has('avgMonthsWindow') && !(isInt(patch.avgMonthsWindow) && patch.avgMonthsWindow >= 1 && patch.avgMonthsWindow <= 24)) {
+    bad('avgMonthsWindow', 'عدد الشهور لازم يكون بين 1 و24');
+  }
+  if (has('roundingStep') && !(isInt(patch.roundingStep) && patch.roundingStep >= 1 && patch.roundingStep <= MAX_MINOR)) {
+    bad('roundingStep', 'خطوة التقريب لازم تكون رقم صحيح موجب');
+  }
+  if (has('backupReminderDays') && !(isInt(patch.backupReminderDays) && patch.backupReminderDays >= 0 && patch.backupReminderDays <= 3650)) {
+    bad('backupReminderDays', 'عدد أيام تذكير النسخ الاحتياطي غير صحيح');
+  }
+  for (const [k, allowed] of Object.entries(SETTING_ENUMS)) {
+    if (has(k) && !allowed.includes(patch[k])) bad(k, `قيمة غير مدعومة في خانة ${ENUM_LABELS[k]}`);
+  }
+  if (has('riskProfile') && !Object.prototype.hasOwnProperty.call(RISK_PROFILES, patch.riskProfile)) bad('riskProfile', 'مستوى المخاطرة غير معروف');
+  if (has('riskAnswers') && patch.riskAnswers !== null && !(isObj(patch.riskAnswers) || Array.isArray(patch.riskAnswers))) {
+    bad('riskAnswers', 'إجابات تقييم المخاطرة غير صحيحة');
+  }
+  for (const k of ['hawlStartDate', 'metalPricesUpdatedAt']) {
+    if (has(k) && patch[k] !== null && !isValidISO(patch[k])) bad(k, k === 'hawlStartDate' ? 'تاريخ بداية الحول غير صحيح' : 'تاريخ تحديث الأسعار غير صحيح');
+  }
+  if (has('lastBackupAt') && patch.lastBackupAt !== null && !(typeof patch.lastBackupAt === 'string' && Number.isFinite(Date.parse(patch.lastBackupAt)))) {
+    bad('lastBackupAt', 'تاريخ آخر نسخة احتياطية غير صحيح');
+  }
+  if (has('customAllocation') && patch.customAllocation !== null) {
+    const ca = patch.customAllocation;
+    const values = isObj(ca) ? Object.values(ca) : null;
+    if (!values || !values.length || !values.every((v) => inRange(v, 0, 100))) {
+      bad('customAllocation', 'التوزيع المخصص لازم يكون نسب بين 0 و100');
+    } else if (Math.abs(values.reduce((a, b) => a + b, 0) - 100) > 1) {
+      bad('customAllocation', 'مجموع التوزيع المخصص لازم يساوي 100%');
+    }
+  }
+  if (has('expectedReturns')) {
+    if (!isObj(patch.expectedReturns)) bad('expectedReturns', 'البيانات المرسلة غير صحيحة');
+    else {
+      for (const [k, v] of Object.entries(patch.expectedReturns)) {
+        if (!inRange(v, 0, 100)) bad(`expectedReturns.${k}`, 'نسبة العائد المتوقع لازم تكون بين 0 و100');
+      }
+    }
+  }
+  if (has('metalPrices')) {
+    if (!isObj(patch.metalPrices)) bad('metalPrices', 'البيانات المرسلة غير صحيحة');
+    else {
+      for (const [k, v] of Object.entries(patch.metalPrices)) {
+        if (!METAL_KEYS.includes(k)) bad(`metalPrices.${k}`, 'معدن غير معروف');
+        else if (!(isNum(v) && v >= 0 && v <= MAX_MINOR)) bad(`metalPrices.${k}`, 'سعر المعدن لازم يكون رقمًا لا يقل عن صفر');
+      }
+    }
+  }
+  return errors;
+}
+
+// ---------------------------------------------------------------------------
+// Ledger invariants: a holding is never sold beyond what is held, and a debt is never repaid
+// beyond what is owed. Used by validateState and by the reducer after ledger-affecting edits.
+// ---------------------------------------------------------------------------
+
+function cmpDateCreated(a, b) {
+  if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+  const ca = a.createdAt || ''; const cb = b.createdAt || '';
+  if (ca !== cb) return ca < cb ? -1 : 1;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+/**
+ * { holdings: [id], debts: [id] } of entities whose ledger is inconsistent. Holdings are replayed
+ * chronologically (within a day, buys count before sells, as the sell check does).
+ */
+export function ledgerViolations(state) {
+  const holdings = [];
+  const debts = [];
+  const txs = [...(state.transactions || [])].sort(cmpDateCreated);
+  const byHolding = new Map();
+  for (const h of state.holdings || []) byHolding.set(h.id, []);
+  const debtTotals = new Map();
+  for (const d of state.debts || []) debtTotals.set(d.id, isNum(d.openingAmount) ? d.openingAmount : 0);
+  for (const t of txs) {
+    if ((t.type === 'buy' || t.type === 'sell') && byHolding.has(t.holdingId)) byHolding.get(t.holdingId).push(t);
+    if (debtTotals.has(t.debtId) && isNum(t.amount)) {
+      if (t.type === 'lend' || t.type === 'borrow') debtTotals.set(t.debtId, debtTotals.get(t.debtId) + t.amount);
+      else if (t.type === 'repay_in' || t.type === 'repay_out') debtTotals.set(t.debtId, debtTotals.get(t.debtId) - t.amount);
+    }
+  }
+  for (const h of state.holdings || []) {
+    let qty = isNum(h.openingQuantity) ? h.openingQuantity : 0;
+    const list = byHolding.get(h.id);
+    let bad = false;
+    for (let i = 0; i < list.length && !bad;) {
+      let j = i;
+      while (j < list.length && list[j].date === list[i].date) j += 1;
+      const day = list.slice(i, j);
+      for (const t of day) if (t.type === 'buy') qty += Number(t.quantity) || 0;
+      for (const t of day) {
+        if (t.type !== 'sell') continue;
+        const q = Number(t.quantity) || 0;
+        if (q > qty + QTY_EPSILON) { bad = true; break; }
+        qty -= q;
+      }
+      i = j;
+    }
+    if (bad) holdings.push(h.id);
+  }
+  for (const [id, outstanding] of debtTotals) if (outstanding < 0) debts.push(id);
+  return { holdings, debts };
+}
+
+// ---------------------------------------------------------------------------
+// Validation (used when importing a backup and when loading stored data). Returns Arabic messages.
+// errors are fatal; warnings are tolerated. Errors about the consistency of the ledger (selling more
+// than held, repaying more than owed) carry `ledger: true` so callers can treat legacy data leniently.
+// ---------------------------------------------------------------------------
+
+const TX_DEBT_DIRECTION = { lend: 'owed_to_me', repay_in: 'owed_to_me', borrow: 'i_owe', repay_out: 'i_owe' };
+const isMonth = (m) => m === 'default' || isValidMonthKey(m);
+const optISO = (v) => v === null || v === undefined || isValidISO(v);
 
 export function validateState(state) {
   const errors = [];
@@ -289,29 +450,65 @@ export function validateState(state) {
   if (!isObj(state.settings)) err('settings', 'الإعدادات مفقودة');
   for (const c of COLLECTIONS) if (!Array.isArray(state[c])) err(c, `القائمة ${c} مفقودة`);
   if (errors.length) return { ok: false, errors, warnings };
+  if (state.meta !== undefined && !isObj(state.meta)) err('meta', 'بيانات الملف الوصفية غير صحيحة');
+  for (const e of settingsPatchErrors(state.settings, { strictKeys: false })) err(`settings.${e.path}`, e.message);
 
   const idSets = {};
+  const byId = {};
   for (const c of COLLECTIONS) {
     if (c === 'snapshots') continue;
     const seen = new Set();
+    byId[c] = new Map();
     state[c].forEach((item, i) => {
       if (!isObj(item) || !item.id) { err(`${c}[${i}]`, 'عنصر بدون معرّف'); return; }
       if (seen.has(item.id)) err(`${c}[${i}].id`, `معرّف مكرر: ${item.id}`);
       seen.add(item.id);
+      byId[c].set(item.id, item);
     });
     idSets[c] = seen;
   }
+  if (errors.length) return { ok: false, errors, warnings }; // later checks assume every item is an object
+  const goalRef = (p, id) => { if (id && !idSets.goals.has(id)) err(`${p}.goalId`, 'مرتبط بهدف غير موجود'); };
 
   state.accounts.forEach((a, i) => {
-    if (!ACCOUNT_TYPES[a.type]) err(`accounts[${i}].type`, 'نوع حساب غير معروف');
-    if (!isInt(a.openingBalance)) err(`accounts[${i}].openingBalance`, 'رصيد افتتاحي غير صحيح');
-    if (!isValidISO(a.openingDate)) warn(`accounts[${i}].openingDate`, 'تاريخ افتتاح غير صحيح');
+    const p = `accounts[${i}]`;
+    if (!hasText(a.name)) err(`${p}.name`, 'اسم الحساب مطلوب');
+    if (!ACCOUNT_TYPES[a.type]) err(`${p}.type`, 'نوع حساب غير معروف');
+    if (!isInt(a.openingBalance) || Math.abs(a.openingBalance) > MAX_MINOR) err(`${p}.openingBalance`, 'رصيد افتتاحي غير صحيح');
+    if (!isValidISO(a.openingDate)) warn(`${p}.openingDate`, 'تاريخ افتتاح غير صحيح');
+    if (a.expectedReturnPct !== null && a.expectedReturnPct !== undefined && !inRange(a.expectedReturnPct, 0, 100)) {
+      err(`${p}.expectedReturnPct`, 'نسبة العائد المتوقع غير صحيحة');
+    }
+    goalRef(p, a.goalId);
+  });
+
+  state.categories.forEach((c, i) => {
+    if (c.kind !== 'income' && c.kind !== 'expense') err(`categories[${i}].kind`, 'نوع التصنيف غير صحيح');
+    if (!hasText(c.name)) err(`categories[${i}].name`, 'اسم التصنيف مطلوب');
   });
 
   state.holdings.forEach((h, i) => {
-    if (!ASSET_CLASSES[h.assetClass]) err(`holdings[${i}].assetClass`, 'نوع استثمار غير معروف');
-    if (typeof h.openingQuantity !== 'number' || h.openingQuantity < 0) err(`holdings[${i}].openingQuantity`, 'كمية افتتاحية غير صحيحة');
-    if (!isInt(h.openingCost) || h.openingCost < 0) err(`holdings[${i}].openingCost`, 'تكلفة افتتاحية غير صحيحة');
+    const p = `holdings[${i}]`;
+    if (!hasText(h.name)) err(`${p}.name`, 'اسم الاستثمار مطلوب');
+    if (!ASSET_CLASSES[h.assetClass]) err(`${p}.assetClass`, 'نوع استثمار غير معروف');
+    if (!inRange(h.openingQuantity, 0, MAX_QUANTITY)) err(`${p}.openingQuantity`, 'كمية افتتاحية غير صحيحة');
+    if (!isInt(h.openingCost) || h.openingCost < 0 || h.openingCost > MAX_MINOR) err(`${p}.openingCost`, 'تكلفة افتتاحية غير صحيحة');
+    if (h.price !== undefined && !inRange(h.price, 0, MAX_MINOR)) err(`${p}.price`, 'سعر غير صحيح');
+    if (h.prices !== undefined && !(Array.isArray(h.prices)
+      && h.prices.every((q) => isObj(q) && isValidISO(q.date) && inRange(q.price, 0, MAX_MINOR)))) {
+      err(`${p}.prices`, 'سجل الأسعار غير صحيح');
+    }
+    if (h.unit !== undefined && !UNITS[h.unit]) err(`${p}.unit`, 'وحدة غير معروفة');
+    if (h.liquidity !== undefined && !LIQUIDITY_LEVELS[h.liquidity]) err(`${p}.liquidity`, 'مستوى سيولة غير معروف');
+    if (h.shariaStatus !== undefined && !SHARIA_STATUS[h.shariaStatus]) err(`${p}.shariaStatus`, 'حالة شرعية غير معروفة');
+    if (h.priceSource !== undefined && !PRICE_SOURCES[h.priceSource]) err(`${p}.priceSource`, 'مصدر سعر غير معروف');
+    for (const k of ['purificationPct', 'zakatablePct']) {
+      if (h[k] !== undefined && !inRange(h[k], 0, 100)) err(`${p}.${k}`, 'النسبة لازم تكون بين 0 و100');
+    }
+    if (h.expectedReturnPct !== null && h.expectedReturnPct !== undefined && !inRange(h.expectedReturnPct, 0, 100)) {
+      err(`${p}.expectedReturnPct`, 'نسبة العائد المتوقع غير صحيحة');
+    }
+    goalRef(p, h.goalId);
   });
 
   state.transactions.forEach((t, i) => {
@@ -319,22 +516,110 @@ export function validateState(state) {
     const def = TX_TYPES[t.type];
     if (!def) { err(`${p}.type`, 'نوع معاملة غير معروف'); return; }
     if (!isValidISO(t.date)) err(`${p}.date`, 'تاريخ غير صحيح');
-    if (!isInt(t.amount) || t.amount <= 0) err(`${p}.amount`, 'مبلغ غير صحيح');
+    if (!isInt(t.amount) || t.amount <= 0 || t.amount > MAX_MINOR) err(`${p}.amount`, 'مبلغ غير صحيح');
     if (!idSets.accounts.has(t.accountId)) err(`${p}.accountId`, 'المعاملة مرتبطة بحساب غير موجود');
     if (t.type === 'transfer' && (!idSets.accounts.has(t.toAccountId) || t.toAccountId === t.accountId)) {
       err(`${p}.toAccountId`, 'حساب التحويل غير صحيح');
     }
     if (def.needsHolding && !idSets.holdings.has(t.holdingId)) err(`${p}.holdingId`, 'المعاملة مرتبطة باستثمار غير موجود');
-    if ((t.type === 'buy' || t.type === 'sell') && !(typeof t.quantity === 'number' && t.quantity > 0)) err(`${p}.quantity`, 'كمية غير صحيحة');
-    if (def.needsDebt && !idSets.debts.has(t.debtId)) err(`${p}.debtId`, 'المعاملة مرتبطة بدين غير موجود');
-    if (def.needsCategory && t.categoryId && !idSets.categories.has(t.categoryId)) warn(`${p}.categoryId`, 'تصنيف غير موجود');
+    if ((t.type === 'buy' || t.type === 'sell') && !(typeof t.quantity === 'number' && t.quantity > 0 && t.quantity <= MAX_QUANTITY)) {
+      err(`${p}.quantity`, 'كمية غير صحيحة');
+    }
+    if (def.needsDebt) {
+      const debt = byId.debts.get(t.debtId);
+      if (!debt) err(`${p}.debtId`, 'المعاملة مرتبطة بدين غير موجود');
+      else if (debt.direction !== TX_DEBT_DIRECTION[t.type]) err(`${p}.debtId`, 'نوع المعاملة مش مناسب لاتجاه الدين');
+    }
+    if (def.needsCategory && t.categoryId) {
+      const cat = byId.categories.get(t.categoryId);
+      if (!cat) warn(`${p}.categoryId`, 'تصنيف غير موجود');
+      else if (cat.kind !== t.type) err(`${p}.categoryId`, 'نوع التصنيف مش مناسب لنوع المعاملة');
+    }
+    if (t.type === 'adjust' && t.direction !== 'in' && t.direction !== 'out') err(`${p}.direction`, 'اتجاه التسوية غير صحيح');
+    if (t.type === 'zakat' && !isValidISO(t.hawlKey)) warn(`${p}.hawlKey`, 'دفعة زكاة بدون تاريخ حول');
+    goalRef(p, t.goalId);
+    if (t.recurringId && !idSets.recurring.has(t.recurringId)) warn(`${p}.recurringId`, 'معاملة متكررة غير موجودة');
   });
 
   state.debts.forEach((d, i) => {
-    if (!DEBT_DIRECTIONS[d.direction]) err(`debts[${i}].direction`, 'اتجاه دين غير معروف');
+    const p = `debts[${i}]`;
+    if (!hasText(d.person)) err(`${p}.person`, 'اسم الشخص مطلوب');
+    if (!DEBT_DIRECTIONS[d.direction]) err(`${p}.direction`, 'اتجاه دين غير معروف');
+    if (!DEBT_KINDS[d.kind]) err(`${p}.kind`, 'نوع دين غير معروف');
+    if (!isInt(d.openingAmount) || d.openingAmount < 0 || d.openingAmount > MAX_MINOR) err(`${p}.openingAmount`, 'مبلغ افتتاحي غير صحيح');
+    if (!isValidISO(d.date)) err(`${p}.date`, 'تاريخ الدين غير صحيح');
+    if (!optISO(d.dueDate)) err(`${p}.dueDate`, 'تاريخ استحقاق غير صحيح');
+    if (d.installments !== undefined && !(Array.isArray(d.installments)
+      && d.installments.every((n) => isObj(n) && isValidISO(n.dueDate) && isInt(n.amount) && n.amount > 0))) {
+      err(`${p}.installments`, 'الأقساط غير صحيحة');
+    }
   });
+
   state.recurring.forEach((r, i) => {
-    if (!RECURRING_FREQUENCIES[r.frequency]) err(`recurring[${i}].frequency`, 'تكرار غير معروف');
+    const p = `recurring[${i}]`;
+    if (!RECURRING_FREQUENCIES[r.frequency]) err(`${p}.frequency`, 'تكرار غير معروف');
+    if (!isObj(r.template)) { err(`${p}.template`, 'قالب المعاملة المتكررة مفقود'); return; }
+    const t = r.template;
+    if (!TX_TYPES[t.type]) err(`${p}.template.type`, 'نوع معاملة غير معروف');
+    if (!isInt(t.amount) || t.amount < 0 || t.amount > MAX_MINOR) err(`${p}.template.amount`, 'مبلغ غير صحيح');
+    if (t.accountId && !idSets.accounts.has(t.accountId)) err(`${p}.template.accountId`, 'مرتبط بحساب غير موجود');
+    if (t.toAccountId && !idSets.accounts.has(t.toAccountId)) err(`${p}.template.toAccountId`, 'مرتبط بحساب غير موجود');
+    if (t.debtId && !idSets.debts.has(t.debtId)) err(`${p}.template.debtId`, 'مرتبط بدين غير موجود');
+    if (t.categoryId && !idSets.categories.has(t.categoryId)) warn(`${p}.template.categoryId`, 'تصنيف غير موجود');
+    if (!isInt(r.interval) || r.interval < 1) err(`${p}.interval`, 'فاصل التكرار غير صحيح');
+    for (const k of ['startDate', 'nextDate']) if (!isValidISO(r[k])) err(`${p}.${k}`, 'تاريخ غير صحيح');
+    if (!optISO(r.endDate)) err(`${p}.endDate`, 'تاريخ نهاية غير صحيح');
   });
+
+  state.goals.forEach((g, i) => {
+    const p = `goals[${i}]`;
+    if (!hasText(g.name)) err(`${p}.name`, 'اسم الهدف مطلوب');
+    if (!isInt(g.targetAmount) || g.targetAmount < 0 || g.targetAmount > MAX_MINOR) err(`${p}.targetAmount`, 'مبلغ الهدف غير صحيح');
+    if (![1, 2, 3].includes(g.priority)) err(`${p}.priority`, 'أولوية الهدف غير صحيحة');
+    if (!optISO(g.targetDate)) err(`${p}.targetDate`, 'تاريخ الهدف غير صحيح');
+  });
+
+  state.zakatRecords.forEach((z, i) => {
+    const p = `zakatRecords[${i}]`;
+    if (!isValidISO(z.hawlEnd)) err(`${p}.hawlEnd`, 'تاريخ نهاية الحول غير صحيح');
+    if (!optISO(z.hawlStart)) err(`${p}.hawlStart`, 'تاريخ بداية الحول غير صحيح');
+    for (const k of ['nisab', 'zakatable', 'deductions', 'net', 'due']) {
+      if (!isInt(z[k]) || z[k] < 0 || z[k] > MAX_MINOR) err(`${p}.${k}`, 'مبلغ غير صحيح في سجل الزكاة');
+    }
+    if (!inRange(z.rate, 0, 100)) err(`${p}.rate`, 'نسبة الزكاة غير صحيحة');
+  });
+
+  state.snapshots.forEach((s, i) => {
+    const p = `snapshots[${i}]`;
+    if (!isObj(s)) { err(p, 'لقطة غير صحيحة'); return; }
+    if (!isValidMonthKey(s.month)) err(`${p}.month`, 'شهر اللقطة غير صحيح');
+    if (!optISO(s.date)) err(`${p}.date`, 'تاريخ اللقطة غير صحيح');
+    for (const k of ['netWorth', 'cash', 'investments', 'receivables', 'liabilities']) {
+      if (!isInt(s[k])) err(`${p}.${k}`, 'قيمة غير صحيحة في اللقطة');
+    }
+  });
+
+  if (state.budgets !== undefined) {
+    if (!isObj(state.budgets)) err('budgets', 'الميزانيات غير صحيحة');
+    else {
+      for (const [month, map] of Object.entries(state.budgets)) {
+        if (!isMonth(month)) { err(`budgets.${month}`, 'شهر ميزانية غير صحيح'); continue; }
+        if (!isObj(map)) { err(`budgets.${month}`, 'الميزانية غير صحيحة'); continue; }
+        for (const [cat, amount] of Object.entries(map)) {
+          if (!isInt(amount) || amount < 0 || amount > MAX_MINOR) err(`budgets.${month}.${cat}`, 'مبلغ الميزانية غير صحيح');
+        }
+      }
+    }
+  }
+
+  if (!errors.length) {
+    const v = ledgerViolations(state);
+    for (const id of v.holdings) {
+      errors.push({ path: `holdings.${id}`, message: 'كمية المبيع أكبر من الكمية المتاحة في أحد الاستثمارات', ledger: true });
+    }
+    for (const id of v.debts) {
+      errors.push({ path: `debts.${id}`, message: 'المبلغ المسدّد أكبر من الدين في أحد الديون', ledger: true });
+    }
+  }
   return { ok: errors.length === 0, errors, warnings };
 }

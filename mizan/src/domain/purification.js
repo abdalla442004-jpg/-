@@ -70,7 +70,7 @@ export function computePurification(state, asOf = END_OF_TIME) {
   const total = items.reduce((s, it) => s + it.amount, 0);
   let paid = 0;
   for (const tx of state.transactions || []) {
-    if (tx.type === 'charity' && tx.purification === true && tx.date <= asOf) paid += Number(tx.amount) || 0;
+    if (tx.type === 'charity' && tx.purification && tx.date <= asOf) paid += Number(tx.amount) || 0;
   }
   return { items, total, paid, remaining: Math.max(0, total - paid) };
 }
