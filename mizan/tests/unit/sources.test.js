@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   SOURCE_KINDS, SOURCES, CLAIMS, sourceById, sourcesFor, claimById, sourceIdsForClaims, validateRegistry,
 } from '../../src/core/sources.js';
+import { ADVICE_CLAIMS, adviceCitations, claimsForAdvice } from '../../src/core/adviceSources.js';
 import { findUnverifiedTerms, hasUnnegatedGuarantee } from './_investTerms.js';
 
 const src = (over = {}) => ({
@@ -72,4 +73,57 @@ test('the term guard: verified publishers are allowed, others are flagged; guara
   assert.equal(hasUnnegatedGuarantee('العائد مضمون'), true);
   assert.equal(hasUnnegatedGuarantee('العائد مش مضمون'), false);
   assert.equal(hasUnnegatedGuarantee('احذر من «عائد عالي مضمون»'), false);
+});
+
+// --- Content of the verified registry (verification pass of 2026-12-09) ---
+
+const ADVICE_RULES = ['exit-noncompliant', 'purify-first', 'zakat-first', 'liquidity-first', 'interest-debt',
+  'estimate-expenses', 'emergency-first', 'soon-money', 'risk-profile', 'rebalance', 'concentration',
+  'review-holdings', 'contribution', 'idle-money', 'start-investing', 'confirm-debt-kind', 'screen-stocks', 'all-good'];
+// Claims the verification pass dropped (page unreadable or claim unsupported): never in the registry.
+const DROPPED = ['local:egx33-shariah-index', 'local:sah-ndmc-minimum-maximum-unread', 'sharia:aaoifi-ss57-gold-spot',
+  'sharia:aaoifi-ss57-allocated-gold-funds', 'sharia:aaoifi-ss40-mudarabah-losses-expected-return'];
+
+test('registry fields: languages, numbers as strings, quotes with the " … " gap marker only', () => {
+  for (const s of SOURCES) {
+    assert.ok(s.lang === 'ar' || s.lang === 'en', s.id);
+    assert.ok(s.number === null || (typeof s.number === 'string' && s.number.trim() !== ''), s.id);
+    assert.ok(s.year === null || Number.isInteger(s.year), s.id);
+  }
+  for (const c of CLAIMS) {
+    assert.match(c.id, /^(portfolio|local|sharia):/, c.id);
+    assert.equal(c.quote, c.quote.trim(), c.id);
+    assert.ok(!c.quote.replace(/ … /g, '').includes('…'), `${c.id}: a gap is marked " … "`);
+    assert.ok(!c.quote.includes('...'), c.id);
+    assert.ok(c.locator === null || (typeof c.locator === 'string' && c.locator.trim() !== ''), c.id);
+  }
+  for (const id of DROPPED) assert.equal(claimById(id), null, id);
+  assert.ok(!SOURCES.some((s) => /EGX|SS-57|SS-40/i.test(`${s.url} ${s.title}`)), 'no source for a dropped claim');
+});
+
+test('binding corrections from the verification pass are kept', () => {
+  assert.equal(sourceById('iifa-121').number, '121 (13/3)');
+  assert.match(claimById('sharia:iifa-121-zakah-income-shares').summary, /120/);
+  assert.equal(sourceById('iifa-28').number, '28 (4/3)');
+  assert.match(claimById('sharia:msci-islamic-screening-ratios').summary, /مش فتوى/);
+  for (const id of ['local:sah-launch-gov-savings-sukuk', 'local:sah-ijara-structure-2025']) {
+    assert.doesNotMatch(claimById(id).summary, /%/, `${id}: no rate`);
+  }
+  assert.match(claimById('portfolio:finra-single-stock-10pct').summary, /بعض الخبراء/);
+  assert.match(claimById('sharia:aaoifi-ss21-screening-thresholds').quote, /does not exceed 30%/);
+});
+
+test('ADVICE_CLAIMS maps known advice rules to verified claims, frozen', () => {
+  assert.ok(Object.isFrozen(ADVICE_CLAIMS));
+  for (const [rule, ids] of Object.entries(ADVICE_CLAIMS)) {
+    assert.ok(ADVICE_RULES.includes(rule), `unknown rule ${rule}`);
+    assert.ok(Object.isFrozen(ids) && ids.length > 0, rule);
+    for (const id of ids) assert.ok(claimById(id), `${rule}: ${id}`);
+  }
+  for (const rule of ['zakat-first', 'liquidity-first', 'estimate-expenses']) assert.deepEqual(claimsForAdvice(rule), []);
+  const c = adviceCitations('concentration:holding:h1');
+  assert.deepEqual(c.claimIds, [...ADVICE_CLAIMS.concentration]);
+  assert.deepEqual(c.sourceIds, sourceIdsForClaims(c.claimIds));
+  assert.deepEqual(adviceCitations('exit-noncompliant:h9').sourceIds, ['aaoifi-ss21']);
+  assert.deepEqual(adviceCitations('nope'), { claimIds: [], sourceIds: [] });
 });
