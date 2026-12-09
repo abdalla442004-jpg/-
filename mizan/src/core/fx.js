@@ -15,10 +15,27 @@ import { diffDays, isValidISO } from './dates.js';
 
 const RATE_DECIMALS = 6;
 const RATE_FACTOR = 10 ** RATE_DECIMALS;
+/** Converted per-unit prices keep this many decimals of a minor unit (they are multiplied by a quantity before rounding). */
+const PRICE_FACTOR = 10 ** 6;
 
 /** The base (reporting) currency of the settings: settings.currency when valid, else EGP. */
 export function baseCurrency(settings) {
   const code = settings && settings.currency;
+  return isCurrencyCode(code) ? code : FX_PIVOT;
+}
+
+/**
+ * The currency of an account, holding, debt, goal, zakat record or snapshot: item.currency when valid, else the
+ * base currency (data saved before currencies existed is in the base currency).
+ */
+export function itemCurrency(item, settings) {
+  const code = item && item.currency;
+  return isCurrencyCode(code) ? code : baseCurrency(settings);
+}
+
+/** The currency settings.metalPrices are quoted in: settings.metalPricesCurrency when valid, else EGP. */
+export function metalPricesCurrency(settings) {
+  const code = settings && settings.metalPricesCurrency;
   return isCurrencyCode(code) ? code : FX_PIVOT;
 }
 
@@ -30,10 +47,12 @@ export function normalizeRate(rate) {
   return r > 0 ? r : null;
 }
 
-function isValidEntry(e) {
+/** True for a usable saved rate: { date (ISO), currency (a catalog code other than EGP), rate (> 0) }. */
+export function isValidRateEntry(e) {
   return !!e && typeof e === 'object' && isCurrencyCode(e.currency) && e.currency !== FX_PIVOT
     && isValidISO(e.date) && normalizeRate(e.rate) !== null;
 }
+const isValidEntry = isValidRateEntry;
 
 function compareEntries(a, b) {
   if (a.date !== b.date) return a.date < b.date ? -1 : 1;
@@ -100,7 +119,8 @@ export function rateFor(settings, code, date) {
  * ok: false (amount 0) when a currency has no usable rate.
  */
 export function convertInfo(minor, from, to, settings, date) {
-  const amount = Number.isFinite(minor) ? minor : (Number(minor) || 0);
+  const n = typeof minor === 'number' ? minor : Number(minor);
+  const amount = Number.isFinite(n) ? n : 0; // never let NaN/Infinity into a sum, whatever the currencies
   if (from === to) return { amount, rate: 1, estimated: false, ok: true };
   const rf = rateFor(settings, from, date);
   const rt = rateFor(settings, to, date);
@@ -113,6 +133,23 @@ export function convertInfo(minor, from, to, settings, date) {
 /** Integer minor units of `to` for `minor` units of `from` at the rate of `date` (same currency: unchanged). */
 export function convert(minor, from, to, settings, date) {
   return convertInfo(minor, from, to, settings, date).amount;
+}
+
+/**
+ * A per-unit price (minor units of `from` per unit, may be fractional: a fund NAV, a gram of gold) in minor units
+ * of `to` at the rate of `date`, kept to 6 decimals: a price is multiplied by a quantity before the value is
+ * rounded, so rounding it to whole minor units first would lose up to half a minor unit per unit held.
+ * Same currency: unchanged. null when the price is not a finite number >= 0 or a currency has no usable rate.
+ */
+export function convertPrice(price, from, to, settings, date) {
+  const p = typeof price === 'number' ? price : Number(price);
+  if (!Number.isFinite(p) || p < 0) return null;
+  if (from === to) return p;
+  const rf = rateFor(settings, from, date);
+  const rt = rateFor(settings, to, date);
+  if (!(rf.rate > 0) || !(rt.rate > 0)) return null;
+  const scale = 10 ** ((CURRENCIES[to]?.decimals ?? 2) - (CURRENCIES[from]?.decimals ?? 2));
+  return Math.round(p * rf.rate / rt.rate * scale * PRICE_FACTOR) / PRICE_FACTOR;
 }
 
 /** convert() into the base currency. A missing `from` (old data) means the base currency. */
@@ -187,20 +224,29 @@ export function impliedRate(amount, fromCode, toAmount, toCode) {
 }
 
 /**
+ * A clean fxRates list: valid entries only (rates normalized to 6 decimals), one entry per (currency, date) (the
+ * later one in the list wins, as in rateFor), sorted by date then currency, and at most FX_MAX_ENTRIES entries
+ * (the oldest pruned, never the latest entry of a currency). Pure: returns a new array.
+ */
+export function cleanRates(list) {
+  const byKey = new Map(); // `${currency}|${date}` -> entry; a later duplicate replaces an earlier one
+  for (const e of Array.isArray(list) ? list : []) {
+    if (!isValidEntry(e)) continue;
+    byKey.set(`${e.currency}|${e.date}`, { date: e.date, currency: e.currency, rate: normalizeRate(e.rate) });
+  }
+  return pruneRates([...byKey.values()].sort(compareEntries));
+}
+
+/**
  * New fxRates list with `entry` ({ date, currency, rate }) inserted or replacing the entry of the same
- * (currency, date); sorted by date then currency; at most FX_MAX_ENTRIES entries, pruning the oldest but never
- * the latest entry of a currency. Throws on an invalid entry (the reducer validates first).
+ * (currency, date); cleaned like cleanRates (sorted, one entry per (currency, date), capped at FX_MAX_ENTRIES).
+ * Throws on an invalid entry (the reducer validates first).
  */
 export function upsertRate(list, entry) {
   const rate = normalizeRate(entry && entry.rate);
   const clean = { date: entry && entry.date, currency: entry && entry.currency, rate };
   if (!isValidEntry(clean)) throw new Error('invalid fx rate entry');
-  const next = (Array.isArray(list) ? list : [])
-    .filter((e) => isValidEntry(e) && !(e.currency === clean.currency && e.date === clean.date))
-    .map((e) => ({ date: e.date, currency: e.currency, rate: normalizeRate(e.rate) }));
-  next.push(clean);
-  next.sort(compareEntries);
-  return pruneRates(next);
+  return cleanRates([...(Array.isArray(list) ? list : []), clean]); // last in the list: it wins its (currency, date)
 }
 
 /** New fxRates list without the entry of (currency, date). */

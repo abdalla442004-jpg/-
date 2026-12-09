@@ -1,8 +1,11 @@
 // Money helpers. Every amount in the app is an INTEGER number of minor units
-// (piasters: 1 EGP = 100 piasters). Never store floats for money.
+// (piasters: 1 EGP = 100 piasters; halalas: 1 SAR = 100 halalas). Never store floats for money.
+
+import { CURRENCIES, isCurrencyCode } from './currencies.js';
 
 export const MINOR_PER_MAJOR = 100;
-export const CURRENCY_SYMBOL = 'ج.م';
+/** Symbol of the Egyptian pound, appended by formatMoney when `currency` is true (the behaviour before SAR existed). */
+export const CURRENCY_SYMBOL = CURRENCIES.EGP.symbol;
 
 const LRI = '⁦'; // left-to-right isolate (keeps "-1,250" readable inside RTL text)
 const PDI = '⁩';
@@ -160,12 +163,19 @@ export function formatNumber(n, { digits = 'latn', decimals = 2, minDecimals = 0
   return numberFormat(digits, minDecimals, Math.max(minDecimals, decimals)).format(v);
 }
 
+/** The symbol formatMoney appends: a catalog code -> its symbol; true or any other truthy value -> 'ج.م'; falsy -> none. */
+function currencySuffix(currency) {
+  if (isCurrencyCode(currency)) return CURRENCIES[currency].symbol;
+  return currency ? CURRENCY_SYMBOL : '';
+}
+
 /**
- * Format minor units as money text, e.g. "12,500 ج.م" or "1,250.50 ج.م".
+ * Format minor units as money text, e.g. "12,500 ج.م", "1,250.50 ج.م" or "300 ر.س".
  * Options:
  *   digits: 'latn' (default) | 'arab'
- *   currency: true -> append " ج.م"
- *   decimals: 'auto' (show piasters only when non-zero) | 0 | 2
+ *   currency: true (default) -> append " ج.م" (the old behaviour) | a code ('EGP' | 'SAR') -> append its symbol
+ *             | false -> the number only
+ *   decimals: 'auto' (show piasters/halalas only when non-zero) | 0 | 2
  *   sign: true -> prefix "+" for positive values
  *   compact: true -> "12.5 ألف" / "1.25 مليون"
  *   isolate: true -> wrap the signed number in Unicode LTR isolates (safe in RTL text)
@@ -197,5 +207,6 @@ export function formatMoney(minor, opts = {}) {
   let num = prefix + body;
   if (isolate) num = LRI + num + PDI;
   num += suffix;
-  return currency ? `${num} ${CURRENCY_SYMBOL}` : num;
+  const symbol = currencySuffix(currency);
+  return symbol ? `${num} ${symbol}` : num;
 }

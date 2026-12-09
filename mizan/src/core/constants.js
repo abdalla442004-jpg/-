@@ -1,12 +1,17 @@
 // Static domain data: labels, catalogs, defaults. Arabic UI text lives here so
 // every module uses the same wording. Keys are stable identifiers: never rename.
+// The currency catalog lives in ./currencies.js (SPEC §13.1); it is imported here, never repeated.
+
+import { CURRENCIES, FX_PIVOT } from './currencies.js';
 
 export const APP_NAME = 'ميزان';
 export const APP_TAGLINE = 'كل جنيه له مكان: سيولة تكفيك، والباقي يشتغل لك بالحلال';
 export const APP_VERSION = '1.0.0';
-export const SCHEMA_VERSION = 1;
+/** 2: currencies (SPEC §13): currency on entities, settings.fxRates / metalPricesCurrency, holding unit 'money'. */
+export const SCHEMA_VERSION = 2;
 
-export const CURRENCY = { code: 'EGP', symbol: 'ج.م', name: 'جنيه مصري' };
+/** The Egyptian pound, kept for code written before SAR existed; use CURRENCIES from ./currencies.js instead. */
+export const CURRENCY = { code: CURRENCIES.EGP.code, symbol: CURRENCIES.EGP.symbol, name: CURRENCIES.EGP.name };
 
 // ---------------------------------------------------------------------------
 // Zakat
@@ -120,8 +125,15 @@ export const FALLBACK_CATEGORY = { income: 'inc_other', expense: 'exp_other' };
 // ---------------------------------------------------------------------------
 // Investments (Sharia-compliant asset classes)
 // ---------------------------------------------------------------------------
+/**
+ * Holding units. 'money' = units of the holding's own currency (quantity = pounds or riyals, price 100 minor
+ * units per unit by default); its short display name comes from the holding currency (CURRENCIES[code].short).
+ * 'egp' is the old name of 'money' from before currencies existed: kept so old data stays valid until migrate()
+ * renames it; never offer it for new holdings (legacy: true).
+ */
 export const UNITS = {
-  egp: { label: 'جنيه', short: 'ج.م' },
+  money: { label: 'مبلغ نقدي', short: '', ofCurrency: true },
+  egp: { label: 'جنيه', short: 'ج.م', ofCurrency: true, legacy: true },
   unit: { label: 'وثيقة / وحدة', short: 'وحدة' },
   gram: { label: 'جرام', short: 'جم' },
   share: { label: 'سهم / حصة', short: 'سهم' },
@@ -167,7 +179,7 @@ export const BUCKETS = {
 export const ASSET_CLASSES = {
   islamic_savings: {
     label: 'ادخار إسلامي (حساب توفير)', short: 'ادخار إسلامي', icon: '🌱', color: '#10b981',
-    risk: 1, liquidity: 'instant', unit: 'egp', asAccount: true, expectedReturn: 12, zakatablePct: 100,
+    risk: 1, liquidity: 'instant', unit: 'money', asAccount: true, expectedReturn: 12, zakatablePct: 100,
     contract: 'مضاربة', status: 'compliant',
     desc: 'حساب توفير في بنك إسلامي أو فرع معاملات إسلامية: تسحب في أي وقت، والعائد نسبة من أرباح البنك الفعلية.',
     conditions: [
@@ -195,7 +207,7 @@ export const ASSET_CLASSES = {
   },
   islamic_deposit: {
     label: 'وديعة / شهادة إسلامية', short: 'شهادة إسلامية', icon: '📜', color: '#14b8a6',
-    risk: 1, liquidity: 'locked', unit: 'egp', expectedReturn: 16, zakatablePct: 100,
+    risk: 1, liquidity: 'locked', unit: 'money', expectedReturn: 16, zakatablePct: 100,
     contract: 'مضاربة / وكالة بالاستثمار', status: 'compliant',
     desc: 'ربط مبلغ لمدة محددة (سنة إلى 3 سنوات أو أكثر) مقابل نسبة متوقعة من الأرباح تُصرف شهريًا أو كل 3 شهور.',
     conditions: [
@@ -470,10 +482,13 @@ export const INDICATIVE_METAL_PRICES = {
 };
 
 // ---------------------------------------------------------------------------
-// Settings defaults. Money values are minor units; percentages are numbers.
+// Settings defaults. Money values are minor units of the base currency; percentages are numbers.
 // ---------------------------------------------------------------------------
 export const DEFAULT_SETTINGS = {
-  currency: 'EGP',
+  // The BASE (reporting) currency: totals, budgets and the money settings below are in it (SPEC §13).
+  // Change it only with the settings/setBaseCurrency action, which converts the base-denominated values.
+  currency: FX_PIVOT,
+  fxRates: [], // saved exchange rates [{ date, currency, rate }], rate = EGP per 1 unit (src/core/fx.js)
   digits: 'latn', // 'latn' | 'arab'
   theme: 'auto', // 'auto' | 'light' | 'dark'
   hideAmounts: false,
@@ -496,7 +511,8 @@ export const DEFAULT_SETTINGS = {
   roundingStep: 1000, // 10 EGP: plan amounts are rounded down to this step
   // zakat
   nisabBasis: 'gold', // 'gold' | 'silver'
-  metalPrices: { gold24: 0, gold21: 0, gold18: 0, silver: 0 },
+  metalPrices: { gold24: 0, gold21: 0, gold18: 0, silver: 0 }, // minor units per gram, in metalPricesCurrency
+  metalPricesCurrency: FX_PIVOT, // currency of metalPrices (EGP market prices by default)
   metalPricesUpdatedAt: null, // ISO date
   zakatCalendar: 'hijri', // 'hijri' | 'gregorian'
   zakatJewelry: 'exempt', // 'exempt' | 'zakatable'

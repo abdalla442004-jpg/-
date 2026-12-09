@@ -10701,7 +10701,7 @@ const { TX_TYPES } = __m["src/core/constants.js"];
 const { addDays } = __m["src/core/dates.js"];
 const { currencyInfo, isCurrencyCode } = __m["src/core/currencies.js"];
 const { baseCurrency, convert, currenciesInUse, impliedRate } = __m["src/core/fx.js"];
-const { resolveAccountBucket } = __m["src/domain/ledger.js"];
+const { resolveAccountBucket, activeGoalIds } = __m["src/domain/ledger.js"];
 const { getDerived } = __m["src/domain/derive.js"];
 const { openInvestTxForm } = __m["src/ui/forms/investTxForm.js"];
 const { openCategoryForm } = __m["src/ui/forms/categoryForm.js"];
@@ -10759,13 +10759,14 @@ function openTxForm(ctx, { tx, type, prefill, onSaved } = {}) {
   const defaultAccount = () => {
     const counts = new Map();
     for (const t of recent) counts.set(t.accountId, (counts.get(t.accountId) || 0) + 1);
-    const ops = usable.filter((a) => !a.archived && resolveAccountBucket(a) === 'operating');
+    const ops = usable.filter((a) => !a.archived && resolveAccountBucket(a, activeGoalIds(state)) === 'operating');
     const pool = ops.length ? ops : usable;
     return [...pool].sort((a, b) => (counts.get(b.id) || 0) - (counts.get(a.id) || 0))[0].id;
   };
 
   // ----- state -------------------------------------------------------------
-  const startType = init.type && !INVEST_TYPES.includes(init.type) ? init.type : 'expense';
+  const wantedType = tx ? tx.type : (type || init.type);
+  const startType = wantedType && TX_TYPES[wantedType] && !INVEST_TYPES.includes(wantedType) ? wantedType : 'expense';
   let mainType = OTHER_TYPES.includes(startType) ? 'other' : startType;
   let otherType = OTHER_TYPES.includes(startType) ? startType : 'charity';
   let toTouched = !!(editing && init.toAmount);
@@ -10775,7 +10776,7 @@ function openTxForm(ctx, { tx, type, prefill, onSaved } = {}) {
 
   // ----- controls ----------------------------------------------------------
   const smartBtn = ctx.claude && ctx.claude.sample && !editing
-    ? button('✨ اكتبها بكلامك', { variant: 'soft', block: true, onClick: () => { handle.close(); openSmartEntry(ctx); } })
+    ? button('✨ اكتبها بكلامك', { variant: 'soft', block: true, onClick: () => { handle.close(); openSmartEntry(ctx, { editor: openTxForm }); } })
     : null;
 
   const typeC = segmented({
@@ -11279,6 +11280,7 @@ function openHawlForm(ctx) {
     suggestBox.append(
       h('p.zk-suggest-text', 'اقتراح ميزان: ', h('strong', `${fmtDate(suggestion)} (${hijri(suggestion)})`),
         ' — أول مرة صافي أموالك الزكوية وصل فيها للنصاب.'),
+      h('p.field-hint', 'التواريخ القديمة بتتقيّم بأسعار المعادن النهارده.'),
       button('استخدم الاقتراح', { variant: 'soft', size: 'sm', onClick: () => { dateCtl.value = suggestion; refresh(); } }));
   } else {
     suggestBox.append(h('p.field-hint', 'مفيش اقتراح دلوقتي: يا إما سعر المعدن مش مسجل، يا إما صافي أموالك الزكوية لسه أقل من النصاب. اكتب التاريخ اللي وصلت فيه للنصاب لو بتعرفه.'));
@@ -12264,8 +12266,23 @@ function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
     options: Object.entries(SHARIA_STATUS).map(([value, s]) => ({ value, label: s.label })),
     onChange: () => paint(),
   });
-  const purifyCtl = input({ name: 'purificationPct', type: 'number', step: '0.1', min: '0', max: '100', inputMode: 'decimal', value: editing ? String(holding.purificationPct || 0) : '0' });
+  const UNKNOWN_PURIFY = ['stock', 'equity_fund'];
+  const purifyUnknownInit = editing ? holding.purificationPct == null : UNKNOWN_PURIFY.includes(assetClass);
+  const purifyCtl = input({
+    name: 'purificationPct', type: 'number', step: '0.1', min: '0', max: '100', inputMode: 'decimal',
+    value: editing && holding.purificationPct != null ? String(holding.purificationPct) : '0', disabled: purifyUnknownInit,
+  });
+  const purifyUnknownCtl = toggle({
+    name: 'purifyUnknown', checked: purifyUnknownInit, label: 'مش عارف نسبة التطهير',
+    onChange: (on) => { purifyCtl.disabled = on; paint(); },
+  });
   const zakatPctCtl = input({ name: 'zakatablePct', type: 'number', step: '1', min: '0', max: '100', inputMode: 'decimal', value: editing ? String(holding.zakatablePct) : '100' });
+  const estateInit = editing && holding.assetClass === 'real_estate' && holding.zakatablePct > 0 ? 'trade' : 'use';
+  const purposeCtl = segmented({
+    name: 'realEstatePurpose', value: estateInit,
+    options: [{ value: 'use', label: 'سكن أو إيجار' }, { value: 'trade', label: 'بنية التجارة: إعادة البيع والربح' }],
+    onChange: (v) => { zakatPctCtl.value = v === 'trade' ? '100' : '0'; paint(); },
+  });
   const jewelryCtl = toggle({ name: 'isPersonalJewelry', checked: !!src.isPersonalJewelry, label: 'ده حُلي للاستعمال الشخصي (مش للادخار)', onChange: () => paint() });
   const notesCtl = textarea({ name: 'notes', value: src.notes || '', rows: 2, placeholder: 'ملاحظات (اختياري)' });
 
@@ -12294,6 +12311,8 @@ function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
   const shariaNote = h('div.hf-sharia-note');
   const fSharia = field({ label: 'الحالة الشرعية', control: shariaCtl, name: 'shariaStatus' });
   const fPurify = field({ label: 'نسبة التطهير %', control: purifyCtl, name: 'purificationPct', hint: 'نسبة الإيراد غير المشروع في الشركة أو الصندوق (بتتعلن في تقارير الفحص الشرعي). بنحسب منها اللي لازم تتخلص منه من الأرباح.' });
+  const fPurifyUnknown = field({ label: '', control: purifyUnknownCtl, name: 'purifyUnknown', hint: 'لو معرفتش النسبة، هنفكرك تحددها أول ما يوصلك ربح من الاستثمار ده.' });
+  const fPurpose = field({ label: 'الغرض من العقار', control: purposeCtl, name: 'realEstatePurpose' });
   const zakatHint = h('p.field-hint');
   const fZakat = field({ label: 'نسبة الزكاة %', control: zakatPctCtl, name: 'zakatablePct' });
   const fJewelry = field({ label: '', control: jewelryCtl, name: 'isPersonalJewelry' });
@@ -12319,7 +12338,7 @@ function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
     h('h3.hf-section', 'الغرض من الاستثمار'),
     fBucket, bucketHint, fGoal,
     h('h3.hf-section', 'الشرع والزكاة'),
-    otherWarn, fSharia, shariaNote, fPurify, fZakat, zakatHint, fJewelry, h('h3.hf-section', 'تفاصيل إضافية'), fNotes);
+    otherWarn, fSharia, shariaNote, fPurify, fPurifyUnknown, fPurpose, fZakat, zakatHint, fJewelry, h('h3.hf-section', 'تفاصيل إضافية'), fNotes);
   detailsBox.hidden = true;
 
   const changeBtn = h('button.btn.btn-ghost.btn-sm', { type: 'button', onClick: () => { picked = false; paint(); } }, 'تغيير النوع');
@@ -12345,7 +12364,15 @@ function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
     const c = cls();
     setSelectOptions(unitCtl, unitOptions(), normUnit(editing && holding.assetClass === assetClass ? holding.unit : c.unit));
     liquidityCtl.value = editing && holding.assetClass === assetClass ? holding.liquidity : c.liquidity;
-    zakatPctCtl.value = editing && holding.assetClass === assetClass ? String(holding.zakatablePct) : String(c.zakatablePct);
+    const same = editing && holding.assetClass === assetClass;
+    // business: no silent 100%, the user has to enter the zakatable share
+    zakatPctCtl.value = same ? String(holding.zakatablePct) : assetClass === 'business' ? '' : String(c.zakatablePct);
+    if (!same && assetClass === 'real_estate') { purposeCtl.value = 'use'; zakatPctCtl.value = '0'; }
+    if (!same) {
+      const unknown = UNKNOWN_PURIFY.includes(assetClass);
+      purifyUnknownCtl.checked = unknown;
+      purifyCtl.disabled = unknown;
+    }
     if (!editing || holding.assetClass !== assetClass) {
       shariaCtl.value = c.status;
       expectedPlaceholder();
@@ -12387,10 +12414,11 @@ function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
       h('span.hf-class-icon', { style: { '--hf-color': c.color } }, h('span.emoji', c.icon)),
       h('div.hf-summary-main', h('strong', c.label), h('span.muted.small', `${RISK_LABELS[c.risk]} · ${LIQUIDITY_LEVELS[c.liquidity].label}`)),
       changeBtn);
-    conditions.replaceChildren(
+    conditions.replaceChildren(...[
       c.contract ? h('p.hf-contract', h('strong', 'نوع العقد: '), c.contract) : null,
       h('ul.hf-checklist', c.conditions.map((t) => h('li', icon('check', { size: 16 }), h('span', t)))),
-      c.examples && c.examples.length ? h('p.small.muted', `أمثلة: ${c.examples.join(' • ')}`) : null);
+      c.examples && c.examples.length ? h('p.small.muted', `أمثلة: ${c.examples.join(' • ')}`) : null,
+    ].filter(Boolean));
     otherWarn.hidden = assetClass !== 'other';
     const unit = unitCtl.value;
     const money_ = isMoneyUnit(unit);
@@ -12429,13 +12457,19 @@ function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
     const status = shariaCtl.value || c.status;
     shariaNote.replaceChildren(alertBox({ tone: SHARIA_STATUS[status].tone === 'success' ? 'success' : SHARIA_STATUS[status].tone, message: SHARIA_NOTES[status] }));
     fPurify.hidden = !(PURIFY_CLASSES.includes(assetClass) || status !== 'compliant');
+    const canUnknown = UNKNOWN_PURIFY.includes(assetClass);
+    fPurifyUnknown.hidden = fPurify.hidden || !canUnknown;
+    purifyCtl.disabled = canUnknown && purifyUnknownCtl.checked;
+    fPurpose.hidden = assetClass !== 'real_estate';
     fJewelry.hidden = !metalOf();
     const jewelry = metalOf() && jewelryCtl.checked;
     fZakat.hidden = jewelry;
+    setLabelText(fZakat, assetClass === 'business' ? 'نسبة الأموال الزكوية من قيمة حصتك %' : 'نسبة الزكاة %');
     zakatHint.hidden = jewelry;
     zakatHint.textContent = assetClass === 'stock' || assetClass === 'equity_fund'
       ? 'لو شايل الأسهم أو الصندوق للاحتفاظ طويل الأجل، ممكن تحسب الزكاة على نسبة الأصول الزكوية في الشركة بس (غالبًا بين 25% و50%). اسأل الجهة عن النسبة، وسيبها 100% احتياطًا لو معندكش.'
-      : assetClass === 'real_estate' ? 'العقار للسكن أو للإيجار: زكاته في الإيجار المدخر بس (صفر). لو معروض للبيع خليها 100%.'
+      : assetClass === 'real_estate' ? 'السكن أو الإيجار: لا زكاة في قيمة العقار، والزكاة في الإيجار اللي وفّرته بس (0%). العقار اللي اشتريته بنية التجارة بيتزكّى بقيمته السوقية (100%) حتى لو لسه ما عرضتهوش للبيع. تقدر تعدّل النسبة.'
+        : assetClass === 'business' ? 'لازم تكتب النسبة: بس الأموال الزكوية في المشروع هي اللي بتتحسب (النقد والديون المرجوة والبضاعة)، من غير المعدات والمباني والأثاث والسيارات. لو المشروع بيخرج الزكاة عنك اكتب 0.'
         : 'النسبة اللي بتدخل في وعاء الزكاة من قيمة الاستثمار.';
     if (jewelry) {
       zakatHint.hidden = false;
@@ -12481,6 +12515,9 @@ function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
     for (const k of ['expectedReturnPct', 'purificationPct', 'zakatablePct']) {
       if (v[k] !== null && v[k] !== undefined && (v[k] < 0 || v[k] > 100)) errs[k] = 'النسبة لازم تكون بين 0 و100';
     }
+    if (assetClass === 'business' && (v.zakatablePct === null || v.zakatablePct === undefined)) {
+      errs.zakatablePct = 'اكتب نسبة الأموال الزكوية من قيمة حصتك (لو المشروع بيخرج الزكاة عنك اكتب 0)';
+    }
     if (v.bucketChoice === 'goal' && !v.goalId) errs.goalId = 'اختار الهدف';
     if (Object.keys(errs).length) { setErrors(form, errs); return; }
 
@@ -12503,7 +12540,7 @@ function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
       bucket: bucketChoice === 'emergency' ? 'emergency' : bucketChoice === 'long' ? 'long' : null,
       goalId: bucketChoice === 'goal' ? v.goalId : null,
       shariaStatus: v.shariaStatus || c.status,
-      purificationPct: Number(v.purificationPct) || 0,
+      purificationPct: UNKNOWN_PURIFY.includes(assetClass) && v.purifyUnknown ? null : (Number(v.purificationPct) || 0),
       zakatablePct: v.zakatablePct === null || v.zakatablePct === undefined ? c.zakatablePct : Number(v.zakatablePct),
       isPersonalJewelry: metalOf() ? !!v.isPersonalJewelry : false,
       notes: String(v.notes || '').trim(),
@@ -13508,7 +13545,7 @@ const { money, pct, date: fmtDate, num } = __m["src/ui/format.js"];
 const { ACCOUNT_TYPES } = __m["src/core/constants.js"];
 const { currencyInfo, isCurrencyCode } = __m["src/core/currencies.js"];
 const { baseCurrency, convert, rateFor, sumInBase, currenciesInUse, fxStatus } = __m["src/core/fx.js"];
-const { resolveAccountBucket } = __m["src/domain/ledger.js"];
+const { resolveAccountBucket, activeGoalIds } = __m["src/domain/ledger.js"];
 const { openAccountForm, openReconcileForm } = __m["src/ui/forms/accountForm.js"];
 const { openTxForm } = __m["src/ui/forms/txForm.js"];
 
@@ -13529,6 +13566,7 @@ const view = {
     const inUse = currenciesInUse(state);
     const multi = inUse.length > 1;
     const goals = new Map(state.goals.map((g) => [g.id, g]));
+    const goalIds = activeGoalIds(state);
     const curOf = (a) => (isCurrencyCode(a.currency) ? a.currency : base);
     const bal = (a) => d.balances[a.id] || 0;
     const active = state.accounts.filter((a) => !a.archived);
@@ -13562,7 +13600,7 @@ const view = {
       const b = bal(a);
       const t = ACCOUNT_TYPES[a.type] || ACCOUNT_TYPES.other;
       const goal = a.goalId ? goals.get(a.goalId) : null;
-      const bucket = resolveAccountBucket(a);
+      const bucket = resolveAccountBucket(a, goalIds);
       const badges = [
         a.isEmergencyFund || bucket === 'emergency' ? badge('طوارئ', 'warning') : null,
         goal ? badge(`هدف «${goal.name}»`, 'gold') : null,
@@ -13602,7 +13640,7 @@ const view = {
     };
 
     const bucketSection = (bk) => {
-      const list = active.filter((a) => resolveAccountBucket(a) === bk.id);
+      const list = active.filter((a) => resolveAccountBucket(a, goalIds) === bk.id);
       let body;
       if (list.length) body = h('div.grid.accounts-grid', list.map(accountCard));
       else if (bk.id === 'emergency') {
@@ -14010,12 +14048,13 @@ const { buildZakatRecord } = __m["src/domain/zakat.js"];
 const { openZakatPayForm, openHawlForm } = __m["src/ui/forms/zakatForms.js"];
 const { openMetalPricesForm } = __m["src/ui/forms/investTxForm.js"];
 const { openTxForm } = __m["src/ui/forms/txForm.js"];
+const { openHoldingForm } = __m["src/ui/forms/holdingForm.js"];
 
 const GROUPS = [
   { kind: 'account', title: 'النقدية والحسابات', total: 'cash', icon: 'wallet' },
   { kind: 'holding', title: 'الاستثمارات', total: 'investments', icon: 'trendingUp' },
   { kind: 'receivable', title: 'فلوس ليك عند الناس', total: 'receivables', icon: 'handshake' },
-  { kind: 'deduction', title: 'ديون عليك (بتتخصم)', total: 'deductions', icon: 'minus', negative: true },
+  { kind: 'deduction', title: 'بيتخصم من الوعاء', total: 'deductions', icon: 'minus', negative: true },
 ];
 const STATUS = {
   not_set: { label: 'لسه ما اتحددش', tone: 'warning' },
@@ -14028,10 +14067,11 @@ const METHOD = [
   'الحول: سنة كاملة من يوم ما أموالك تبلغ النصاب. الزكاة بتتحسب على أموالك في يوم تمام الحول.',
   'بتدخل في الوعاء: كل النقدية في الحسابات، والاستثمارات بقيمتها السوقية مضروبة في نسبة الزكاة، والديون المرجو سدادها لك.',
   `الحُلي الشخصي: ${ZAKAT_JEWELRY_OPTIONS.exempt.note} ${ZAKAT_JEWELRY_OPTIONS.zakatable.note}`,
-  'الأسهم والصناديق: الأحوط 100%، ولك تخفضها لنسبة الأصول الزكوية في الشركة لو الاستثمار طويل الأجل.',
-  'العقار للسكن أو الإيجار لا زكاة في قيمته، والمعروض للبيع يُزكّى بقيمته كل حول.',
-  'الديون اللي عليك وتستحق خلال 12 شهر بتتخصم من الوعاء (حسب إعدادك).',
-  'الزكاة لا تجب إلا لو الصافي وصل للنصاب في يوم الحول.',
+  'الأسهم والصناديق: للمتاجرة بقيمتها السوقية، وللاقتناء طويل الأجل بحصتك من الأصول الزكوية للشركة (أو الأرباح الموزعة بس لو مفيش أصول زكوية)، و0% لو الشركة أو الصندوق بيخرج الزكاة عنك.',
+  'العقار: اللي اشتريته بنية التجارة (إعادة البيع والربح) بقيمته السوقية كل حول حتى لو لسه ما عرضتهوش للبيع. وللسكن أو الإيجار لا زكاة في قيمته، والزكاة في الإيجار اللي وفّرته بس.',
+  'الديون اللي عليك وتستحق خلال 12 شهر بتتخصم من الوعاء (حسب إعدادك)، ومعاها الأرصدة بالسالب وزكاة الحولات السابقة اللي لسه ما اتدفعتش (لو خصم الديون شغّال).',
+  'فلوس التطهير (فوائد ربوية وأرباح غير مشروعة) لسه ما اتخلصتش منها: مش ملكك فمفيهاش زكاة، وبتتخصم من الوعاء دايمًا، ولازم تخرجها كاملة في وجوه الخير.',
+  'النصاب بيتفحص في يوم تمام الحول: لو الصافي أقل منه مفيش زكاة عن الحول ده.',
 ];
 
 const sens = (text) => h('span.sensitive', text);
@@ -14145,7 +14185,7 @@ function breakdownCard(ctx, z) {
 
   const summary = h('div.zk-summary',
     kv('إجمالي الأموال الزكوية', amountText(t.gross, { currency: base, tone: 'neutral' })),
-    t.deductions > 0 ? kv('تخصم الديون', amountText(-t.deductions, { currency: base, tone: 'out' })) : null,
+    t.deductions > 0 ? kv('بيتخصم من الوعاء', amountText(-t.deductions, { currency: base, tone: 'out' })) : null,
     kv('الصافي', amountText(t.net, { currency: base, tone: 'neutral' })),
     z.nisab.missingPrice ? kv('مقارنة بالنصاب', badge('سعر الجرام ناقص', 'warning'))
       : kv('مقارنة بالنصاب', z.aboveNisab ? badge('فوق النصاب', 'success') : badge('تحت النصاب', 'neutral')));
@@ -14198,10 +14238,16 @@ function purificationCard(ctx, pur) {
   const perCurrency = byCur.length > 1
     ? h('div.zk-percur', byCur.filter(([, v]) => Number(v && v.remaining) > 0).map(([code, v]) =>
       h('div.row.row-between.small', h('span', currencyName(code)), amountText(v.remaining, { currency: code, tone: 'neutral' })))) : null;
-  const rows = pur.items.map((it) => h('div.zk-item', { dataset: { kind: it.kind } },
-    h('div.zk-item-main', h('div.zk-item-name', it.label), it.note ? h('div.zk-item-note', it.note) : null),
-    h('div.zk-item-end', amountText(it.amount, { currency: it.currency || base, tone: 'neutral' }),
-      it.pct < 100 ? h('div.zk-item-sub', `${pct(it.pct, 1)} من `, sens(money(it.base, { currency: it.currency || base }))) : null)));
+  const rows = pur.items.map((it) => {
+    const unknown = it.needsPct || it.pct === null || it.pct === undefined;
+    const holding = unknown && it.holdingId ? (ctx.state.holdings || []).find((x) => x.id === it.holdingId) : null;
+    return h('div.zk-item', { dataset: { kind: it.kind, ...(unknown ? { needsPct: 'true' } : {}) } },
+      h('div.zk-item-main', h('div.zk-item-name', it.label), it.note ? h('div.zk-item-note', it.note) : null,
+        unknown ? h('div.zk-item-note.strong', 'نسبة التطهير غير معروفة') : null,
+        unknown && holding ? button('حدّد النسبة', { variant: 'soft', size: 'sm', icon: 'edit', onClick: () => openHoldingForm(ctx, { holding }) }) : null),
+      unknown ? null : h('div.zk-item-end', amountText(it.amount, { currency: it.currency || base, tone: 'neutral' }),
+        it.pct < 100 ? h('div.zk-item-sub', `${pct(it.pct, 1)} من `, sens(money(it.base, { currency: it.currency || base }))) : null));
+  });
   return card({
     title: 'التطهير', subtitle: 'فوائد ربوية وجزء الأرباح غير المشروع', icon: 'shield', cls: 'zk-card zk-purify',
     children: h('div.stack',
@@ -15626,22 +15672,23 @@ function zakat(ctx) {
     nisab?.missingPrice ? alertBox({ tone: 'warning', message: 'ادخل سعر جرام الذهب أو الفضة عشان يظهر لك النصاب والزكاة بدقة.', action: { label: 'حدّث الأسعار', onClick: () => ctx.navigate('zakat') } }) : null,
     sub('الحول'),
     p(`الأصل في الحول إنه بالسنة الهجرية، والنسبة ${pct(ZAKAT_RATE_HIJRI, 1)}. ومن يحسب بالسنة الميلادية يزيد النسبة لـ ${pct(ZAKAT_RATE_GREGORIAN, 3)} عشان السنة الميلادية أطول بحوالي 11 يومًا. الاختيار بتاعك في الإعدادات (دلوقتي: ${gregorian ? 'ميلادي' : 'هجري'}).`),
+    p('وفي الحول رأيان: الحنفية (وده اللي بيمشي عليه ميزان) يشترطون كمال النصاب في أول الحول وآخره، فلو نزل في نص السنة وفضل الحول شغّال. وجمهور الفقهاء يرون إن الحول بينقطع لو المال نزل عن النصاب أثناء السنة، ويبدأ من جديد لما يبلغه تاني. ولو بتتبع رأي الجمهور، عدّل تاريخ بداية الحول بنفسك.'),
     sub('يدخل في الوعاء'),
     checklist([
       'النقد في البنك والبيت والمحافظ الإلكترونية، والعملات الأجنبية.',
       'الذهب والفضة المدخرين أو للتجارة، بسعر السوق يوم الحول.',
-      'الأسهم والصناديق: بنسبة الأصول الزكوية اللي تحددها لكل استثمار (الافتراضي 100% للقيمة السوقية).',
+      'الأسهم والصناديق: لو للمتاجرة (تبيع قريبًا) فبقيمتها السوقية. ولو للاقتناء طويل الأجل فبما يقابل حصتك من الأصول الزكوية للشركة (النقد والبضاعة والديون المرجوة) حسب قراري مجمع الفقه الإسلامي 28 (3/4) و120 (3/13)، أو في الأرباح الموزعة فقط لو الشركة ما عندهاش أصول زكوية. ولو الشركة أو الصندوق بيخرج الزكاة عنك فالنسبة 0%.',
       'الديون اللي ليك عند الناس لو مرجو السداد.',
-      'العقار المعروض للبيع (للتجارة) بقيمته السوقية.',
+      'العقار اللي اشتريته بنية التجارة (تبيعه وتكسب منه) بقيمته السوقية، حتى لو لسه ما عرضتهوش للبيع.',
     ]),
     sub('لا يدخل في الوعاء'),
     checklist([
       'بيتك اللي ساكن فيه وسيارتك للاستعمال الشخصي.',
-      'العقار المؤجَّر نفسه: الزكاة في الإيجار اللي تدخره بس.',
+      'البيت اللي للسكن أو العقار المؤجَّر (ما اشتريتوش بنية التجارة): مفيش زكاة في قيمته، والزكاة في الإيجار اللي وفّرته بس.',
       'دين غير مرجو السداد، لحد ما تقبضه.',
     ], { tone: 'muted' }),
     sub('خصم الديون'),
-    p('الديون اللي عليك وتستحق خلال السنة بتتخصم من الوعاء قبل حساب الزكاة (ده اختيار في الإعدادات). الأقساط اللي بعد سنة ما بتتخصمش هذا العام.'),
+    p('الديون اللي عليك وتستحق خلال السنة بتتخصم من الوعاء قبل حساب الزكاة (ده اختيار في الإعدادات). الأقساط اللي بعد سنة ما بتتخصمش هذا العام. وكمان بيتخصم الرصيد بالسالب في الحسابات وزكاة الحولات السابقة اللي لسه ما خرجتهاش. أما فلوس التطهير (فوائد ربوية وأرباح غير مشروعة) فهي مش ملكك فمفيهاش زكاة وبتتخصم دايمًا.'),
     sub('الحُلي الشخصي: خلاف معتبر'),
     p('جمهور الفقهاء (المالكية والشافعية والحنابلة): لا زكاة في الحُلي المباح المعدّ للاستعمال المعتاد. الحنفية: تجب الزكاة فيه إذا بلغ النصاب. الرأيان لهما أدلتهما.'),
     alertBox({ tone: 'info', title: 'اختيارك الحالي', message: `${jewelry.label}. ميزان بيمشي على اختيارك وتقدر تغيّره من الإعدادات.` }),
@@ -19981,7 +20028,7 @@ function startApp({ store, root, claude: claudeOpt } = {}) {
 
   function renderError(v, err) {
     console.error(err);
-    return h('div.page',
+    return h('div.page.view-error',
       pageHeader({ title: v.title || APP_NAME }),
       alertBox({ tone: 'danger', title: 'حصلت مشكلة', message: MSG_VIEW_ERROR, action: button('رجوع للرئيسية', { variant: 'primary', onClick: () => navigate('dashboard') }) }));
   }
@@ -20090,7 +20137,8 @@ __m["src/data/dbstorage.js"] = (function () {
 // grace period (garbage collection), so readers and concurrent writers that still use them are not disturbed.
 //
 // Never writes during load(), from a snapshot callback, or with unchanged content. One write at a time (each awaited).
-// Every db call is time-boxed.
+// Every db call is time-boxed. Data stored in format 1 (the layout before this one) is still read; the next save
+// rewrites it in format 2.
 
 const PROFILE_FORMAT = 2;
 const DOC_MAX_BYTES = 200000; // size threshold of one part
@@ -20188,6 +20236,7 @@ const SEGMENT_RE = /^[A-Za-z0-9_\-.~:@+]+$/;
 const validSegment = (s) => typeof s === 'string' && s.length > 0 && s.length <= 500 && SEGMENT_RE.test(s) && s !== '.' && s !== '..';
 
 const MONTH_RE = /^\d{4}-\d{2}/;
+const LEGACY_TX_ID = /^(\d{4}-\d{2}|unknown)(_\d+)?$/; // a month doc id of format 1
 const monthOfTx = (tx) => (tx && typeof tx.date === 'string' && MONTH_RE.test(tx.date) ? tx.date.slice(0, 7) : 'unknown');
 
 function txOrder(a, b) {
@@ -20456,14 +20505,19 @@ async function openDbStorage({
     return clone(body.items);
   }
 
-  /** One pass: the profile, then the data docs. -> { empty: true } | { profile, parts, missing, cache, listed } */
+  /**
+   * One pass: the profile, then the data docs.
+   * -> { empty: true } | { profile, parts, missing, cache, listed } | { legacy: true, key, profile, parts } (format 1)
+   */
   async function readOnce() {
     const pSnap = await read(() => profileRef.get());
     if (!pSnap.exists) {
       if (confirmed(pSnap)) return { empty: true };
       throw transientError(MSG.cache); // never report "nothing stored" unless the server said so
     }
-    const profile = checkProfile(pSnap.data());
+    const raw = pSnap.data();
+    if (isObj(raw) && raw.app === 'mizan' && raw.format === 1) return readLegacy(pSnap);
+    const profile = checkProfile(raw);
     const qSnap = await read(() => dataCol.get());
     let cache = !confirmed(pSnap) || !confirmed(qSnap);
     const found = new Map();
@@ -20487,6 +20541,40 @@ async function openDbStorage({
       else missing.push(part);
     }
     return { profile, parts, missing, cache, listed };
+  }
+
+  /**
+   * Format 1, the layout before copy-on-write (profile with budgets and docs: id -> savedAt; entity docs P/<name>; months in
+   * P/lists/tx/<YYYY-MM[_n]>), read the way that adapter read it: only the docs its profile lists. This keeps data stored
+   * with it from being stranded; the next save writes every part in format 2. The old docs stay until clear().
+   */
+  async function readLegacy(pSnap) {
+    const data = pSnap.data();
+    const ok = Number.isFinite(data.schemaVersion) && isObj(data.meta) && isObj(data.settings) && isObj(data.budgets)
+      && typeof data.savedAt === 'string' && (data.docs === undefined || isObj(data.docs));
+    if (!ok) throw corruptError(data);
+    const listedIds = Object.keys(data.docs || {});
+    const names = ENTITY_DOCS.filter((name) => listedIds.includes(name));
+    const months = listedIds.filter((id) => id.startsWith('tx:'));
+    if (months.some((id) => !LEGACY_TX_ID.test(id.slice(3)))) throw corruptError(data);
+    const snaps = await inBatches(names, 8, (name) => read(() => db.doc(`${P}/${name}`).get()));
+    const txSnap = await read(() => db.collection(`${P}/lists/tx`).get());
+    let cache = !confirmed(pSnap) || !confirmed(txSnap) || snaps.some((s) => !confirmed(s));
+    const parts = new Map([['budgets', checkPart('budgets', { items: budgetItems(data.budgets) })]]);
+    let missing = false;
+    snaps.forEach((s, i) => {
+      if (s.exists) parts.set(names[i], checkPart(names[i], s.data()));
+      else missing = true;
+    });
+    const tx = new Map((txSnap.docs || []).filter((d) => d.exists).map((d) => [d.id, d]));
+    for (const id of months) {
+      const d = tx.get(id.slice(3));
+      if (d) parts.set(id, checkPart(id, d.data()));
+      else missing = true;
+    }
+    if (missing && cache) throw transientError(MSG.cache); // do not invent empty lists from a stale cache
+    const profile = { schemaVersion: data.schemaVersion, meta: clone(data.meta), settings: clone(data.settings), savedAt: data.savedAt };
+    return { legacy: true, key: profileKey(data), profile, parts };
   }
 
   /** Records which listed docs no profile points to; they are deleted once their grace period is over. */
@@ -20526,6 +20614,11 @@ async function openDbStorage({
       const pass = await readOnce();
       if (isCancelled()) return undefined;
       if (pass.empty) { adoptLoaded(null); return null; }
+      if (pass.legacy) { // nothing of format 1 can be reused: the next save writes every part and a format-2 profile
+        pendingCommit = null;
+        base = { ...emptyBase(), key: pass.key, savedAt: pass.profile.savedAt };
+        return assembleState(pass);
+      }
       if (!pass.missing.length) {
         adoptLoaded(pass);
         return assembleState({ profile: pass.profile, parts: pass.parts });
@@ -22044,28 +22137,30 @@ function createInboxProcessor({
       if (r.kind === 'busy') { scheduleWake(r.until - nowMs() + 50); more = false; break; }
       if (r.kind === 'error') { failed = true; break; }
       const built = buildRequest(r.data);
-      if (!built.error) { ready.push({ c, r, action: built.action }); continue; }
-      dropJob(c.job); // refused as it stands: only its final status remains to be written
-      forget(c.id);
-      jobs.set(c.id, { id: c.id, data: r.data, fp: r.fp, outcome: { status: 'rejected', error: built.error }, persisted: true });
-      rejected.push({ ...entryOf(c.id, r.data, null), error: built.error });
+      ready.push({ c, r, action: built.action || null, error: built.error || null });
     }
 
-    // 2. claim and confirm; requests after one we could not claim wait for the next pass (order)
+    // 2. claim and confirm; requests after one we could not claim wait for the next pass (order). A refused request
+    //    is claimed too, so a correction Claude writes meanwhile is judged instead of being stamped 'rejected'.
     const claims = await Promise.all(ready.map(async (x) => {
       const job = takeJob(x.c, x.r, x.action);
-      return { job, res: await claim(job) };
+      return { job, error: x.error, res: await claim(job) };
     }));
     if (!active()) return 'stopped';
     const batch = [];
     let open = true;
-    for (const { job, res } of claims) {
+    for (const { job, error, res } of claims) {
+      if (res.result === 'ok' && error) { // refused as it stands: only its final status remains to be written
+        job.outcome = { status: 'rejected', error, resultId: null };
+        job.persisted = true;
+        rejected.push({ ...entryOf(job.id, job.data, null), error });
+        continue;
+      }
       if (res.result === 'ok') { if (open) batch.push(job); else more = true; continue; }
       if (res.result === 'gone' || res.result === 'lost') { dropJob(job); forget(job.id); continue; }
-      if (res.result === 'changed') requeue({ id: job.id, job }, res.data);
+      if (res.result === 'changed') { requeue({ id: job.id, job }, res.data); more = true; }
       else failed = true; // the job stays: its claim is written again on the next pass
-      open = false;
-      more = true;
+      if (!error) { open = false; more = true; } // a refused request changes nothing: it never holds back later ones
     }
 
     // 3. apply, save, report, then write the outcomes

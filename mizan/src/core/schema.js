@@ -6,6 +6,8 @@ import {
   ASSET_CLASSES, UNITS, PRICE_SOURCES, SHARIA_STATUS, DEBT_DIRECTIONS, DEBT_KINDS,
   RECURRING_FREQUENCIES, LIQUIDITY_LEVELS, RISK_PROFILES,
 } from './constants.js';
+import { FX_PIVOT, isCurrencyCode } from './currencies.js';
+import { itemCurrency, isValidRateEntry, cleanRates } from './fx.js';
 import { isValidISO, isValidMonthKey } from './dates.js';
 
 export { SCHEMA_VERSION };
@@ -20,19 +22,34 @@ const COLLECTIONS = ['accounts', 'categories', 'transactions', 'holdings', 'recu
 const clone = (v) => JSON.parse(JSON.stringify(v));
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isInt = (v) => Number.isSafeInteger(v);
+const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const str = (v, d = '') => (v === undefined || v === null ? d : String(v).trim());
 const intOr = (v, d) => (Number.isSafeInteger(v) ? v : d);
 const numOr = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
 const isoOr = (v, d) => (isValidISO(v) ? v : d);
 const pick = (v, allowed, d) => (Object.prototype.hasOwnProperty.call(allowed, v) ? v : d);
+const currencyOr = (v, d) => (isCurrencyCode(v) ? v : d);
+/** Asset classes whose purification percentage is unknown (null) until the user enters one (SPEC §6.3). */
+const PURIFICATION_UNKNOWN_BY_DEFAULT = new Set(['stock', 'equity_fund']);
 
-/** env = { uid: (prefix) => string, now: ISO timestamp, today: ISO date } */
+/**
+ * The default currency of new entities: env.currency, else env.settings.currency (the base currency), else EGP.
+ * The reducer passes the base currency so a new account/holding/debt/goal/record is in it unless told otherwise.
+ */
+function envCurrency(env) {
+  if (isCurrencyCode(env && env.currency)) return env.currency;
+  if (isCurrencyCode(env && env.settings && env.settings.currency)) return env.settings.currency;
+  return FX_PIVOT;
+}
+
+/** env = { uid: (prefix) => string, now: ISO timestamp, today: ISO date, currency?: base currency code } */
 function envDefaults(env = {}) {
   const now = env.now || new Date().toISOString();
   return {
     uid: env.uid || ((p) => `${p}_${Math.random().toString(36).slice(2, 10)}`),
     now,
     today: env.today || now.slice(0, 10),
+    currency: envCurrency(env),
   };
 }
 
@@ -67,6 +84,7 @@ export function makeAccount(data = {}, env) {
     id: data.id || e.uid('acc'),
     name: str(data.name) || ACCOUNT_TYPES[type].label,
     type,
+    currency: currencyOr(data.currency, e.currency), // openingBalance and the balance are in it
     openingBalance: intOr(data.openingBalance, 0),
     openingDate: isoOr(data.openingDate, e.today),
     expectedReturnPct: type === 'savings' ? numOr(data.expectedReturnPct, null) : null,
@@ -95,7 +113,11 @@ export function makeCategory(data = {}, env) {
   };
 }
 
-/** Keeps only the fields that are meaningful for the transaction type. */
+/**
+ * Keeps only the fields that are meaningful for the transaction type. `amount` is in the currency of accountId;
+ * a transfer keeps `toAmount` (a positive integer, in the currency of toAccountId) when given: the reducer requires
+ * it between accounts of different currencies and strips it between accounts of the same currency.
+ */
 export function makeTransaction(data = {}, env) {
   const e = envDefaults(env);
   const type = pick(data.type, TX_TYPES, 'expense');
@@ -110,7 +132,10 @@ export function makeTransaction(data = {}, env) {
     updatedAt: e.now,
   };
   if (type === 'income' || type === 'expense') tx.categoryId = data.categoryId || null;
-  if (type === 'transfer') tx.toAccountId = data.toAccountId || null;
+  if (type === 'transfer') {
+    tx.toAccountId = data.toAccountId || null;
+    if (isInt(data.toAmount) && data.toAmount > 0) tx.toAmount = data.toAmount;
+  }
   if (type === 'buy' || type === 'sell' || type === 'profit') tx.holdingId = data.holdingId || null;
   if (type === 'buy' || type === 'sell') tx.quantity = numOr(data.quantity, 0);
   if (TX_TYPES[type].needsDebt) tx.debtId = data.debtId || null;
@@ -123,16 +148,23 @@ export function makeTransaction(data = {}, env) {
   return tx;
 }
 
+/**
+ * purificationPct: a number 0-100, or null = unknown (not a declared 0%): stocks and equity funds start unknown
+ * unless a value is given, so the purification engine asks for it (needsPct) instead of assuming nothing is due.
+ * Unit 'egp' (the old name) becomes 'money'. price, prices[] and openingCost are in the holding currency.
+ */
 export function makeHolding(data = {}, env) {
   const e = envDefaults(env);
   const assetClass = pick(data.assetClass, ASSET_CLASSES, 'other');
   const cls = ASSET_CLASSES[assetClass];
+  const purificationDefault = PURIFICATION_UNKNOWN_BY_DEFAULT.has(assetClass) ? null : 0;
   return {
     id: data.id || e.uid('hld'),
     name: str(data.name) || cls.label,
     assetClass,
     institution: str(data.institution),
-    unit: pick(data.unit, UNITS, cls.unit),
+    currency: currencyOr(data.currency, e.currency),
+    unit: data.unit === 'egp' ? 'money' : pick(data.unit, UNITS, cls.unit),
     karat: assetClass === 'gold' ? (pick(String(data.karat), { 24: 1, 21: 1, 18: 1 }, null) ? Number(data.karat) : null) : null,
     openingQuantity: Math.max(0, numOr(data.openingQuantity, 0)),
     openingCost: Math.max(0, intOr(data.openingCost, 0)),
@@ -147,7 +179,7 @@ export function makeHolding(data = {}, env) {
     bucket: data.bucket === 'emergency' || data.bucket === 'long' ? data.bucket : null,
     goalId: data.goalId || null,
     shariaStatus: pick(data.shariaStatus, SHARIA_STATUS, cls.status),
-    purificationPct: Math.min(100, Math.max(0, numOr(data.purificationPct, 0))),
+    purificationPct: isNum(data.purificationPct) ? Math.min(100, Math.max(0, data.purificationPct)) : purificationDefault,
     zakatablePct: Math.min(100, Math.max(0, numOr(data.zakatablePct, cls.zakatablePct))),
     isPersonalJewelry: assetClass === 'gold' || assetClass === 'silver' ? !!data.isPersonalJewelry : false,
     notes: str(data.notes),
@@ -162,6 +194,7 @@ export function makeGoal(data = {}, env) {
     id: data.id || e.uid('goal'),
     name: str(data.name) || 'هدف',
     icon: data.icon || '🎯',
+    currency: currencyOr(data.currency, e.currency), // targetAmount is in it
     targetAmount: Math.max(0, intOr(data.targetAmount, 0)),
     targetDate: isoOr(data.targetDate, null),
     priority: [1, 2, 3].includes(data.priority) ? data.priority : 2,
@@ -179,6 +212,7 @@ export function makeDebt(data = {}, env) {
     direction,
     person: str(data.person) || 'شخص',
     kind: pick(data.kind, DEBT_KINDS, 'qard'),
+    currency: currencyOr(data.currency, e.currency), // openingAmount and installments are in it
     openingAmount: Math.max(0, intOr(data.openingAmount, 0)), // principal NOT recorded as a cash transaction
     date: isoOr(data.date, e.today),
     dueDate: isoOr(data.dueDate, null),
@@ -195,22 +229,29 @@ export function makeDebt(data = {}, env) {
   };
 }
 
+/**
+ * Template amounts are in the currency of the template account. A transfer template keeps `toAmount` (in the
+ * currency of toAccountId) when given; a cross-currency one may omit it (posting converts at the posting date).
+ */
 export function makeRecurring(data = {}, env) {
   const e = envDefaults(env);
   const t = isObj(data.template) ? data.template : {};
   const startDate = isoOr(data.startDate, e.today);
+  const type = ['income', 'expense', 'transfer', 'charity', 'zakat', 'repay_out'].includes(t.type) ? t.type : 'expense';
+  const template = {
+    type,
+    amount: Math.max(0, intOr(t.amount, 0)),
+    accountId: t.accountId || null,
+    toAccountId: t.toAccountId || null,
+    categoryId: t.categoryId || null,
+    debtId: t.debtId || null,
+    note: str(t.note),
+  };
+  if (type === 'transfer' && isInt(t.toAmount) && t.toAmount > 0) template.toAmount = t.toAmount;
   return {
     id: data.id || e.uid('rec'),
     name: str(data.name),
-    template: {
-      type: ['income', 'expense', 'transfer', 'charity', 'zakat', 'repay_out'].includes(t.type) ? t.type : 'expense',
-      amount: Math.max(0, intOr(t.amount, 0)),
-      accountId: t.accountId || null,
-      toAccountId: t.toAccountId || null,
-      categoryId: t.categoryId || null,
-      debtId: t.debtId || null,
-      note: str(t.note),
-    },
+    template,
     frequency: pick(data.frequency, RECURRING_FREQUENCIES, 'monthly'),
     interval: Math.max(1, intOr(data.interval, 1)),
     startDate,
@@ -229,6 +270,7 @@ export function makeZakatRecord(data = {}, env) {
     hawlStart: isoOr(data.hawlStart, null),
     hawlEnd: isoOr(data.hawlEnd, e.today), // the due date; zakat payments reference it via tx.hawlKey
     calculatedAt: data.calculatedAt || e.now,
+    currency: currencyOr(data.currency, e.currency), // the base currency when it was made; every amount is in it
     nisab: intOr(data.nisab, 0),
     rate: numOr(data.rate, 2.5),
     zakatable: intOr(data.zakatable, 0),
@@ -240,10 +282,12 @@ export function makeZakatRecord(data = {}, env) {
   };
 }
 
-export function makeSnapshot(data = {}) {
+/** Amounts in `currency` (the base currency when the snapshot was made; default env currency, else EGP). */
+export function makeSnapshot(data = {}, env) {
   return {
     month: isValidMonthKey(data.month) ? data.month : String(data.date || '').slice(0, 7),
     date: isoOr(data.date, null),
+    currency: currencyOr(data.currency, envCurrency(env)),
     netWorth: intOr(data.netWorth, 0),
     cash: intOr(data.cash, 0),
     investments: intOr(data.investments, 0),
@@ -256,6 +300,17 @@ export function makeSnapshot(data = {}) {
 // Migration: upgrade any older/partial state to the current shape.
 // ---------------------------------------------------------------------------
 
+/** Collections whose items carry a `currency` (SPEC §13.2). */
+const CURRENCY_COLLECTIONS = ['accounts', 'holdings', 'debts', 'goals', 'zakatRecords', 'snapshots'];
+
+/**
+ * Idempotent upgrade of any older/partial state to the current shape (also run on every load).
+ * Version 2 (currencies): settings.currency becomes a valid code (else EGP) and is the base currency; every
+ * account, holding, debt, goal, zakat record and snapshot without a currency gets the base currency (all data from
+ * before currencies existed is in it); settings.fxRates is cleaned (default []) and settings.metalPricesCurrency
+ * defaults to EGP; holding unit 'egp' becomes 'money'. A currency that is present but invalid is left for
+ * validateState to report.
+ */
 export function migrate(raw) {
   if (!isObj(raw)) throw new Error('البيانات غير صالحة');
   const version = Number.isInteger(raw.schemaVersion) ? raw.schemaVersion : 1;
@@ -271,9 +326,19 @@ export function migrate(raw) {
   };
   out.settings.expectedReturns = { ...DEFAULT_SETTINGS.expectedReturns, ...(isObj(s.settings?.expectedReturns) ? s.settings.expectedReturns : {}) };
   out.settings.metalPrices = { ...DEFAULT_SETTINGS.metalPrices, ...(isObj(s.settings?.metalPrices) ? s.settings.metalPrices : {}) };
+  out.settings.currency = currencyOr(out.settings.currency, FX_PIVOT);
+  out.settings.metalPricesCurrency = currencyOr(out.settings.metalPricesCurrency, FX_PIVOT);
+  out.settings.fxRates = cleanRates(out.settings.fxRates);
   for (const c of COLLECTIONS) out[c] = Array.isArray(s[c]) ? s[c] : [];
   out.budgets = isObj(s.budgets) ? s.budgets : { default: {} };
   if (!isObj(out.budgets.default)) out.budgets.default = {};
+  const baseCode = out.settings.currency;
+  for (const c of CURRENCY_COLLECTIONS) {
+    for (const item of out[c]) {
+      if (isObj(item) && (item.currency === undefined || item.currency === null)) item.currency = baseCode;
+    }
+  }
+  for (const h of out.holdings) if (isObj(h) && h.unit === 'egp') h.unit = 'money';
   // make sure every system category exists (older backups, or deleted by mistake)
   const ids = new Set(out.categories.map((c) => c.id));
   for (const c of DEFAULT_CATEGORIES) if (!ids.has(c.id)) out.categories.push(makeCategory({ ...c, system: true }));
@@ -284,7 +349,6 @@ export function migrate(raw) {
 // Settings validation (shared by the reducer's settings/update and validateState)
 // ---------------------------------------------------------------------------
 
-const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const hasText = (v) => typeof v === 'string' && v.trim().length > 0;
 const inRange = (v, lo, hi) => isNum(v) && v >= lo && v <= hi;
 
@@ -323,7 +387,12 @@ export function settingsPatchErrors(patch, { strictKeys = true } = {}) {
     if (has(k) && !(isInt(patch[k]) && patch[k] >= 0 && patch[k] <= MAX_MINOR)) bad(k, 'المبلغ لازم يكون رقم صحيح لا يقل عن صفر');
   }
   for (const k of BOOL_KEYS) if (has(k) && typeof patch[k] !== 'boolean') bad(k, 'القيمة لازم تكون صح أو غلط');
-  if (has('currency') && !hasText(patch.currency)) bad('currency', 'العملة غير صحيحة');
+  if (has('currency') && !isCurrencyCode(patch.currency)) bad('currency', 'العملة الأساسية غير معروفة');
+  if (has('metalPricesCurrency') && !isCurrencyCode(patch.metalPricesCurrency)) bad('metalPricesCurrency', 'عملة أسعار المعادن غير معروفة');
+  if (has('fxRates')) {
+    if (!Array.isArray(patch.fxRates)) bad('fxRates', 'أسعار الصرف المحفوظة غير صحيحة');
+    else patch.fxRates.forEach((e, i) => { if (!isValidRateEntry(e)) bad(`fxRates[${i}]`, 'سعر صرف محفوظ غير صحيح'); });
+  }
   if (has('emergencyMonths') && !inRange(patch.emergencyMonths, 0, 24)) bad('emergencyMonths', 'عدد شهور الطوارئ لازم يكون بين 0 و24');
   if (has('payday') && !(isInt(patch.payday) && patch.payday >= 0 && patch.payday <= 31)) bad('payday', 'يوم الراتب لازم يكون بين 0 و31');
   if (has('avgMonthsWindow') && !(isInt(patch.avgMonthsWindow) && patch.avgMonthsWindow >= 1 && patch.avgMonthsWindow <= 24)) {
@@ -389,9 +458,61 @@ function cmpDateCreated(a, b) {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
+// ---------------------------------------------------------------------------
+// Currency rules of transactions (SPEC §13.2). A broken rule makes balances wrong but must never lock the
+// app: validateState reports it as a ledger-consistency error (ledger: true), tolerated on load like the others.
+// ---------------------------------------------------------------------------
+
+const TX_CURRENCY_MESSAGES = {
+  transfer_to_amount_missing: 'التحويل بين حسابين بعملتين مختلفتين محتاج المبلغ اللي وصل بعملة الحساب التاني',
+  transfer_to_amount_mismatch: 'التحويل بين حسابين بنفس العملة لازم المبلغ اللي وصل يساوي المبلغ المحوَّل',
+  holding_currency: 'الحساب بعملة مختلفة عن عملة الاستثمار، حوّل الفلوس لحساب بنفس العملة الأول',
+  debt_currency: 'الحساب بعملة مختلفة عن عملة الدين، حوّل الفلوس لحساب بنفس العملة الأول',
+};
+
+const indexItems = (list) => new Map((Array.isArray(list) ? list : []).filter(isObj).map((x) => [x.id, x]));
+
 /**
- * { holdings: [id], debts: [id] } of entities whose ledger is inconsistent. Holdings are replayed
- * chronologically (within a day, buys count before sells, as the sell check does).
+ * The SPEC §13.2 currency rule a transaction breaks, or null. Returns { code, field, message } (Arabic message):
+ *   transfer_to_amount_missing   accounts in different currencies and no valid toAmount   (field 'toAmount')
+ *   transfer_to_amount_mismatch  same currency and a toAmount different from amount       (field 'toAmount')
+ *   holding_currency             buy/sell/profit from an account in another currency      (field 'accountId')
+ *   debt_currency                lend/borrow/repay from an account in another currency    (field 'accountId')
+ * income, expense, zakat, charity and adjust may use any account. An entity without a currency is in the base
+ * currency; unknown references are not checked here. `lookup` (optional, for bulk checks) =
+ * { accounts, holdings, debts }: Maps of id -> entity.
+ */
+export function txCurrencyIssue(state, tx, lookup = null) {
+  if (!isObj(tx) || !isObj(state)) return null;
+  const settings = state.settings;
+  const find = (coll, id) => (lookup ? lookup[coll].get(id) : indexItems(state[coll]).get(id));
+  const issue = (code, field) => ({ code, field, message: TX_CURRENCY_MESSAGES[code] });
+  const account = find('accounts', tx.accountId);
+  if (!account) return null;
+  const cur = itemCurrency(account, settings);
+  const def = TX_TYPES[tx.type];
+  if (tx.type === 'transfer') {
+    const to = find('accounts', tx.toAccountId);
+    if (!to) return null;
+    const hasTo = isInt(tx.toAmount) && tx.toAmount > 0;
+    if (itemCurrency(to, settings) !== cur) return hasTo ? null : issue('transfer_to_amount_missing', 'toAmount');
+    return hasTo && tx.toAmount !== tx.amount ? issue('transfer_to_amount_mismatch', 'toAmount') : null;
+  }
+  if (def && def.needsHolding) {
+    const h = find('holdings', tx.holdingId);
+    return h && itemCurrency(h, settings) !== cur ? issue('holding_currency', 'accountId') : null;
+  }
+  if (def && def.needsDebt) {
+    const d = find('debts', tx.debtId);
+    return d && itemCurrency(d, settings) !== cur ? issue('debt_currency', 'accountId') : null;
+  }
+  return null;
+}
+
+/**
+ * { holdings: [id], debts: [id], currency: [txId] } of what makes the ledger inconsistent. Holdings are replayed
+ * chronologically (within a day, buys count before sells, as the sell check does); `currency` lists the
+ * transactions that break a currency rule (txCurrencyIssue).
  */
 export function ledgerViolations(state) {
   const holdings = [];
@@ -428,18 +549,25 @@ export function ledgerViolations(state) {
     if (bad) holdings.push(h.id);
   }
   for (const [id, outstanding] of debtTotals) if (outstanding < 0) debts.push(id);
-  return { holdings, debts };
+  const lookup = { accounts: indexItems(state.accounts), holdings: indexItems(state.holdings), debts: indexItems(state.debts) };
+  const currency = [];
+  for (const t of state.transactions || []) if (txCurrencyIssue(state, t, lookup)) currency.push(t.id);
+  return { holdings, debts, currency };
 }
 
 // ---------------------------------------------------------------------------
 // Validation (used when importing a backup and when loading stored data). Returns Arabic messages.
 // errors are fatal; warnings are tolerated. Errors about the consistency of the ledger (selling more
-// than held, repaying more than owed) carry `ledger: true` so callers can treat legacy data leniently.
+// than held, repaying more than owed, a transaction that breaks a currency rule) carry `ledger: true` so
+// callers can treat legacy data leniently; currency-rule errors also carry `currency: true`.
+// A missing entity currency means the base currency (migrate fills it); a present one must be a known code.
 // ---------------------------------------------------------------------------
 
 const TX_DEBT_DIRECTION = { lend: 'owed_to_me', repay_in: 'owed_to_me', borrow: 'i_owe', repay_out: 'i_owe' };
 const isMonth = (m) => m === 'default' || isValidMonthKey(m);
 const optISO = (v) => v === null || v === undefined || isValidISO(v);
+const badCurrency = (v) => v !== undefined && !isCurrencyCode(v);
+const isAmount = (v) => isInt(v) && v > 0 && v <= MAX_MINOR;
 
 export function validateState(state) {
   const errors = [];
@@ -474,6 +602,7 @@ export function validateState(state) {
     const p = `accounts[${i}]`;
     if (!hasText(a.name)) err(`${p}.name`, 'اسم الحساب مطلوب');
     if (!ACCOUNT_TYPES[a.type]) err(`${p}.type`, 'نوع حساب غير معروف');
+    if (badCurrency(a.currency)) err(`${p}.currency`, 'عملة الحساب غير معروفة');
     if (!isInt(a.openingBalance) || Math.abs(a.openingBalance) > MAX_MINOR) err(`${p}.openingBalance`, 'رصيد افتتاحي غير صحيح');
     if (!isValidISO(a.openingDate)) warn(`${p}.openingDate`, 'تاريخ افتتاح غير صحيح');
     if (a.expectedReturnPct !== null && a.expectedReturnPct !== undefined && !inRange(a.expectedReturnPct, 0, 100)) {
@@ -491,6 +620,7 @@ export function validateState(state) {
     const p = `holdings[${i}]`;
     if (!hasText(h.name)) err(`${p}.name`, 'اسم الاستثمار مطلوب');
     if (!ASSET_CLASSES[h.assetClass]) err(`${p}.assetClass`, 'نوع استثمار غير معروف');
+    if (badCurrency(h.currency)) err(`${p}.currency`, 'عملة الاستثمار غير معروفة');
     if (!inRange(h.openingQuantity, 0, MAX_QUANTITY)) err(`${p}.openingQuantity`, 'كمية افتتاحية غير صحيحة');
     if (!isInt(h.openingCost) || h.openingCost < 0 || h.openingCost > MAX_MINOR) err(`${p}.openingCost`, 'تكلفة افتتاحية غير صحيحة');
     if (h.price !== undefined && !inRange(h.price, 0, MAX_MINOR)) err(`${p}.price`, 'سعر غير صحيح');
@@ -502,9 +632,11 @@ export function validateState(state) {
     if (h.liquidity !== undefined && !LIQUIDITY_LEVELS[h.liquidity]) err(`${p}.liquidity`, 'مستوى سيولة غير معروف');
     if (h.shariaStatus !== undefined && !SHARIA_STATUS[h.shariaStatus]) err(`${p}.shariaStatus`, 'حالة شرعية غير معروفة');
     if (h.priceSource !== undefined && !PRICE_SOURCES[h.priceSource]) err(`${p}.priceSource`, 'مصدر سعر غير معروف');
-    for (const k of ['purificationPct', 'zakatablePct']) {
-      if (h[k] !== undefined && !inRange(h[k], 0, 100)) err(`${p}.${k}`, 'النسبة لازم تكون بين 0 و100');
+    // purificationPct null = unknown (not a declared 0%): the purification engine asks for it
+    if (h.purificationPct !== undefined && h.purificationPct !== null && !inRange(h.purificationPct, 0, 100)) {
+      err(`${p}.purificationPct`, 'النسبة لازم تكون بين 0 و100');
     }
+    if (h.zakatablePct !== undefined && !inRange(h.zakatablePct, 0, 100)) err(`${p}.zakatablePct`, 'النسبة لازم تكون بين 0 و100');
     if (h.expectedReturnPct !== null && h.expectedReturnPct !== undefined && !inRange(h.expectedReturnPct, 0, 100)) {
       err(`${p}.expectedReturnPct`, 'نسبة العائد المتوقع غير صحيحة');
     }
@@ -520,6 +652,10 @@ export function validateState(state) {
     if (!idSets.accounts.has(t.accountId)) err(`${p}.accountId`, 'المعاملة مرتبطة بحساب غير موجود');
     if (t.type === 'transfer' && (!idSets.accounts.has(t.toAccountId) || t.toAccountId === t.accountId)) {
       err(`${p}.toAccountId`, 'حساب التحويل غير صحيح');
+    }
+    if (t.toAmount !== undefined && t.toAmount !== null) {
+      if (t.type !== 'transfer') warn(`${p}.toAmount`, 'مبلغ مستلم على معاملة مش تحويل، ومش بيتحسب');
+      else if (!isAmount(t.toAmount)) err(`${p}.toAmount`, 'المبلغ المستلم غير صحيح');
     }
     if (def.needsHolding && !idSets.holdings.has(t.holdingId)) err(`${p}.holdingId`, 'المعاملة مرتبطة باستثمار غير موجود');
     if ((t.type === 'buy' || t.type === 'sell') && !(typeof t.quantity === 'number' && t.quantity > 0 && t.quantity <= MAX_QUANTITY)) {
@@ -546,6 +682,7 @@ export function validateState(state) {
     if (!hasText(d.person)) err(`${p}.person`, 'اسم الشخص مطلوب');
     if (!DEBT_DIRECTIONS[d.direction]) err(`${p}.direction`, 'اتجاه دين غير معروف');
     if (!DEBT_KINDS[d.kind]) err(`${p}.kind`, 'نوع دين غير معروف');
+    if (badCurrency(d.currency)) err(`${p}.currency`, 'عملة الدين غير معروفة');
     if (!isInt(d.openingAmount) || d.openingAmount < 0 || d.openingAmount > MAX_MINOR) err(`${p}.openingAmount`, 'مبلغ افتتاحي غير صحيح');
     if (!isValidISO(d.date)) err(`${p}.date`, 'تاريخ الدين غير صحيح');
     if (!optISO(d.dueDate)) err(`${p}.dueDate`, 'تاريخ استحقاق غير صحيح');
@@ -562,6 +699,7 @@ export function validateState(state) {
     const t = r.template;
     if (!TX_TYPES[t.type]) err(`${p}.template.type`, 'نوع معاملة غير معروف');
     if (!isInt(t.amount) || t.amount < 0 || t.amount > MAX_MINOR) err(`${p}.template.amount`, 'مبلغ غير صحيح');
+    if (t.toAmount !== undefined && t.toAmount !== null && !isAmount(t.toAmount)) err(`${p}.template.toAmount`, 'المبلغ المستلم غير صحيح');
     // dangling references only make the rule unpostable (it is skipped and left for the user): a warning
     if (t.accountId && !idSets.accounts.has(t.accountId)) warn(`${p}.template.accountId`, 'مرتبط بحساب غير موجود');
     if (t.toAccountId && !idSets.accounts.has(t.toAccountId)) warn(`${p}.template.toAccountId`, 'مرتبط بحساب غير موجود');
@@ -575,6 +713,7 @@ export function validateState(state) {
   state.goals.forEach((g, i) => {
     const p = `goals[${i}]`;
     if (!hasText(g.name)) err(`${p}.name`, 'اسم الهدف مطلوب');
+    if (badCurrency(g.currency)) err(`${p}.currency`, 'عملة الهدف غير معروفة');
     if (!isInt(g.targetAmount) || g.targetAmount < 0 || g.targetAmount > MAX_MINOR) err(`${p}.targetAmount`, 'مبلغ الهدف غير صحيح');
     if (![1, 2, 3].includes(g.priority)) err(`${p}.priority`, 'أولوية الهدف غير صحيحة');
     if (!optISO(g.targetDate)) err(`${p}.targetDate`, 'تاريخ الهدف غير صحيح');
@@ -584,6 +723,7 @@ export function validateState(state) {
     const p = `zakatRecords[${i}]`;
     if (!isValidISO(z.hawlEnd)) err(`${p}.hawlEnd`, 'تاريخ نهاية الحول غير صحيح');
     if (!optISO(z.hawlStart)) err(`${p}.hawlStart`, 'تاريخ بداية الحول غير صحيح');
+    if (badCurrency(z.currency)) err(`${p}.currency`, 'عملة سجل الزكاة غير معروفة');
     for (const k of ['nisab', 'zakatable', 'deductions', 'net', 'due']) {
       if (!isInt(z[k]) || z[k] < 0 || z[k] > MAX_MINOR) err(`${p}.${k}`, 'مبلغ غير صحيح في سجل الزكاة');
     }
@@ -595,6 +735,7 @@ export function validateState(state) {
     if (!isObj(s)) { err(p, 'لقطة غير صحيحة'); return; }
     if (!isValidMonthKey(s.month)) err(`${p}.month`, 'شهر اللقطة غير صحيح');
     if (!optISO(s.date)) err(`${p}.date`, 'تاريخ اللقطة غير صحيح');
+    if (badCurrency(s.currency)) err(`${p}.currency`, 'عملة اللقطة غير معروفة');
     for (const k of ['netWorth', 'cash', 'investments', 'receivables', 'liabilities']) {
       if (!isInt(s[k])) err(`${p}.${k}`, 'قيمة غير صحيحة في اللقطة');
     }
@@ -621,6 +762,11 @@ export function validateState(state) {
     for (const id of v.debts) {
       errors.push({ path: `debts.${id}`, message: 'المبلغ المسدّد أكبر من الدين في أحد الديون', ledger: true });
     }
+    // currency rules (SPEC §13.2): wrong balances, never a reason to lock the app
+    state.transactions.forEach((t, i) => {
+      const issue = txCurrencyIssue(state, t, byId);
+      if (issue) errors.push({ path: `transactions[${i}].${issue.field}`, message: issue.message, ledger: true, currency: true });
+    });
   }
   return { ok: errors.length === 0, errors, warnings };
 }
