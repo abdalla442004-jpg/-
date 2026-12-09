@@ -318,7 +318,7 @@ function twoCurrencies() {
   const rajhi = f.account({ name: 'الراجحي', type: 'bank', currency: 'SAR', openingBalance: sar(5000), openingDate: '2026-10-01' });
   const salary = f.tx({ type: 'income', amount: sar(12000), accountId: rajhi.id, categoryId: 'inc_salary', date: '2026-11-25' });
   const remit = f.tx({ type: 'transfer', amount: sar(3000), toAmount: egp(42000), accountId: rajhi.id, toAccountId: ahly.id, date: '2026-11-28' });
-  const rent = f.tx({ type: 'expense', amount: sar(1500), accountId: rajhi.id, categoryId: 'exp_food', date: '2026-12-01' });
+  const rent = f.tx({ type: 'expense', amount: sar(1500), accountId: rajhi.id, categoryId: 'exp_housing', date: '2026-12-01' });
   return { f, ahly, rajhi, salary, remit, rent };
 }
 
