@@ -846,3 +846,836 @@ Hidden when `sample` resolves null or a call rejects `not_granted`/`sampling_dis
   `draftTransaction({...})` (returns a draft that the UI shows as a confirm card; it never writes). `cache: false`,
   `modelTier: 'default'`, Stop button, "Thinking…" until text streams, errors mapped with `claudeErrorMessage`. The page keeps
   the last 20 turns (drops the oldest, never the instructions turn).
+
+## 15. Portfolio management and sourced investment advice
+
+> **Who implements this section.** Three agents, one file set each (15.7): the **domain** agent (opus) writes the core,
+> domain and Claude code and their tests; the **content** agent writes the Arabic guidance; the **UI** agent (sonnet)
+> writes the screen, its components, the shared-file edits and the e2e journey. Do not implement another agent's part.
+>
+> **Sources status (read first).** The user asked for advice "وفقًا لمصدر موثوق" (based on a trusted source). In the
+> design run every source page was blocked by the network policy, so **no claim was verified**. The registry therefore
+> ships **empty**. Every number and tip in this release is labelled honestly as a calculation from the user's data, a
+> Mizan default or Mizan's own guidance. Nothing is attributed to an outside body. When the blocked hosts are allowed
+> (15.1 queue), a verification pass adds sources and claims, and tips gain links **without code changes**. This section
+> does not meet "based on a trusted source" until that pass is done. The UI says so (`SOURCES_PENDING_NOTE`).
+
+### 15.0 Principles (all §15 code and copy)
+- **Provenance on every item.** Each advice item, guide tip, policy section and calculation result carries
+  `provenance` ∈ `'source'|'data'|'mizan_default'|'mizan_rule'|'mizan_guidance'`, `sourceIds: string[]` and `claimIds: string[]`
+  (verified ids only; both `[]` in this release), and, where relevant, `defaultsUsed` (keys of `INVEST_DEFAULTS`) and
+  `settingsUsed` (keys of `settings`). Meaning, and the UI chip text (`PROVENANCE_LABELS`, 15.2):
+  - `source`: backed by a verified claim, shown with the source name and a link. **Unused in this release.**
+  - `data`: a number calculated from the user's records. Chip "محسوبة من بياناتك".
+  - `mizan_default`: a threshold or limit Mizan picked (`INVEST_DEFAULTS`, `HORIZONS`, model portfolios, or a setting's
+    default value). Chip "افتراض من ميزان".
+  - `mizan_rule`: one of the Sharia rules Mizan follows (§11). Chip "من قواعد ميزان الشرعية", linking to the learn screen.
+  - `mizan_guidance`: general good practice with no number. Chip "نصيحة عامة من ميزان".
+- **Only verified sources are named.** A source appears only if it is in `SOURCES` (15.1). New §15 code and copy must
+  never name an outside body as the authority for a number, a ruling or a fact unless `SOURCES` holds a source from that
+  publisher. "Outside body" means a standards body, fiqh academy, fatwa authority, regulator, central bank, ministry,
+  exchange, index provider or firm. The tests check this with one shared helper. The domain agent creates it first
+  (15.7, step 1), and every §15 test imports it:
+  ```js
+  // tests/unit/_investTerms.js: a helper, not a test (its name does not end in .test.js; "_" as in _helpers.js)
+  export const UNVERIFIED_TERMS = Object.freeze([
+    /AAOIFI/i, /أيوف[يى]/, /هيئة المحاسبة والمراجعة/, /IIFA/, /\bOIC\b/, /مجمع الفقه/, /Dar al-Ifta/i, /دار الإفتاء/,
+    /الأزهر/, /مجمع البحوث/, /كبار العلماء/, /\bSEC\b/, /investor\.gov/i, /FINRA/i, /Vanguard/i, /Bogleheads/i,
+    /\bFRA\b/, /الرقابة المالية/, /\bCMA\b/, /هيئة السوق المالية/, /\bSAMA\b/, /\bCBE\b/, /البنك المركزي/, /وزارة المالية/,
+    /EGX/i, /البورصة المصرية/, /Tadawul/i, /MSCI/, /S&P/, /Dow Jones/i, /FTSE/, /\bSah\b/i, /«صح»/,
+    /صكوك\s*«?صح(?![\u0621-\u064A])/,
+  ]);
+  export const findUnverifiedTerms = (text) => UNVERIFIED_TERMS.filter((re) => re.test(String(text ?? '')));
+  // "مضمون" (guaranteed) is allowed only right after "مش " or "غير ", or inside «…» (a quoted phrase to beware of).
+  export const hasUnnegatedGuarantee = (text) =>
+    /(?<!(?:مش|غير) )مضمون/.test(String(text ?? '').replace(/«[^»]*»/g, ''));
+  ```
+  - Bare "صح" is deliberately not listed, because it is part of common words (صحيح, صحة). Write "الجهة الرقابية في
+    بلدك", not "الرقابة المالية". A test may skip an entry only when it matches the `publisher` or `name` of a source in
+    `SOURCES`. Names the user typed (holdings, goals) are data and are not checked.
+  - These were checked against `constants.js`, and they flag fields that already hold unverified citations:
+    `ASSET_CLASSES[c].desc`, `examples` and `conditions` (EGX33, البورصة المصرية, أيوفي, الرقابة المالية), and
+    `PROHIBITED_INSTRUMENTS[i].reason` and `alternative` (مجمع الفقه with a resolution number, أيوفي, EGX33). So §15 text
+    uses only `ASSET_CLASSES[c].label` and `short`, `PROHIBITED_INSTRUMENTS[i].name`, and `RISK_PROFILES[p].label` and
+    `desc`, all of which pass. It never copies the flagged fields into advice, policy, guide or summary text. Fixing
+    those fields is out of scope (15.7).
+
+  These failed checks also have specific rules:
+  - The stock-screen thresholds 30/30/5 are labelled "نسب شائعة الاستخدام" (commonly cited ratios) and are Mizan
+    defaults. They are never presented as an AAOIFI ruling.
+  - The 10% single-company limit is a Mizan default, not a FINRA rule.
+  - The emergency fund uses `settings.emergencyMonths` (default 6). Never say "3 to 6 months" or attribute a range.
+  - Never state a position of Dar al-Ifta (or any body) on bank certificates.
+  - Never hard-code or mention Sah rates or products.
+  - Never say that sovereign sukuk are available to Egyptian retail investors.
+  - EGX33 and other indexes are not mentioned. If a later verified source adds an index, it is described as an index or
+    regulatory screen, never as a fatwa.
+- **Sharia (§11 applies in full).** Never recommend a non-compliant class (only compliant classes, as in
+  `targetAllocation`). Returns are always "متوقع" (expected) and never "مضمون" (guaranteed). Advice is never a fatwa, and
+  where scholars differ, both views are stated fairly ("فيه رأيين…"). Never recommend a specific company, fund, bank or
+  product. Explain the method and let the user apply it.
+- **Money and purity.** Domain amounts are integer minor units in the **base currency**: read `valueBase ?? value` and
+  convert stocks at `asOf` (§13). Exception: purification amounts stay in the currency they were earned in (§13.4).
+  Percentages are plain numbers. Domain code is pure, takes an explicit `asOf` and never calls `Date`. Amounts in Arabic
+  text come from `formatMoney` and `formatNumber` with `settings.digits`. Tests compare with `includes(...)` because
+  `formatMoney` wraps numbers in bidi isolate marks.
+- **Extend, do not duplicate.** Reuse these as they are: `targetAllocation`, `computePortfolio` (drift, `needsRebalance`,
+  `noncompliant`, `review`), `distributeLongTerm`, `buildAllocationPlan` (manual mode), `computeLiquidity`,
+  `computeGoals`, `cashflowSeries`, `scoreRisk`, `computePurification`, `computeZakat`, `computeDebts`, the risk
+  questionnaire and `customAllocation` editor in settings, the plan screen's execution flow, and `RISK_PROFILES`,
+  `HORIZONS`, `EMERGENCY_ALLOCATION`, `PROHIBITED_INSTRUMENTS` and `settings.purifyCapitalGains`. Do not create a second
+  risk quiz, a second allocation editor or a second idle-money planner.
+
+### 15.1 Sources registry: `src/core/sources.js` (domain agent creates; filled only by a verification pass)
+```js
+export const SOURCE_KINDS = { sharia: { label: 'جهة شرعية' }, regulator: { label: 'جهة رقابية' },
+  research: { label: 'أبحاث ودراسات' }, provider: { label: 'مقدّم خدمة' } };
+export const SOURCES = Object.freeze([]);   // this release: empty (nothing could be verified)
+export const CLAIMS = Object.freeze([]);    // this release: empty
+// Source: { id, name (Arabic), publisher, title, number: string|null, year: number|null, url (https://…),
+//           kind (SOURCE_KINDS key), lang: 'ar'|'en', checkedAt (ISO date) }
+// Claim:  { id, sourceId, summary (Arabic, what Mizan takes from it), quote (verbatim from the opened page),
+//           locator (section/page/paragraph or null), checkedAt (ISO date) }
+export function sourceById(id) → Source|null
+export function sourcesFor(ids) → Source[]          // unique, in the order given, unknown ids dropped
+export function claimById(id) → Claim|null
+export function sourceIdsForClaims(claimIds) → string[]   // unique sourceIds of the known claims, in order
+export function validateRegistry(sources = SOURCES, claims = CLAIMS) → string[]   // error messages, [] when valid
+```
+- **Admission rule.** A source enters `SOURCES` only together with at least one claim whose `quote` was copied from the
+  page as opened on `checkedAt`. Never from memory, never from a search snippet, never a guessed URL, number or year.
+  Ids match `/^[a-z0-9]+(?:[:-][a-z0-9]+)*$/` and stay stable once published. Claim ids keep the ids used in the
+  verification queue below (for example `portfolio:sec-diversify`).
+- `validateRegistry` reports: duplicate ids; bad id format; unknown `kind`; `url` not starting with `https://`; empty
+  `name`, `publisher`, `title` or `quote`; `year` not an integer from 1900 to 2100 (null allowed); invalid `checkedAt`;
+  a claim whose `sourceId` is unknown; a source with no claim.
+- **Tests** (`tests/unit/sources.test.js`): `validateRegistry()` is `[]` for the shipped registry. A hand-made registry
+  with one source and no claim returns exactly one error. A bad URL (`http://…`) and a duplicate id are each reported.
+  `sourcesFor(['nope'])` is `[]` and `sourceIdsForClaims(['nope'])` is `[]`. `SOURCES` and `CLAIMS` are frozen.
+- **Verification queue.** This list lives here and in the design scratchpad only, never in code. Each claim was checked
+  and failed (host blocked). Re-run the check once the hosts are allowed, then fill the tip in the last column.
+
+| claim id (failed) | would back | host(s) tried and blocked |
+|---|---|---|
+| `sharia:aaoifi-ss21-screens` | `sharia-stocks`, `INVEST_DEFAULTS.screen` | aaoifi.com |
+| `sharia:dar-alifta-bank-certificates`, `sharia:dar-alifta-suez-certificates-2874` | `sharia-certificates` | www.dar-alifta.org |
+| `portfolio:sec-aa-time-risk` | `before-soon-money`, `build-profile` | www.investor.gov, www.sec.gov |
+| `portfolio:sec-diversify` | `build-diversify` | www.investor.gov |
+| `portfolio:sec-rebalance-two-ways`, `portfolio:vanguard-rebalancing` | `manage-band`, `manage-new-money` | www.investor.gov (Vanguard: not tried) |
+| `portfolio:investor-debt-first` | `before-interest-debt` | www.investor.gov |
+| `portfolio:finra-emergency-3-6`, `portfolio:finra-fees`, `portfolio:finra-concentration-10pct` | `before-emergency`, `build-costs`, `manage-concentration` | www.finra.org |
+| `portfolio:fra-licensed-list-negative-list` | `build-licensed` (Egypt) | fra.gov.eg |
+| `portfolio:cma-licensed-list-warnings` | `build-licensed` (Saudi Arabia) | cma.org.sa |
+| `local:sa-sah-savings-sukuk`, `local:sa-sah-ijara` | `saudi-options` | www.mof.gov.sa, www.sama.gov.sa |
+| `local:eg-egx33-shariah-index` | `egypt-options` | www.egx.com.eg |
+| `local:eg-sovereign-sukuk-law-138` | `egypt-options` | not reached |
+
+  When a claim is verified, the content agent adds the source and the claim, sets the tip's `claimIds` and `sourceIds`
+  (`sourceIdsForClaims`), and switches its `provenance` to `'source'` only if the claim supports the whole tip. A claim's
+  failure notes stay binding even after verification. For example, 30/30/5 may be cited as "a methodology used by …"
+  only if the quote says exactly that.
+
+### 15.2 Guidance content: `src/core/investGuide.js` (content agent)
+```js
+export const PROVENANCE_LABELS = { source: 'المصدر', data: 'محسوبة من بياناتك', mizan_default: 'افتراض من ميزان',
+  mizan_rule: 'من قواعد ميزان الشرعية', mizan_guidance: 'نصيحة عامة من ميزان' };
+export const SOURCES_PENDING_NOTE = '…';  // shown while SOURCES is empty (draft below)
+export const ADVICE_DISCLAIMER = '…';     // appended to the policy text, the summary and the advice screen (draft below)
+export const INVEST_GUIDE = [ { id, title, icon, intro?, tips: [Tip] } ];
+// Tip: { id, title, body, provenance, claimIds: [], sourceIds: [], defaultsUsed?: string[], settingsUsed?: string[],
+//        action?: { label, route, params? } }
+export function renderGuideText(text, settings) → string   // fills {placeholders}; numbers per settings.digits
+export function findTip(id) → { section, tip } | null
+```
+- **No numbers in the copy.** Every number is a placeholder that `renderGuideText` fills from `INVEST_DEFAULTS` and
+  `settings`, so the copy and the code can never disagree: `{emergencyMonths}` (settings), `{shortHorizonMonths}` and
+  `{mediumHorizonMonths}` (`HORIZONS.short.maxMonths` = 12, `HORIZONS.medium.maxMonths` = 36), `{rebalanceBandPct}`,
+  `{singleHoldingMaxPct}`, `{volatileClassMaxPct}`, `{screenDebtPct}`, `{screenDepositsPct}`, `{screenIncomePct}`,
+  `{reviewEveryMonths}`, `{savingsTargetPct}` (settings), `{minActionAmount}` (settings, as money). An unknown
+  placeholder is left as is, and a test catches it.
+- **Sections and tips** (ids are fixed because advice actions and tests refer to them). The text is written by the
+  content agent. Each "gist" says what the tip must convey, no more.
+
+| section (`id`: title) | tip id | gist | provenance, placeholders |
+|---|---|---|---|
+| `before`: قبل ما تستثمر | `before-liquidity` | keep enough for expenses until next payday plus near obligations; Mizan computes it | mizan_default |
+| | `before-emergency` | emergency fund of `{emergencyMonths}` months of expenses, in liquid low-risk places, before long-term investing | mizan_default, settingsUsed emergencyMonths |
+| | `before-interest-debt` | an interest-bearing debt is riba and its cost is certain, while returns are only expected: pay it first | mizan_rule |
+| | `before-soon-money` | money needed within `{shortHorizonMonths}` months stays out of assets whose price moves | mizan_default |
+| | `before-zakat-purify` | pay zakat that is due and set purification aside before investing new money | mizan_rule |
+| | `before-risk-profile` | answer the risk questions so the target fits age, horizon and tolerance (action: settings, section investing) | mizan_guidance |
+| `build`: ابني محفظتك | `build-diversify` | spread money across several classes and several holdings, never all in one company | mizan_guidance |
+| | `build-profile` | the target comes from the profile or a custom allocation; model portfolios are Mizan's defaults, not a recommendation from any body | mizan_default |
+| | `build-costs` | ask about every fee and compare: fees come straight out of the return | mizan_guidance |
+| | `build-licensed` | deal only with licensed providers and check the license with the financial regulator of your country (no body named) | mizan_guidance |
+| | `build-expected` | every return shown is expected, never guaranteed; profit-and-loss contracts can lose | mizan_rule |
+| `manage`: إدارة المحفظة | `manage-band` | Mizan suggests rebalancing when a class drifts more than `{rebalanceBandPct}` points from its target | mizan_default |
+| | `manage-new-money` | rebalance with new money first; sell only if you agree, and only back to the target | mizan_default |
+| | `manage-monthly` | invest a fixed amount every month from what you save; do not wait for the "right time" | mizan_guidance |
+| | `manage-concentration` | Mizan warns above `{singleHoldingMaxPct}`% in one company and `{volatileClassMaxPct}`% in one volatile class (defaults, not rules) | mizan_default |
+| | `manage-review` | review once every `{reviewEveryMonths}` months (good moment: the zakat date) and whenever you add money | mizan_default |
+| `sharia`: الضوابط الشرعية | `sharia-no-riba` | no interest-bearing deposits, bonds, bills or loans | mizan_rule |
+| | `sharia-prohibited` | no margin, short selling, options or futures; gold and currency are exchanged hand to hand (link: learn) | mizan_rule |
+| | `sharia-stocks` | a stock is screened on its main activity and on financial ratios; Mizan's screen uses the commonly cited `{screenDebtPct}`/`{screenDepositsPct}`/`{screenIncomePct}`% as defaults you can change in the tool; screening methods differ in ratios and denominators | mizan_default |
+| | `sharia-purify` | purify the impermissible share of dividends; scholars differ on purifying capital gains, and Mizan lets you choose (setting) | mizan_rule |
+| | `sharia-certificates` | fixed-return bank certificates: a known difference of opinion among scholars in Egypt; Mizan takes the cautious view and does not recommend them; ask a scholar you trust (no body named) | mizan_rule |
+| | `sharia-not-fatwa` | Mizan organizes and calculates; it is not a fatwa; personal cases go to a trusted scholar | mizan_rule |
+| `protect`: احمِ نفسك | `protect-guaranteed` | be very careful with "guaranteed high return" offers | mizan_guidance |
+| | `protect-understand` | do not put money in something you cannot explain in two sentences | mizan_guidance |
+| | `protect-records` | keep contracts and receipts and record every movement in Mizan | mizan_guidance |
+| `egypt`: لو فلوسك بالجنيه | `egypt-options` | for liquidity: Islamic savings accounts and Sharia-compliant money-market funds; long term: compliant equity funds, sukuk funds, gold; ask any provider for its Sharia board and license (no index, product or law named) | mizan_guidance |
+| | `egypt-inflation` | money left idle loses value with inflation; Mizan estimates it from your inflation setting | mizan_default, settingsUsed inflationPct |
+| `saudi`: لو فلوسك بالريال | `saudi-options` | ask banks and providers for Sharia-compliant savings products and funds and check their license (no product, rate or body named) | mizan_guidance |
+| | `saudi-currency` | if you will spend the money in pounds later, a long gap in currency is a risk too; Mizan shows both currencies (§13) | mizan_guidance |
+
+- **Tone.** Short Egyptian Arabic that is friendly and humble ("الأحسن…", "فكّر…", "ميزان بيقترح…"); never "يجب شرعًا".
+  Returns: "متوقع". Each tip is two to four sentences. No emojis in the guide copy. Style anchors (adapt freely):
+  - `manage-new-money`: "أسهل طريقة ترجّع بيها التوازن إنك توجّه الفلوس الجديدة للفئات الناقصة. البيع آخر حل، وميزان
+    مش هيقترحه غير لو وافقت، وبيبيع لحد المستهدف بس."
+  - `sharia-purify`: "لو الشركة ليها إيراد صغير من نشاط مش حلال، بتطهّر نفس النسبة من التوزيعات اللي تاخدها. في تطهير
+    الأرباح الرأسمالية العلماء ليهم رأيين، وتقدر تختار اللي تطمّن له من الإعدادات."
+- `SOURCES_PENDING_NOTE` (draft): "لسه ما ربطناش النصايح دي بمصادر رسمية اتراجعت. كل رقم هنا يا إما محسوب من بياناتك،
+  يا إما افتراض من ميزان، وده مش فتوى ولا استشارة مالية مرخّصة."
+- `ADVICE_DISCLAIMER` (draft): "ميزان أداة تنظيم وحساب، مش جهة فتوى ولا مستشار مالي مرخّص. العوائد متوقعة ومش مضمونة،
+  والقرار في الآخر قرارك. في حالتك الخاصة اسأل عالم تثق فيه."
+- **Tests** (`tests/unit/investGuide.test.js`):
+  - Section ids are exactly `before, build, manage, sharia, protect, egypt, saudi`, in that order, and every tip id in
+    the table exists and is unique.
+  - Every `provenance` is valid. `claimIds` are all in `CLAIMS` and `sourceIds` all in `SOURCES` (both `[]` today).
+    `provenance === 'source'` ⇔ `sourceIds.length > 0`.
+  - With placeholders removed, no title or body contains a digit (`/[0-9٠-٩]/`). `renderGuideText` of every text with
+    `DEFAULT_SETTINGS` leaves no `{…}`. `renderGuideText('{rebalanceBandPct}', DEFAULT_SETTINGS) === '5'` and with
+    `{ ...DEFAULT_SETTINGS, digits: 'arab' }` it gives `'٥'`.
+  - For every section title, intro, tip title and body (raw and rendered), `SOURCES_PENDING_NOTE` and
+    `ADVICE_DISCLAIMER`: `findUnverifiedTerms(text)` (15.0) is `[]`, except entries that match the `publisher` or `name`
+    of a source in `SOURCES`; and `hasUnnegatedGuarantee(text)` is `false`. So `protect-guaranteed` quotes the phrase to
+    beware of inside «…», for example «عائد عالي مضمون».
+  - Every `action.route` is a route id of the app (`dashboard, transactions, plan, investments, advice, accounts, budget,
+    zakat, goals, debts, reports, learn, settings`).
+
+### 15.3 Domain
+Five modules: `src/core/investDefaults.js`, `src/domain/screening.js`, `src/domain/rebalance.js`,
+`src/domain/advice.js` and `src/domain/policy.js`. If `advice.js` grows past ~600 lines, move `investReadiness` to
+`src/domain/readiness.js`. Imports (no cycles):
+- `screening.js` imports `investDefaults.js` and `money.js`.
+- `rebalance.js` imports `investDefaults.js` and existing domain modules.
+- `advice.js` imports `investDefaults.js`, `sources.js`, `rebalance.js` and `derive.js`.
+- `policy.js` imports `investDefaults.js`, `rebalance.js` and `derive.js`.
+- `investGuide.js` imports `investDefaults.js`, `sources.js`, `constants.js` (`HORIZONS`) and `money.js`.
+- Only the UI and `src/claude/*` import `advice.js` and `policy.js`. `derive.js` must not import any §15 module, and
+  there is no `derive` getter for advice.
+Settings numbers are read like `allocation.js` reads them: a finite number ≥ 0, or else `DEFAULT_SETTINGS[key]`.
+`step = max(1, floor(roundingStep))`, `min = minActionAmount`.
+
+#### 15.3.1 `src/core/investDefaults.js`
+```js
+export const INVEST_DEFAULTS = Object.freeze({
+  rebalanceBandPct: 5,              // ± percentage points; MUST equal REBALANCE_THRESHOLD_PCT in portfolio.js (test)
+  singleHoldingMaxPct: 10,          // one holding of the classes below, as % of all held investments
+  singleHoldingClasses: Object.freeze(['stock', 'business']),
+  volatileRiskMin: 3,               // ASSET_CLASSES[c].risk >= 3 counts as volatile
+  volatileClassMaxPct: 50,          // one volatile class as % of all held investments (limit = max(50, target + band))
+  concentrationMinTotalMultiple: 20,// held investments < 20 × minActionAmount → concentration items are 'info' only
+  soonMoneyMaxRisk: Object.freeze({ emergency: 2, short: 2, medium: 3 }), // highest class risk for money needed soon
+  savingsLookbackMonths: 3,
+  monthsToBandCap: 120,
+  reviewEveryMonths: 12,
+  screen: Object.freeze({ debtPct: 30, depositsPct: 30, impermissiblePct: 5 }), // commonly cited ratios; Mizan defaults
+});
+export const PROVENANCES = Object.freeze(['source', 'data', 'mizan_default', 'mizan_rule', 'mizan_guidance']);
+```
+Test: `INVEST_DEFAULTS.rebalanceBandPct === 5`, and a portfolio whose largest drift is exactly 5 points has
+`needsRebalance === false`, while 5.01 points gives `true` (this ties the two constants together).
+
+#### 15.3.2 `src/domain/screening.js`
+```js
+screenStock(input) → {
+  ok, errors: [{ field, message }],
+  thresholds: { debtPct, depositsPct, impermissiblePct }, denominatorKind: 'marketCap'|'totalAssets',
+  checks: [ { id: 'business', label: 'نشاط الشركة', valuePct: null, limitPct: null, pass },
+            { id: 'debt', label: 'الديون اللي بفايدة', valuePct, limitPct, pass },
+            { id: 'deposits', label: 'الودائع والاستثمارات اللي بفايدة', valuePct, limitPct, pass },
+            { id: 'income', label: 'الإيراد من نشاط غير مباح', valuePct, limitPct, pass } ],   // pass: true|false|null
+  verdict: 'pass'|'fail'|'incomplete', failed: string[], purificationPct: number|null,
+  provenance: 'mizan_default', defaultsUsed: ['screen'], sourceIds: [], claimIds: [],
+}
+// input: { business: 'permissible'|'impermissible'|'unknown', interestDebt, interestDeposits, denominator,
+//          denominatorKind = 'marketCap', impermissibleIncome, totalRevenue, thresholds?: { debtPct?, depositsPct?, impermissiblePct? } }
+purificationCalc({ dividends, pct, capitalGain = 0, includeGains = false }) →
+  { ok, errors, base, amount, fromDividends, fromGains, includeGains, provenance: 'mizan_rule' }
+```
+- **Figures** are the company's own numbers in any one unit (pounds, millions…). They are plain finite numbers ≥ 0,
+  decimals allowed, and **not** minor units. A missing value (`undefined`, `null` or `''`) means not given. Anything else
+  that is not a finite number ≥ 0 adds the error `{ field, message: 'رقم غير صحيح' }` and is treated as missing.
+  `business`: `'impermissible'` → pass `false`, `'permissible'` → `true`, `'unknown'` or missing → `null`, and any other
+  value → error and `null`. Each threshold override must be a finite number with 0 < x ≤ 100. An invalid one adds the
+  error `thresholds.<key>` and the default is used. `ok = errors.length === 0`.
+- `valuePct = a × 100 / b` when both are given and `b > 0`, else `null` (debt and deposits over `denominator`, income
+  over `totalRevenue`). **Not exceeding passes:** `pass = valuePct <= limitPct + 1e-9`, and `null` when `valuePct` is
+  null. `verdict`: `'fail'` if any check is `false`, else `'incomplete'` if any is `null`, else `'pass'`.
+  `failed` = ids of the false checks, in check order.
+- `purificationPct` = the income ratio rounded **up** to 2 decimals (`Math.ceil(x × 100 − 1e-9) / 100`). It is `null`
+  when the verdict is `'fail'` or the income ratio is unknown, and it is also returned for `'incomplete'`.
+- `purificationCalc`: `dividends` is an integer of minor units ≥ 0 in the holding's own currency. `pct` is a number from 0
+  to 100. `capitalGain` is an integer (a negative value counts as 0). `includeGains` is a boolean (the UI's default is
+  `settings.purifyCapitalGains`). Invalid dividends or pct → `ok: false` with all amounts 0.
+  `base = dividends + (includeGains ? max(0, capitalGain) : 0)`, `amount = percentOf(base, pct)`,
+  `fromDividends = percentOf(dividends, pct)`, `fromGains = amount − fromDividends`.
+- **Tests** (`tests/unit/screening.test.js`):
+  1. `{ business: 'permissible', interestDebt: 900, interestDeposits: 450, denominator: 3000, impermissibleIncome: 37,
+     totalRevenue: 3000 }` gives debt 30 (passes: the boundary), deposits 15, income 1.2333…, verdict `'pass'` and
+     `purificationPct` 1.24.
+  2. The same with `interestDeposits: 1000` → deposits 33.33…, verdict `'fail'`, `failed` `['deposits']`,
+     `purificationPct` null.
+  3. `interestDebt: 901` → 30.033…, `failed` `['debt']`.
+  4. `{ business: 'unknown', interestDebt: 100, denominator: 0, impermissibleIncome: 10, totalRevenue: 1000 }` → debt and
+     deposits null, income 1, verdict `'incomplete'`, `purificationPct` 1.
+  5. `{ business: 'impermissible', interestDebt: -1 }` → `ok` false, `errors[0].field` `'interestDebt'`, verdict
+     `'fail'`, `failed` `['business']`.
+  6. `thresholds: { debtPct: 33 }` with debt 990 / 3000 → pass. `thresholds: { debtPct: 0 }` → error
+     `'thresholds.debtPct'` and 30 is used.
+  7. Units do not matter: (9, 30) gives the same result as (900, 3000).
+  8. `purificationCalc({ dividends: 123456, pct: 2.5 })` → amount 3086. Adding `capitalGain: 1000000, includeGains: true`
+     → amount 28086, fromDividends 3086, fromGains 25000. `capitalGain: -50000` with `includeGains` → 3086. A gain with
+     `includeGains: false` → 3086. `pct: 101` → ok false. `dividends: 1.5` → ok false.
+
+#### 15.3.3 `src/domain/rebalance.js`
+```js
+usesCustomAllocation(settings) → boolean   // targetAllocation(settings) differs from targetAllocation({ riskProfile })
+rebalancePlan(state, asOf, { newMoney = 0, allowSells = false, bandPct, portfolio } = {}) → {
+  asOf, currency, bandPct, allowSells, step, min,
+  target,                                   // portfolio.longTerm.target (compliant only, sums to 100)
+  universe: { value, byClass },             // held long-bucket items that are not exits, base values
+  before: { drift: [Row], maxAbsDriftPct, outsideBand: string[] },
+  nonTarget: [{ assetClass, label, value, pct }],
+  exits: [{ holdingId, name, assetClass, value, capital, toPurify, locked }],
+  cash: { newMoney, fromExits, fromSells, total },
+  sells: [{ assetClass, label, amount, holdings: [{ holdingId, name, amount, all }], reason }],
+  buys: [{ assetClass, label, amount, expectedReturnPct, reason }],
+  skipped: [{ assetClass, amount, reason: 'below_min'|'locked' }],     // sells that could not be planned
+  leftover,
+  after: { drift: [Row], maxAbsDriftPct, withinBand },
+  status: 'empty'|'balanced'|'plan'|'partial'|'needs_sells'|'needs_cash',
+  notes: [{ code, message, assetClass?, amount? }],
+  provenance: 'mizan_default', defaultsUsed: ['rebalanceBandPct'], settingsUsed: [...], sourceIds: [], claimIds: [],
+}
+// Row = { assetClass, label, value, currentPct, targetPct, diffPct, inTarget }
+```
+Algorithm (all values in base minor units; `P = portfolio ?? computePortfolio(state, asOf)`; `w_c = target[c]`):
+1. `bandPct`: the option when it is a finite number with 0 < x ≤ 50, else `INVEST_DEFAULTS.rebalanceBandPct`.
+   `newMoney` = `max(0, floor(newMoney))`, with a non-number counting as 0. `currency = baseCurrency(settings)`.
+   `settingsUsed` = `['roundingStep', 'minActionAmount']` plus `'customAllocation'` or `'riskProfile'`.
+2. Long items = `P.items` with `bucket === 'long'` and `position.quantity > 0`. **Exits** = the ones with
+   `holding.shariaStatus === 'noncompliant'`, each sold in full: `value` = base value, `capital` =
+   `roundMinor(value × min(1, costBasis / value))` (native ratio, so currencies do not matter; 0 when value is 0),
+   `toPurify = value − capital` (Mizan purifies the whole gain of a non-compliant holding; `purification.js` tracks it
+   after the sale), `locked = holding.liquidity === 'locked'`. `fromExits` = the sum of `capital` over unlocked exits.
+   Locked exits add the note `exit_locked`. Exits are listed whatever `allowSells` is: leaving a non-compliant holding is
+   a Sharia rule, not a rebalancing sale.
+3. `V_c` = base value per class of the other long items, review-status ones included. `universe.value = ΣV`.
+   `nonTarget` = compliant classes in `V` with no target weight, with `pct` = share of `ΣV`. They are counted in every
+   total and **never bought or sold**, and they add the note `non_target_class`. Items with `shariaStatus === 'review'`
+   add the note `review_holdings`.
+4. `before.drift` is computed over `V` against `target`, with denominator `ΣV`. `maxAbsDriftPct` and `outsideBand` look
+   at **target classes only**: a class is outside when `|diffPct| > bandPct + 1e-9`.
+5. **Sells** (only when `allowSells`). `G = ΣV + newMoney + fromExits`. Take the target classes in `target` order. A class
+   needs selling when `V_c × 100 / G − w_c > bandPct + 1e-9`. Then:
+   - `want = floorToStep(floor(V_c − w_c × G / 100), step)`, which sells down **to the target**, not to the band edge.
+   - `sellable` = base value of the class's items whose `holding.liquidity !== 'locked'`.
+   - `s = floorToStep(min(want, sellable), step)`.
+   - If `s < min`: push `skipped { assetClass, amount: want, reason: sellable < want ? 'locked' : 'below_min' }`. When
+     `sellable < want`, also add the note `locked_overweight`.
+   - Else: if `s < want`, add the note `locked_overweight`. Split `s` over the sellable items, largest base value first
+     (ties: state order). Each item gives `min(left, value)`, and `all: amount === value`.
+   - `reason` (Arabic): "يرجّع {label} للمستهدف ({target}%)".
+6. **Buys.** `cash.total = newMoney + fromExits + fromSells`, and `V'` = `V` minus the sells. Then:
+   - `parts = distributeLongTerm(cash.total, V', target)`. This puts money into underweight classes first and only ever
+     into compliant target classes.
+   - Floor each part to `step` and drop zeros.
+   - Sort by amount (descending), then by `ASSET_CLASSES` order.
+   - While some buy is below `min`, fold the smallest one into the largest (the same rule as `allocation.js`
+     `consolidateGroup`). If a lone small buy remains, drop it and add the note `below_min` with `amount = cash.total`.
+   - `reason`: "{label} ناقص عن المستهدف" when the class was underweight in `V'`, else "حسب نسبة المستهدف".
+     `expectedReturnPct = expectedReturnFor(cls, settings)`.
+7. `leftover = cash.total − Σbuys`. `after.drift` is computed over `V' + buys` against `target` with denominator
+   `Σ(V' + buys) + leftover`, so uninvested cash counts as part of the portfolio. `after.withinBand` = denominator > 0 and
+   every target class has `|diffPct| ≤ bandPct + 1e-9`.
+8. **Status:**
+   - `'empty'` when `ΣV`, `cash.total` and the exits' value are all 0.
+   - With no trades (no buys, sells or exits):
+     - `'balanced'` when `outsideBand` is empty.
+     - `'needs_sells'` when `!allowSells` and selling would plan something (step 5 run as if `allowSells` gives a sell
+       ≥ `min`).
+     - `'needs_cash'` otherwise (only new money can help: locked, non-target or below the minimum).
+   - With trades: `'plan'` when `after.withinBand`, else `'partial'`.
+9. Note messages (Arabic, short):
+   - `exit_locked`: "استثمار غير متوافق مقفول لحد ميعاد: اخرج منه أول ما يتاح".
+   - `non_target_class`: "{labels} برا توزيعك المستهدف: ميزان مش بيشتري منها ولا بيبيع، ولو عايزها جزء من خطتك
+     ضيفها في توزيع مخصص".
+   - `review_holdings`: "فيه استثمارات تصنيفها «محتاج مراجعة»: افحصها".
+   - `locked_overweight`: "جزء من {label} مقفول ومش هينفع يتباع دلوقتي".
+   - `below_min`: "المبلغ أقل من أقل مبلغ للعملية ({min})".
+- **Edge cases.**
+  - Empty target cannot happen (`targetAllocation` falls back to balanced).
+  - A custom allocation that includes a non-compliant class never produces a buy of it.
+  - `newMoney` may be passed with no holdings at all.
+  - Archived holdings that are still held count.
+  - Goal- and emergency-bucket holdings are ignored here (they are the allocation plan's job).
+- **Tests** (`tests/unit/rebalance.test.js`). Fixture **R**: `fixture({ today: '2026-12-09' })` (balanced: deposit 20,
+  money market 5, sukuk 20, gold 20, equity fund 35), default `roundingStep` 1000 and `minActionAmount` 50000, all
+  holdings opened 2026-01-01 with price date 2026-12-01:
+  - gold, 10 g at `egp(4000)`, cost `egp(30000)`;
+  - equity fund, 300 units at `egp(100)`;
+  - sukuk, 200 units at `egp(100)`;
+  - Islamic deposit, unit money, `egp(10000)` (locked).
+
+  Values are 4,000,000 / 3,000,000 / 2,000,000 / 1,000,000, and `before.maxAbsDriftPct` is 20 with `outsideBand`
+  `['islamic_deposit', 'gold']`.
+  - A, `{ newMoney: egp(20000) }`: buys deposit 777000, equity 666000, money market 333000, sukuk 222000 (in that
+    order), leftover 2000, no sells, after gold 33.33…%, status `'partial'`.
+  - A2, `{ newMoney: egp(20000), allowSells: true }`: sells gold 1600000; buys deposit 1400000, equity 1200000, money
+    market 600000, sukuk 400000; leftover 0; on target; status `'plan'`.
+  - B, `{ allowSells: true }`: sells gold 2000000 (one holding, `all` false); buys deposit 1000000, money market 500000,
+    equity 500000; leftover 0; after exactly on target (max drift 0); status `'plan'`.
+  - C, `{}`: no trades, status `'needs_sells'`.
+  - E, `{ newMoney: egp(300) }`: no buys, leftover 30000, a `below_min` note, status `'needs_sells'`.
+  - G, `{ newMoney: egp(60000), allowSells: true }`: no sells (gold is 25% of the new total, exactly at the band), buys
+    equity 2294000, deposit 1941000, sukuk 1058000, money market 705000, leftover 2000, after max drift 5, `withinBand`
+    true, status `'plan'`.
+  - D, R plus a stock `{ shariaStatus: 'noncompliant', 100 shares at egp(100), cost egp(8000) }`: exit value 1000000,
+    capital 800000, toPurify 200000; with `{}`, buys deposit 399000, equity 236000, money market 163000, leftover 2000,
+    status `'partial'`; with `{ allowSells: true }`, sells gold 1840000 and buys deposit 1160000, equity 780000, money
+    market 540000, sukuk 160000, leftover 0, on target, status `'plan'`.
+  - L, deposit `egp(60000)` + equity fund `egp(40000)`, `{ allowSells: true }`: `skipped` is
+    `[{ assetClass: 'islamic_deposit', amount: 4000000, reason: 'locked' }]`, plus the note `locked_overweight`, status
+    `'needs_cash'`.
+  - N, on-target classes 20000/5000/20000/20000 EGP, equity fund 27000 and a stock 8000: `outsideBand` is
+    `['equity_fund']`, `nonTarget` is stock 8%, and with or without `allowSells` the status is `'needs_cash'` with the
+    note `non_target_class`.
+  - S, R with the gold split into two holdings (7.5 g and 2.5 g), `{ allowSells: true }`: the whole 2000000 is sold from
+    the larger holding.
+  - Empty fixture: status `'empty'`. With `{ newMoney: egp(10000) }`: buys equity 350000, deposit 200000, sukuk 200000,
+    gold 200000, money market 50000, status `'plan'`.
+  - Purity: the state is not mutated (deep-freeze it). `bandPct: 25` on R → status `'balanced'`.
+```js
+contributionPlan(state, asOf, { amount, liquidity, portfolio } = {}) → {
+  asOf, currency,
+  suggested: { amount, source: 'savings'|'target'|'none', months, avgNet },
+  amount,                                   // options.amount ?? suggested.amount
+  plan,                                     // buildAllocationPlan(state, asOf, { amount, liquidity }) or null when amount <= 0
+  byStep: { emergency, goal, long },        // sums of plan.actions per step
+  longTermSplit: [{ assetClass, label, amount }],
+  goals: { totalMonthlyRequired, items: [{ goalId, name, monthlyRequired, horizon, status }] },  // active goals with monthlyRequired > 0
+  monthsToBand: { months: number|null, monthly, reason: 'within'|'simulated'|'empty'|'no_long_money'|'over_cap' },
+  provenance: 'data'|'mizan_default', settingsUsed: [...], defaultsUsed: ['savingsLookbackMonths', 'monthsToBandCap'],
+}
+```
+- **Suggested monthly amount.** Use `cashflowSeries(state, asOf, savingsLookbackMonths + 1)` without its last (current,
+  partial) month, keeping the months with `income > 0`. If any are left: `avgNet = roundMinor(mean(net))`,
+  `amount = floorToStep(max(0, avgNet), step)`, source `'savings'`, provenance `'data'`. Else if
+  `estimatedMonthlyIncome > 0`: `amount = floorToStep(percentOf(estimatedMonthlyIncome, savingsTargetPct), step)`, source
+  `'target'`, provenance `'mizan_default'`. Else amount 0 and source `'none'`.
+- **monthsToBand.** Let `monthly = byStep.long` and start from `P.longTerm.byClass`.
+  - `'empty'` when `P.longTerm.value === 0`.
+  - `0` / `'within'` when every target class is already within the band.
+  - `null` / `'no_long_money'` when `monthly === 0`.
+  - Otherwise simulate: each month, add `distributeLongTerm(monthly, V, target)` (raw parts, no rounding, prices fixed)
+    and return the first month that is within the band (`'simulated'`), or `null` / `'over_cap'` after 120 months.
+- **Tests.** Fixture **F**:
+  - bank `egp(20000)` and savings (emergency) `egp(100000)`, both opened 2026-08-01;
+  - salary `egp(20000)` on the 1st of 2026-09, -10, -11 and -12;
+  - expenses `egp(14000)`, `egp(15000)`, `egp(13000)` on the 10th of 2026-09, -10, -11.
+
+  Cases:
+  - F gives `suggested` `{ amount: 600000, source: 'savings', months: 3, avgNet: 600000 }` and `byStep.long` 600000, with
+    the split equity 240000, deposit 120000, sukuk 120000, gold 120000 (money market's 30000 is folded into equity).
+    `monthsToBand.reason` is `'empty'`.
+  - F + R's four holdings: `byStep.long` 598000 (deposit 299000, equity 171000, money market 128000), monthsToBand 11.
+  - F + R with `{ amount: egp(2000) }` → `byStep.long` 198000, monthsToBand 31.
+  - F + R with `{ amount: egp(300) }` → `byStep.long` 0, reason `'no_long_money'`.
+  - With no history and `estimatedMonthlyIncome: egp(15000)`: amount 300000, source `'target'`.
+  - An empty fixture: amount 0, source `'none'`, plan null.
+```js
+concentrationChecks(state, asOf, { portfolio, bandPct } = {}) → {
+  currency, total, limits: { holdingPct, classPct },
+  items: [{ kind: 'holding'|'class', id, label, value, pct, limitPct, severity: 'warn'|'info' }],
+  targetWarnings: [{ assetClass, label, targetPct }],   // only when usesCustomAllocation(settings)
+  ok, provenance: 'mizan_default', defaultsUsed: [...], sourceIds: [], claimIds: [],
+}
+```
+- `total` = base value of every held item (`quantity > 0`), in any bucket and of any Sharia status. Severity is `'info'`
+  when `total < concentrationMinTotalMultiple × minActionAmount`, else `'warn'`.
+- **Holding items** come from held items in `singleHoldingClasses` that are not noncompliant (exits are advised
+  separately). One is listed when `pct > singleHoldingMaxPct + 1e-9`.
+- **Class items** cover classes with `risk >= volatileRiskMin`, with `limit = max(volatileClassMaxPct, (target[c] || 0) +
+  band)`, listed when `pct > limit + 1e-9`. A class whose only held item is already a holding item is skipped.
+- `targetWarnings` lists target classes with `risk >= volatileRiskMin` and `targetPct > volatileClassMaxPct` when a custom
+  allocation is in use. `ok = items.length === 0`. Items are sorted by pct, descending.
+- **Tests:**
+  - Stock A 15000 + stock B 5000 + gold 60000 + equity fund 20000 EGP: items, in order, are class gold 60% (limit 50,
+    `'warn'`) and holding «A» 15% (limit 10).
+  - Growth profile (equity fund 55%), equity fund 58000 + sukuk 42000: no items.
+  - The same with 61000 / 39000: class equity fund 61% with limit 60.
+  - One stock of 5000 EGP only: one holding item at 100%, severity `'info'`, and no class item.
+  - `customAllocation: { gold: 80, sukuk: 20 }`: `targetWarnings` is `[gold 80]`.
+
+#### 15.3.4 `src/domain/advice.js`
+```js
+investReadiness(state, asOf, d) → { ready, blockingCount, items: [ReadinessItem] }
+// ReadinessItem: { id, status: 'ok'|'todo'|'partial'|'check'|'unknown', blocker, blocking, title, body, action,
+//                  provenance, defaultsUsed, settingsUsed, data }
+buildAdvice(state, asOf, d = getDerived(state, asOf)) → {
+  asOf, currency, items: [AdviceItem], readiness, rebalance, contribution, concentration,
+  sources: Source[],                         // sourcesFor(all item sourceIds): [] in this release
+}
+// AdviceItem: { id, priority, tone: 'danger'|'warning'|'info'|'success', title, body, action: { label, route, params? }|null,
+//               sourceIds, claimIds, provenance, defaultsUsed, settingsUsed, insightId: string|null, data }
+getAdvice(state, asOf) → buildAdvice(...)    // memoized: WeakMap(state) → Map(asOf) → result
+pickDashboardAdvice(advice, insights) → AdviceItem | null
+// the first item (in order) whose tone is not 'success' and whose insightId is null or not among insights[].id
+```
+- **Readiness items**, in this order (`blocking = blocker && status not in ['ok', 'check']`;
+  `ready = no item is blocking`):
+
+| id | blocker | status rule (`d` = derived) | data |
+|---|---|---|---|
+| `liquidity` | yes | `unknown` if `liquidity.needsEstimate`; `todo` if `liquidity.deficit > 0`; else `ok` | `{ deficit }` |
+| `emergency` | yes | `unknown` if needsEstimate; `ok` if status `complete`; `partial` if `building`; `todo` if `none` | `{ current, target, gap, targetMonths }` |
+| `interest_debt` | yes | `todo` if an open `i_owe` debt with `outstanding > 0` has `kind === 'interest'` (forward-compatible, 15.6); `check` if such a debt has kind `other`; else `ok` | `{ debts: [{ debtId, person, kind, outstanding }] }` |
+| `zakat_purification` | yes | `todo` if `zakatOwed > 0` (`(hawl.status === 'due' ? remainingCurrent : 0) + unpaidRecordsTotal`) or `purification.remaining > 0`; `check` if any purification item needs a pct; else `ok` | `{ zakatOwed, purificationRemaining }` |
+| `soon_money` | no | `todo` if a held item with risk above `soonMoneyMaxRisk[bucket]` sits in the emergency bucket, a short-horizon goal or (risk > 3) a medium-horizon goal (active, not done); else `ok` | `{ items: [{ holdingId, name, assetClass, reason: 'emergency'|'short'|'medium', goalId?, goalName?, monthsLeft? }] }` |
+| `risk_profile` | no | `ok` if `scoreRisk(settings.riskAnswers).complete` or `usesCustomAllocation(settings)`; else `todo` | `{ profile, answered }` |
+
+  Titles: "سيولة الشهر", "صندوق الطوارئ", "ديون بفايدة", "الزكاة والتطهير", "فلوس محتاجها قريب", "ملفك الاستثماري".
+  Bodies are short and use the data, for example "فيه {current} من {target} ({targetMonths} شهور مصاريف)".
+- **Advice rules** (an item is added when its condition holds). `rb = rebalancePlan(state, asOf, { portfolio:
+  d.portfolio })`, `ct = contributionPlan(state, asOf, { liquidity: d.liquidity, portfolio: d.portfolio })` and
+  `cc = concentrationChecks(state, asOf, { portfolio: d.portfolio })`. Copy is a draft; the domain agent may polish it
+  without changing meaning, numbers or rules.
+
+| id | prio | tone | condition | title / body (draft) | action | provenance | insightId |
+|---|---|---|---|---|---|---|---|
+| `exit-noncompliant:<holdingId>` | 10 | danger | each item of `d.portfolio.noncompliant` | «{name}» مش متوافق / "اخرج منه في أقرب فرصة: رأس مالك (حوالي {capital}) يرجع لخطتك، والربح (حوالي {toPurify}) يتطهّر." | long bucket: advice `{ tab: 'balance' }`; else investments `{ holdingId }` | mizan_rule | `noncompliant:<id>` |
+| `purify-first` | 12 | warning | `purification.remaining > 0` | طهّر الأول / "عليك تطهير حوالي {remaining} لسه ماتخرجش. خرّجه قبل ما تستثمر فلوس جديدة." | zakat | mizan_rule | `purification` |
+| `zakat-first` | 13 | danger | `zakatOwed > 0` | الزكاة المستحقة الأول / "عليك زكاة حوالي {zakatOwed}. أخرجها الأول وبعدين استثمر اللي يفضل." | zakat | mizan_rule | `zakat-due` |
+| `liquidity-first` | 14 | danger | `deficit > 0` | غطّي مصاريفك الأول / "سيولتك ناقصة حوالي {deficit} عن مصاريفك لحد القبض الجاي والتزاماتك القريبة." | plan | data | `liquidity-deficit` |
+| `interest-debt` | 15 | danger | readiness `interest_debt` is `todo` | خلّص الدين اللي بفايدة / riba + certain cost vs expected return | debts | mizan_rule | null |
+| `estimate-expenses` | 19 | info | `needsEstimate` | عرّفنا مصاريفك / "علشان نحدد صندوق الطوارئ والسيولة اللي تكفيك…" | settings `{ section: 'income' }` | mizan_guidance | null |
+| `emergency-first` | 20 | warning | emergency `partial`/`todo` | كمّل صندوق الطوارئ / "فيه {current} من {target} ({targetMonths} شهور مصاريف). كمّله الأول في وعاء سائل." | plan | data (settingsUsed emergencyMonths) | `emergency-fund` |
+| `soon-money:<holdingId>` | 22 | warning | each `soon_money` item | «{name}» فلوس محتاجها قريب / emergency or goal variant ("فاضله حوالي {ceil(monthsLeft)} شهور") | investments `{ holdingId }` | mizan_default (soonMoneyMaxRisk) | null |
+| `risk-profile` | 30 | info | readiness `risk_profile` is `todo` | حدد ملفك الاستثماري / "جاوب على {RISK_QUESTIONS.length} أسئلة… لحد ما تجاوب ميزان شغال بالملف «{label}»." | settings `{ section: 'investing' }` | mizan_guidance | null |
+| `rebalance` | 32 | warning | `rb.before.outsideBand.length > 0` | وازن محفظتك / largest drift: "{label} بقى {current}% والمستهدف {target}% (الفرق {abs} نقطة والحد {band}). وجّه فلوسك الجديدة لـ {under labels}." + when `ct.monthsToBand.months` > 0: "لو استثمرت {monthly} كل شهر هتوصل للتوازن في حوالي {months} شهور." | advice `{ tab: 'balance' }` | mizan_default | `rebalance` |
+| `concentration:holding:<id>`, `concentration:class:<cls>` | 34 | warning (info if severity info) | each `cc.items` | «{label}» واخد حتة كبيرة / "{pct}% من استثماراتك، وميزان بيفضّل ماتعدّيش {limit}%…" | advice `{ tab: 'balance' }` | mizan_default | null |
+| `concentration:target:<cls>` | 35 | info | each `cc.targetWarnings` | "توزيعك المخصص حاطط {pct}% في {label}: ده اختيارك، بس سعرها بيتحرك." | settings `{ section: 'investing' }` | mizan_default | null |
+| `review-holdings` | 36 | info | `d.portfolio.review.length > 0` | استثمارات محتاجة مراجعة / names | advice `{ tab: 'screen' }` | mizan_rule | null |
+| `contribution` | 40 | info | `ready` and `ct.suggested.amount >= min` | استثمر مبلغ ثابت كل شهر / savings or target variant | plan `{ mode: 'manual', amount }` | data or mizan_default | null |
+| `idle-money` | 42 | info | `ready` and `liquidity.idle.amount >= min` | عندك فلوس مركونة / "{idle} زيادة عن احتياجك…" | plan | data | `idle-money` |
+| `start-investing` | 44 | info | `ready`, `longTerm.value === 0`, `idle < min`, `ct.suggested.amount > 0` | ابدأ استثمارك | advice `{ tab: 'policy' }` | mizan_guidance | null |
+| `confirm-debt-kind` | 45 | info | readiness `interest_debt` is `check` | الدين ده بفايدة؟ / "لو عليه فايدة الأولوية إنك تسدّه؛ لو من غير فايدة غيّر نوعه." | debts | mizan_rule | null |
+| `screen-stocks` | 46 | info | held stock items (not noncompliant) with `purificationPct === null` | احسب نسبة التطهير لأسهمك | advice `{ tab: 'screen', holdingId }` (the first such holding) | mizan_rule | `purification-pct-missing` |
+| `all-good` | 90 | success | no item has tone danger or warning | ماشي تمام / "راجعها مرة كل {reviewEveryMonths} شهر مع الزكاة، وكل ما تضيف فلوس." | null | mizan_default | null |
+
+  Items are sorted by priority, then by id. `sourceIds` and `claimIds` are `[]` in this release. `data` holds the
+  numbers used. `insightId` names the insight in `d.insights` that says the same thing, so the dashboard can skip
+  duplicates.
+- **Tests** (`tests/unit/advice.test.js`). Fixture F (15.3.3), varying the savings opening balance:
+  - `egp(100000)` → `ready` true. Statuses: liquidity ok, emergency ok (current 10000000, target 8400000), interest_debt
+    ok, zakat_purification ok, soon_money ok, risk_profile todo (not blocking).
+  - `egp(50000)` → emergency `partial` with gap 3400000, `ready` false, `blockingCount` 1.
+  - `0` → emergency `todo`, gap 8400000.
+  - An empty fixture → liquidity and emergency `unknown`, `ready` false, and the advice has `estimate-expenses`.
+  - F + an `i_owe` debt of kind `other`, 30000 EGP → interest_debt `check`, `ready` still true, and the advice has
+    `confirm-debt-kind`. Setting `debt.kind = 'interest'` on the object → `todo`, `ready` false, advice `interest-debt`.
+  - F + income 1000 EGP in category `inc_interest` → zakat_purification `todo` with purificationRemaining 100000, and
+    advice `purify-first`.
+  - F + a gold holding with `bucket: 'emergency'` and an equity-fund holding linked to a goal dated 2027-06-01 →
+    soon_money `todo` with reasons `emergency` and `short`, advice `soon-money:<id>` for both, and the body mentions 6
+    months.
+  - `riskAnswers` with every question answered → risk_profile ok. `customAllocation` set → ok.
+  - Fixture R + F → `rebalance` with insightId `rebalance`, whose body includes "ذهب" (`ASSET_CLASSES.gold.short`) and
+    "40".
+  - A stock with `shariaStatus: 'noncompliant'` → `exit-noncompliant:<id>`, priority 10, first in the list.
+  - `pickDashboardAdvice(getAdvice(s, asOf), getDerived(s, asOf).insights)` for fixture R + F:
+    - with `riskAnswers: null`, it returns `risk-profile`, because no insight covers it;
+    - with every question answered, it returns `contribution`, never `rebalance`, because the `rebalance` insight is
+      already on the dashboard;
+    - for a list whose only items are `all-good`, or whose items all have a matching insight, it returns `null`.
+  - Invariants on every fixture:
+    - items are sorted by (priority, id) with unique ids;
+    - every provenance is in `PROVENANCES`;
+    - `sourceIds` ⊆ `SOURCES` ids;
+    - every `action.route` is a known route;
+    - for every readiness and advice title and body, `findUnverifiedTerms` is `[]` and `hasUnnegatedGuarantee` is
+      `false` (15.0);
+    - `getAdvice` returns the same object for the same `(state, asOf)` and a new one for a new state;
+    - the state is not mutated.
+
+#### 15.3.5 `src/domain/policy.js`
+```js
+buildInvestmentPolicy(state, asOf, d = getDerived(state, asOf)) → {
+  asOf, currency, sections: [{ id, title, lines: string[], provenance, defaultsUsed, settingsUsed }], text,
+}
+```
+Sections, in order (lines are short Arabic sentences built from the data, formatted per `settings.digits`):
+- `goals` أهدافك: each active goal "{name}: {target} قبل {date} (أفق {horizon})". With none: "مفيش أهداف مسجّلة: الاستثمار
+  هنا للمدى الطويل".
+- `risk` ملف المخاطرة: profile label and description, plus where it came from (questionnaire {score}/{max}, default or
+  custom allocation).
+- `allocation` التوزيع المستهدف: one line per target class, in descending pct (ties in `ASSET_CLASSES` order),
+  "{short}: {pct}%" (pct with 1 decimal).
+- `liquidity` السيولة والطوارئ: operating buffer, emergency fund "{emergencyMonths} شهور مصاريف (حوالي {target})", and
+  money needed within `HORIZONS.short.maxMonths` months kept in low-risk places.
+- `instruments` بنستثمر في / مش بنستثمر في: the compliant class labels, and `PROHIBITED_INSTRUMENTS` names (names only).
+- `rebalancing` إعادة التوازن: band ±{band} points, new money first, sales only with consent and only back to the
+  target, smallest action {minActionAmount}.
+- `contributions` الاستثمار الشهري: the suggested amount and its source (or "سجّل دخلك ومصاريفك علشان نقترح مبلغ").
+- `limits` حدود التركيز: {singleHoldingMaxPct}% for one company, {volatileClassMaxPct}% for one volatile class (Mizan
+  defaults).
+- `zakat` الزكاة والتطهير: next hawl date or "الحول مش محدد", the capital-gains purification choice
+  (`purifyCapitalGains`), and the screen thresholds "نسب شائعة الاستخدام، افتراض من ميزان".
+- `review` المراجعة: "كل {reviewEveryMonths} شهر (مع موعد الزكاة لو محدد) وكل ما تضيف فلوس جديدة".
+
+`text` = "سياسة الاستثمار — ميزان ({asOf})", then for each section a blank line, its title, and its lines prefixed "- ".
+The disclaimer is not included; the UI and summary append `ADVICE_DISCLAIMER`.
+**Tests** (`tests/unit/policy.test.js`):
+- the section ids are in order;
+- for the balanced default, the allocation lines are, in order, "صندوق أسهم: 35%", then the 20% classes and "صندوق نقدي:
+  5%" (check with `includes`);
+- the `rebalancing` text includes "5";
+- `digits: 'arab'` turns digits into Arabic-Indic;
+- a fixture with one goal lists it;
+- `findUnverifiedTerms(text)` is `[]`;
+- `hasUnnegatedGuarantee` is `false` for every line outside the `instruments` section. That section is exempt because
+  the first `PROHIBITED_INSTRUMENTS` name says "بعائد ثابت مضمون";
+- the function is pure.
+
+### 15.4 UI (UI agent)
+- **Route** `advice` (plain ASCII and not a reserved claude.ai hash). View `{ id: 'advice', title: 'نصايح الاستثمار',
+  icon: 'scale', render }` in `src/ui/views/advice.js`.
+  - `app.js`: import it and insert it in `BASE_VIEWS` right after `investments`. The nav label is the title.
+  - Not in `BOTTOM_IDS` (it shows under "more" on mobile).
+  - `tests/e2e/harness.cjs`: add `'advice'` to `ROUTES` after `'investments'`. `CLAUDE_ROUTES` follows, because it is
+    derived from `ROUTES`.
+- **Files.**
+  - `src/ui/views/advice.js`: header, sources notice, tabs, and the tips and learn tabs.
+  - `src/ui/advice/balance.js`: the balance tab.
+  - `src/ui/advice/screen.js`: the screen tab.
+  - `src/ui/advice/policy.js`: the policy tab.
+  - `src/ui/components/sourceLinks.js`: `provenanceChip(provenance)` and `sourceLinks(sources)`.
+  - `src/styles/views/advice.css`, with `@import "./views/advice.css";` added to `app.css` after `investments.css`.
+
+  Each tab module exports `render<Name>Tab(ctx)` and keeps its inputs in `ctx.viewState`. Every file stays under 600
+  lines.
+- **Header.** `pageHeader({ title: 'نصايح الاستثمار', subtitle: 'إزاي تبني محفظتك وتديرها بالحلال خطوة بخطوة. العوائد
+  كلها متوقعة مش مضمونة.' })`. Under it, while `SOURCES` is empty, `alertBox({ tone: 'info', title: 'عن مصادر النصايح',
+  message: SOURCES_PENDING_NOTE })`. Once `SOURCES` is non-empty, it becomes a card "المصادر" with `sourceLinks(SOURCES)`.
+- **Tabs** with `tabs({ items, active: vs.tab, onChange })`:
+  - `tips` نصايح (default);
+  - `balance` وازن;
+  - `screen` افحص;
+  - `policy` خطتك;
+  - `learn` اتعلم.
+
+  `ctx.params.tab` and `ctx.params.holdingId` (it preselects the screen tab's holding) are applied once per navigation,
+  with the token pattern of `settings.js` (`${tab}|${holdingId}|${location.hash}`). Unknown tabs fall back to `tips`. Data comes from `getAdvice(ctx.state, ctx.today)`.
+- **Tips tab:**
+  - A readiness card titled "قبل ما تستثمر". Its subtitle is "جاهز تستثمر للمدى الطويل" or "فاضل {n} خطوة/خطوات قبل ما
+    تستثمر". It has one row per readiness item (check, alert or info icon by status, title, body, action button).
+  - Then "نصايح ليك دلوقتي": one row per advice item, with a tone stripe, title, body, `provenanceChip`, `sourceLinks`
+    (when any) and the action button (`ctx.navigate(route, params)`).
+- **Balance tab:**
+  - When `longTerm.value === 0` and there are no exits: `emptyState({ icon: 'layers', title: 'لسه مفيش استثمارات طويلة
+    الأجل', message: 'لما تسجّل استثماراتك هنقارنها بالتوزيع المستهدف ونقولك توازنها إزاي.', action: 'سجّل استثمار' →
+    openHoldingForm(ctx, { prefill: { bucket: 'long' } }) })`.
+  - Otherwise a card "توزيعك والمستهدف" with one row per drift row: label, current% vs target%, a `progressBar`, a badge
+    when outside the band, and the note "الحد المسموح ±{band} نقاط (افتراض من ميزان)".
+  - Then the inputs: `amountInput` named `newMoney` ("فلوس جديدة هتستثمرها (اختياري)") and a checkbox `allowSells` ("أوافق
+    على البيع لو لازم، ولحد المستهدف بس").
+  - The status headline:
+    - `balanced`: "محفظتك في الحدود";
+    - `plan`: "الخطة دي ترجّع محفظتك للتوزيع المستهدف";
+    - `partial`: "الخطة دي بتقرّبك، ولسه محتاج فلوس أكتر أو توافق على البيع";
+    - `needs_sells`: "ضيف فلوس جديدة أو وافق على البيع علشان نقترح خطة";
+    - `needs_cash`: "محتاج فلوس جديدة علشان ترجع للتوازن".
+  - Then these blocks:
+    - "خروج واجب" (exits: value, "رأس المال" and "يتطهّر");
+    - "بيع" (one row per holding);
+    - "شراء";
+    - "يفضل معاك" (leftover);
+    - "بعد التنفيذ" (after drift);
+    - the notes.
+  - A sell row's button "سجّل البيع" opens `openInvestTxForm(ctx, { holdingId, type: 'sell', prefill: { amount } })`.
+  - A buy row's button "نفّذ" calls `executePlanAction(ctx, { step: 'long', assetClass, amount, fromAccounts: [] })`.
+    This is plan.js's existing `executeAction`, exported under that name. The amount is only prefilled when the chosen
+    holding is in the base currency.
+  - Below: a card "التركيز" listing `concentration.items`, or "مفيش تركيز زيادة عن حدود ميزان".
+- **Screen tab:**
+  - A card "افحص سهم". Intro: "حط أرقام الشركة من آخر قوايم مالية بأي وحدة (المهم نفس الوحدة). النسب دي شائعة
+    الاستخدام، والمنهجيات بتختلف في النسب وفي المقام. دي افتراضات ميزان، مش فتوى."
+  - Fields:
+    - segmented `business` "نشاط الشركة الأساسي", with options حلال / محرم / مش متأكد and default `unknown`. No option
+      label contains another, because the harness picks segments by text.
+    - segmented `denominatorKind`, with options القيمة السوقية / إجمالي الأصول.
+    - `interestDebt`, `denominator`, `interestDeposits`, `impermissibleIncome` and `totalRevenue`, parsed with
+      `parseQuantity(…, { allowZero: true })`. An empty field is `undefined`, and unparsable text is passed as is, so
+      `screenStock` reports it.
+    - an "advanced" `details` holding the three thresholds `debtPct`, `depositsPct` and `impermissiblePct`.
+  - The result updates live on every input (there is no submit button):
+    - verdict "متوافق حسب النسب دي" / "مش متوافق حسب النسب دي" / "ناقص بيانات";
+    - one row per check with value% and limit% (1 decimal) and a pass/fail badge;
+    - "نسبة التطهير: {pct}%" (2 decimals, so 1.24 shows as "1.24").
+  - Apply to a holding: a select of held stock holdings, preselected from `ctx.params.holdingId` when that holding is
+    listed. "طبّق على الاستثمار" dispatches `{ type: 'holding/update', id, patch: { purificationPct } }`, for a pass, or
+    for an incomplete verdict that has a pct. On `fail`, a `confirmDialog` asks before patching `{ shariaStatus:
+    'noncompliant' }`. With no stock holdings: "مفيش أسهم مسجّلة".
+  - A card "احسب التطهير": `amountInput` `dividends`, `pct`, `amountInput` `capitalGain`, and a checkbox `includeGains`
+    (default `settings.purifyCapitalGains`, with the hint "في تطهير الأرباح الرأسمالية العلماء ليهم رأيين"). Result: amount,
+    from dividends and from gains.
+- **Policy tab:**
+  - A card "استثمارك الشهري" from `contribution`:
+    - the suggested amount and its source line: "متوسط اللي فضل معاك آخر {months} شهور", "{savingsTargetPct}% من دخلك
+      المتوقع" or "سجّل دخلك ومصاريفك علشان نقترح مبلغ";
+    - the split;
+    - "لو استثمرت المبلغ ده كل شهر هتوصل للتوازن في حوالي {months} شهور (لو الأسعار ثابتة)";
+    - a button "وزّعه دلوقتي" → `ctx.navigate('plan', { mode: 'manual', amount })`.
+  - A card "سياسة الاستثمار بتاعتك" with the subtitle "ملخص مكتوب لقواعدك، ارجعله قبل أي قرار". It shows one block per
+    section (title, lines, `provenanceChip`).
+  - Buttons:
+    - "انسخ" (`navigator.clipboard.writeText(text + '\n\n' + ADVICE_DISCLAIMER)`, toast "اتنسخت");
+    - "حفظ كملف" (`ctx.claude.saveFile({ filename: 'mizan-policy-<asOf>.txt', data, mime: 'text/plain' })`, the same path
+      as the other exports).
+- **Learn tab:**
+  - Each `INVEST_GUIDE` section is a `details` (summary = title). Each tip shows its title, `renderGuideText(body,
+    settings)`, `provenanceChip`, `sourceLinks(sourcesFor(tip.sourceIds))` and its action button.
+  - The footer has links to `learn` ("الاستثمار الحلال", "الممنوع وبدائله") and `ADVICE_DISCLAIMER`.
+- **`sourceLinks`** renders `h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, name)` plus the publisher
+  and year, and nothing when the list is empty. `provenanceChip` renders a `badge` with `PROVENANCE_LABELS[p]`, and for
+  `mizan_rule` it renders a button that navigates to `learn`.
+- **Shared-file edits** (minimal, done last, after re-reading the file):
+  - `investments.js`: the drift card's action becomes `ctx.navigate('advice', { tab: 'balance' })`. Add a teaser card
+    "نصايح وإدارة المحفظة" after the drift card, with the readiness subtitle and a button "افتح النصايح".
+  - `dashboard.js`: one compact card "نصيحة استثمار" showing `pickDashboardAdvice(getAdvice(ctx.state, ctx.today),
+    d.insights)`: its title, body and action button, plus a "كل النصايح" button that goes to `advice`. The card is
+    hidden when the result is `null`. The dedupe rule lives in the domain function, not in the view.
+  - `plan.js`:
+    - export `executePlanAction` (the existing `executeAction`, renamed or aliased);
+    - on render, apply `ctx.params.mode === 'manual'` and `ctx.params.amount` once per navigation into `vs.mode` /
+      `vs.manualAmount`. The amount is `Number(ctx.params.amount)` (minor units; a string in normal mode) and is used
+      only when it is a positive safe integer.
+- **Claude mode:**
+  - The route is written as `#advice`. Tab and holding params stay in the router's memory.
+  - Never build hashes by hand, never use `href="#…"` inside the app (use buttons with `ctx.navigate`), and never use
+    the reserved hashes. Settings links go through `ctx.navigate('settings', …)` (the router writes `#preferences`).
+  - The only `<a href>` elements are the source links, which are absolute `https://` URLs with `target="_blank"`. This
+    release has none.
+  - Copying uses the clipboard when available, else it shows the text in a modal to copy by hand.
+  - Saving uses `ctx.claude.saveFile`.
+- **E2E** `tests/e2e/journeys/advice.cjs` (`name: 'advice'`). Steps:
+  1. `finishOnboarding`. Dispatch `account/add` for a bank account (`openingBalance: 5000000`) and a savings account
+     (`10000000`), `settings/update { patch: { estimatedMonthlyExpenses: 1000000 } }`, and R's four holdings with
+     `holding/add` (the same fields as the unit fixture, in minor units).
+  2. `goto('advice')`. Expect the text "عن مصادر النصايح", "قبل ما تستثمر" and "وازن محفظتك". Assert that
+     `main a[href^="http"]` has count 0 (no sources yet).
+  3. The tabs carry `cls: 'advice-tabs'`, and the journey clicks them by position (`.advice-tabs .tab:nth-child(n)`,
+     1 to 5), never by text. Open tab 2 and expect "ذهب" and "40".
+     - `fill('newMoney', '20000')` and expect "الخطة دي بتقرّبك" (unit case A: `partial`).
+     - `fill('allowSells', true)` and expect "الخطة دي ترجّع محفظتك" and "سجّل البيع" (unit case A2: `plan` with a
+       gold sale).
+     - Do not assert on "بيع" or "شراء" alone: the checkbox label already contains "البيع".
+  4. Open tab 3. `fill('business', 'حلال')`, then fill `interestDebt` 900, `denominator` 3000, `interestDeposits` 450,
+     `impermissibleIncome` 37 and `totalRevenue` 3000. Expect "متوافق حسب النسب دي" and "1.24". Then
+     `fill('dividends', '1234.56')` and `fill('pct', '2.5')`, and expect "30.86".
+  5. Open tab 4. Expect "التوزيع المستهدف" and "إعادة التوازن". Stub the clipboard first (`Object.defineProperty(navigator,
+     'clipboard', { value: { writeText: async () => {} }, configurable: true })`), then click "انسخ" and
+     `expectToast('اتنسخت')`.
+  6. Open tab 5. Expect the section titles and "افتراض من ميزان".
+  7. `goto('investments')`, click "افتح النصايح", and expect "قبل ما تستثمر" (the advice view opened). Then
+     `goto('dashboard')` and expect "نصيحة استثمار" and "حدد ملفك الاستثماري". `finishOnboarding` leaves `riskAnswers`
+     null, and nothing before `risk-profile` applies to this fixture, so that is what `pickDashboardAdvice` returns.
+  8. Repeat the main checks in fake-Claude mode (`openApp({ claude: true })`). The hash is `#advice` and never one of
+     `settings, sidebar, customize, upgrade, downloads, comment-*`.
+  9. Take the screenshots `advice-tips.png`, `advice-balance.png` and `advice-screen.png`.
+
+  `errors` must stay empty.
+
+### 15.5 Claude (domain agent, after the §14 agent's edits to these files have landed)
+- **`src/claude/summary.js`**: add an optional `investing` section (no change to `SUMMARY_VERSION`: the change is
+  additive), built from `getAdvice(state, today)` and kept under ~4 KB:
+  `investing: { currency, profile: { key, label, source: 'quiz'|'default'|'custom' }, target: { [cls]: pct (1 dp) },
+  longTerm: { value, maxAbsDriftPct (1 dp), bandPct, withinBand }, readiness: { ready, items: [{ id, status }] },
+  rebalance: { status, buys: [{ assetClass, amount }], exits: [{ id, name, value }] }, contribution: { amount, source },
+  concentration: [{ kind, id, label, pct (1 dp), limitPct }], advice: [{ id, tone, title, body (≤ 200 chars) }] (top 5),
+  sources: [{ id, name, url }] (verified only, [] now), basis: 'mizan_calculations_and_defaults' }`.
+  Test it in `tests/unit/claude-summary.test.js` (shape, size, and no sources).
+- **`src/claude/assistant.js`** has these tools (results ≤ 32 KB via `fitResult`, amounts in base minor units):
+  - `getInvestmentAdvice()` → `{ currency, ready, readiness: [{ id, status, title }], advice: [{ id, tone, title, body,
+    provenance }], concentration, sources }`.
+  - `getRebalancePlan({ newMoney?: integer minor ≥ 0, allowSells?: boolean })` → the compact `rebalancePlan` (status,
+    target, before and after drift rows with 1 dp, exits, sells, buys, leftover and notes).
+  - `screenStock({ business, interestDebt, interestDeposits, denominator, denominatorKind, impermissibleIncome,
+    totalRevenue })` → the `screenStock` result plus `note: 'commonly cited ratios used as Mizan defaults; screening
+    methods differ; not a fatwa'`.
+
+  Tests (in `tests/unit/assistant.test.js`): each tool's output shape and size, and that `screenStock` validates its
+  input.
+- **`ASSISTANT_RULES`**: add an INVESTING block in English:
+  - "Base investment advice on getInvestmentAdvice, getRebalancePlan and screenStock."
+  - "Name a source only when it appears in a tool result's sources list, with its link; otherwise say the number is a
+    Mizan calculation or default (حساب أو افتراض من ميزان)."
+  - "Never attribute a number or ruling to AAOIFI, the Fiqh Academy, Dar al-Ifta, a regulator, an exchange or a firm
+    unless that source is listed."
+  - "Never recommend a specific stock, fund, bank or product."
+  - "Where scholars differ, give both views briefly."
+  - Returns are expected, never guaranteed.
+- **`docs/claude-guide.md`**: document the `investing` summary section and the three tools.
+
+### 15.6 State
+**No state change in this release.** Screen results are applied through the existing `holding/update` (`patch: {
+purificationPct, shariaStatus }`). Inputs (`newMoney`, `allowSells`, screen and calculator fields, `tab`) live in
+`ctx.viewState`. The memo is in `getAdvice`, not in `derive.js` or the store. These are deferred proposals, not part of
+this release, for after §13 merges:
+- `DEBT_KINDS.interest = { label: 'قرض بفايدة (بنك / بطاقة ائتمان)' }`. It needs edits in `constants.js`, `debtForm.js`
+  (option and hint) and `debts.js` (`KIND_LABEL`). There is no migration, because `pick()` and `reqEnum` accept the new
+  key. `investReadiness` already treats `kind === 'interest'` as `todo`.
+- `settings.rebalanceBandPct`: a number with 1 ≤ x ≤ 20, default 5, added to `DEFAULT_SETTINGS` and the settings patch
+  validation. It is read with the `settingNumber` pattern and passed as `bandPct`. `portfolio.js` would then use it too.
+
+### 15.7 Ownership and sequencing
+| agent | creates | edits (only these) |
+|---|---|---|
+| domain (opus) | `src/core/investDefaults.js`, `src/core/sources.js`, `src/domain/screening.js`, `src/domain/rebalance.js`, `src/domain/advice.js` (+ `readiness.js` if split), `src/domain/policy.js`, `tests/unit/{sources,investDefaults,screening,rebalance,advice,policy}.test.js`, `tests/unit/_investTerms.js` (15.0) | `src/claude/summary.js`, `src/claude/assistant.js`, their tests, `docs/claude-guide.md` |
+| content | `src/core/investGuide.js`, `tests/unit/investGuide.test.js` | `src/core/sources.js` (only after a verification pass, entries only) |
+| UI (sonnet) | `src/ui/views/advice.js`, `src/ui/advice/{balance,screen,policy}.js`, `src/ui/components/sourceLinks.js`, `src/styles/views/advice.css`, `tests/e2e/journeys/advice.cjs` | `src/ui/app.js`, `src/ui/views/investments.js`, `src/ui/views/dashboard.js`, `src/ui/views/plan.js`, `src/styles/app.css`, `tests/e2e/harness.cjs` (ROUTES) |
+- **Order.**
+  1. The domain agent first creates `investDefaults.js`, `sources.js` and `tests/unit/_investTerms.js`, so that the
+     content agent can import `INVEST_DEFAULTS`, `SOURCES`, `CLAIMS`, `findUnverifiedTerms` and `hasUnnegatedGuarantee`.
+  2. The domain modules and the content run in parallel.
+  3. The UI starts on the files it creates once the domain exports exist (the signatures above are the contract) and
+     `investGuide.js` exports its names.
+  4. Shared-file edits and the Claude edits come last.
+- **Conflicts with §13 (multi-currency, in progress) and §14 (Claude mode).**
+  - §15 never edits these files: `portfolio.js`, `allocation.js`, `liquidity.js`, `insights.js`, `goals.js`, `debts.js`,
+    `zakat.js`, `purification.js`, `reports.js`, `ledger.js`, `derive.js`, `reducer.js`, `schema.js`, `constants.js`,
+    `currencies.js`, `fx.js`, `money.js`, `demo.js` and `learn.js`. They are owned by §13, §14 or another agent.
+  - It reads §13 shapes defensively (`valueBase ?? value`, `baseCurrency(settings)` from `fx.js`).
+  - The tests use only base-currency (EGP) fixtures, so they hold before and after §13. Add one SAR holding case to
+    `rebalance.test.js` only once `valueBase` exists.
+  - `summary.js` and `assistant.js` (owned by §14) are edited only after the §14 agent has finished. Insert new code, and
+    do not reformat existing code.
+  - The UI agent makes the six shared-file edits as small inserts, re-reads each file right before editing it, and leaves
+    the §13 currency code untouched.
+- **Done when:**
+  - `npm test`, `npm run check-build` and `node tests/e2e/run.cjs --only advice` pass, plus the existing journeys. If one
+    of them counts nav items or "more" entries, update that count for the new route.
+  - No §15 file is longer than ~600 lines.
+  - `findUnverifiedTerms`, run over the text of every file §15 creates, finds nothing. The exceptions are
+    `tests/unit/_investTerms.js` itself and any `sources.js` entries that a verification pass added.
+  - `SOURCES` and `CLAIMS` are empty unless a verification pass with quotes has been done.
+- **Out of scope.** Older text already names bodies that were not verified in this run:
+  - `constants.js`: `SHARIA_DISCLAIMER`, `EGYPT_IFTA_NOTE`, and the fields listed in 15.0;
+  - the source lines in `learn.js`;
+  - `ASSISTANT_RULES`;
+  - §1, §11, §13 and §14 of this SPEC (for example the IIFA resolution numbers in §11).
+
+  §15 does not change them, because other agents own those files. They are reported to the orchestrator for a separate
+  decision.
