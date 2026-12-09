@@ -1,0 +1,454 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { egp } from './_helpers.js';
+import { createStore } from '../../src/state/store.js';
+import { ValidationError } from '../../src/state/reducer.js';
+import { createMemoryStorage } from '../../src/data/storage.js';
+import { createEmptyState, makeAccount, makeRecurring } from '../../src/core/schema.js';
+import { makeSeqUid } from '../../src/core/ids.js';
+
+const TODAY = '2026-12-09';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function makeEnv(today = TODAY) {
+  const uid = makeSeqUid('s');
+  return { uid, now: () => `${today}T09:00:00.000Z`, today: () => today };
+}
+
+/** Storage with controllable latency/failures and call counters, wrapping the real memory storage. */
+function spyStorage(initial = null, { today = TODAY } = {}) {
+  const inner = createMemoryStorage(initial, { now: () => `${today}T08:00:00.000Z` });
+  const spy = {
+    saves: [], backups: [], inFlight: 0, maxInFlight: 0, delay: 0, failNext: 0, error: new Error('فشل الحفظ'),
+    kind: inner.kind,
+    load: () => inner.load(),
+    lastSavedAt: () => inner.lastSavedAt(),
+    listBackups: () => inner.listBackups(),
+    saveBackup: async (state, reason) => { spy.backups.push({ state, reason }); return inner.saveBackup(state, reason); },
+    async save(state) {
+      spy.inFlight += 1;
+      spy.maxInFlight = Math.max(spy.maxInFlight, spy.inFlight);
+      try {
+        if (spy.delay) await sleep(spy.delay);
+        if (spy.failNext > 0) { spy.failNext -= 1; throw spy.error; }
+        spy.saves.push(state);
+        return await inner.save(state);
+      } finally { spy.inFlight -= 1; }
+    },
+    inner,
+  };
+  return spy;
+}
+
+function seeded(extra = (s) => s) {
+  const env = { uid: makeSeqUid('seed'), now: `${TODAY}T00:00:00.000Z`, today: TODAY };
+  const s = createEmptyState(env);
+  s.accounts.push(makeAccount({ id: 'acc_cash', name: 'كاش', type: 'cash', openingBalance: egp(1000), openingDate: '2026-01-01' }, env));
+  return extra(s, env);
+}
+
+async function started(storage, opts = {}) {
+  const store = createStore({ storage, env: makeEnv(opts.today), saveDelayMs: 10, ...opts.store });
+  await store.init();
+  return store;
+}
+
+const addExpense = (store, amount = 100, extra = {}) => store.dispatch({
+  type: 'tx/add', tx: { type: 'expense', amount, accountId: 'acc_cash', categoryId: 'exp_food', date: TODAY, ...extra },
+});
+
+// ---------------------------------------------------------------------------
+
+test('init on empty storage: empty state, snapshot, status saved after flush', async () => {
+  const storage = spyStorage();
+  const store = createStore({ storage, env: makeEnv(), saveDelayMs: 10 });
+  assert.equal(store.status().kind, 'loading');
+  const state = await store.init();
+  assert.equal(state, store.getState());
+  assert.equal(state.accounts.length, 0);
+  assert.equal(state.schemaVersion >= 1, true);
+  assert.equal(store.canUndo(), false);
+  assert.equal(state.snapshots.length, 1);
+  assert.equal(state.snapshots[0].month, '2026-12');
+  assert.equal(store.status().error, null);
+  assert.equal(await store.flush(), true);
+  assert.equal(storage.saves.length, 1);
+  assert.equal(store.status().kind, 'saved');
+  assert.equal(store.status().lastSavedAt !== null, true);
+  assert.equal(store.storage, storage);
+});
+
+test('init loads and migrates stored data', async () => {
+  const stored = seeded();
+  delete stored.zakatRecords; // older/partial shape
+  const store = await started(spyStorage(stored));
+  assert.equal(store.getState().accounts.length, 1);
+  assert.deepEqual(store.getState().zakatRecords, []);
+});
+
+test('init with corrupt storage: backup (when raw is known), empty state, Arabic error', async () => {
+  // storage.load() reports corruption with err.corrupt
+  const bad1 = spyStorage();
+  bad1.load = async () => { const e = new Error('x'); e.corrupt = true; throw e; };
+  const s1 = await started(bad1);
+  assert.equal(s1.getState().accounts.length, 0);
+  assert.match(s1.status().error, /[؀-ۿ]/);
+  assert.equal(s1.status().kind, 'error');
+  // nothing is written over the unreadable record until the user acts
+  await sleep(40);
+  assert.equal(bad1.saves.length, 0);
+});
+
+test('corrupt storage keeps raw data in a backup and does not overwrite until the user acts', async () => {
+  const storage = spyStorage();
+  const raw = { schemaVersion: 999, weird: true }; // newer than the app: migrate() throws
+  storage.load = async () => raw;
+  const store = await started(storage);
+  assert.equal(storage.backups.length >= 1, true);
+  assert.equal(storage.backups[0].reason, 'corrupt');
+  assert.deepEqual(storage.backups[0].state, raw);
+  assert.equal(store.getState().accounts.length, 0);
+  assert.match(store.status().error, /[؀-ۿ]/);
+  await sleep(40);
+  assert.equal(storage.saves.length, 0);
+  store.dispatch({ type: 'account/add', account: { name: 'جديد' } });
+  await store.flush();
+  assert.equal(storage.saves.length, 1);
+  assert.equal(store.status().error, null); // cleared by the first good save
+});
+
+test('non-JSON junk through real memory storage is reported as corrupt', async () => {
+  const storage = createMemoryStorage({ ok: 1 }, { now: () => `${TODAY}T08:00:00.000Z` });
+  storage.load = async () => { const e = new Error('تالف'); e.corrupt = true; throw e; };
+  const store = await started(storage);
+  assert.equal(store.status().kind, 'error');
+  assert.equal(store.getState().transactions.length, 0);
+});
+
+// ---------------------------------------------------------------------------
+
+test('dispatch updates state, notifies subscribers with (state, action), supports unsubscribe', async () => {
+  const store = await started(spyStorage(seeded()));
+  const seen = [];
+  const off = store.subscribe((s, a) => seen.push([s.transactions.length, a.type]));
+  const s = addExpense(store, egp(10));
+  assert.equal(s, store.getState());
+  assert.deepEqual(seen, [[1, 'tx/add']]);
+  off();
+  addExpense(store, egp(5));
+  assert.equal(seen.length, 1);
+  // a throwing subscriber does not break dispatch
+  store.subscribe(() => { throw new Error('boom'); });
+  assert.doesNotThrow(() => addExpense(store, 1));
+  await store.flush();
+});
+
+test('invalid dispatch throws ValidationError and leaves state, undo and save queue untouched', async () => {
+  const storage = spyStorage(seeded());
+  const store = await started(storage);
+  await store.flush();
+  const before = store.getState();
+  const saves = storage.saves.length;
+  assert.throws(() => addExpense(store, 0), ValidationError);
+  assert.throws(() => store.dispatch({ type: 'nope' }), (e) => !(e instanceof ValidationError));
+  assert.equal(store.getState(), before);
+  assert.equal(store.canUndo(), false);
+  await store.flush();
+  assert.equal(storage.saves.length, saves);
+});
+
+test('undo restores previous states, saves, and the stack is capped at 30', async () => {
+  const storage = spyStorage(seeded());
+  const store = await started(storage);
+  await store.flush();
+  assert.equal(store.undo(), false);
+  const init = store.getState();
+  for (let i = 0; i < 35; i += 1) addExpense(store, i + 1);
+  assert.equal(store.getState().transactions.length, 35);
+  let n = 0;
+  const events = [];
+  store.subscribe((s, a) => events.push(a.type));
+  while (store.canUndo()) { assert.equal(store.undo(), true); n += 1; }
+  assert.equal(n, 30);
+  assert.equal(store.getState().transactions.length, 5);
+  assert.equal(store.undo(), false);
+  assert.notEqual(store.getState(), init);
+  assert.equal(events.length, 30);
+  await store.flush();
+  assert.equal(storage.saves.at(-1).transactions.length, 5);
+});
+
+test('maintenance changes made by init are not undoable', async () => {
+  const stored = seeded((s, env) => {
+    s.recurring.push(makeRecurring({ name: 'إيجار', startDate: '2026-12-01', autoPost: true, template: { type: 'expense', amount: 100, accountId: 'acc_cash', categoryId: 'exp_housing' } }, env));
+    return s;
+  });
+  const store = await started(spyStorage(stored));
+  assert.equal(store.getState().transactions.length, 1);
+  assert.equal(store.canUndo(), false);
+});
+
+// ---------------------------------------------------------------------------
+
+test('saves are debounced: many dispatches inside the delay produce one save', async () => {
+  const storage = spyStorage(seeded());
+  const store = await started(storage, { store: { saveDelayMs: 60 } });
+  await store.flush();
+  const base = storage.saves.length;
+  addExpense(store, 1); addExpense(store, 2); addExpense(store, 3);
+  assert.equal(store.status().kind, 'dirty');
+  await sleep(20);
+  assert.equal(storage.saves.length, base);
+  await sleep(90);
+  assert.equal(storage.saves.length, base + 1);
+  assert.equal(storage.saves.at(-1).transactions.length, 3);
+  assert.equal(store.status().kind, 'saved');
+});
+
+test('flush saves immediately and resolves when everything is persisted', async () => {
+  const storage = spyStorage(seeded());
+  const store = await started(storage, { store: { saveDelayMs: 5000 } });
+  addExpense(store, 7);
+  assert.equal(await store.flush(), true);
+  assert.equal(storage.saves.at(-1).transactions.length, 1);
+  assert.equal(await store.flush(), true); // nothing pending: still resolves
+  assert.deepEqual(await storage.inner.load().then((s) => s.transactions.length), 1);
+});
+
+test('saves are serialized (never two in flight) and re-save when the state changed meanwhile', async () => {
+  const storage = spyStorage(seeded());
+  storage.delay = 40;
+  const store = await started(storage, { store: { saveDelayMs: 1 } });
+  await store.flush();
+  storage.saves.length = 0;
+  addExpense(store, 1);
+  await sleep(15); // first save is now in flight
+  assert.equal(store.status().saving, true);
+  addExpense(store, 2);
+  addExpense(store, 3);
+  await sleep(15);
+  await store.flush();
+  assert.equal(storage.maxInFlight, 1);
+  assert.equal(storage.saves.length, 2);
+  assert.equal(storage.saves[0].transactions.length, 1);
+  assert.equal(storage.saves[1].transactions.length, 3);
+  assert.equal(store.status().saving, false);
+  assert.equal(store.status().kind, 'saved');
+});
+
+test('save failure keeps state in memory, sets an Arabic error and retries on next dispatch / flush', async () => {
+  const storage = spyStorage(seeded());
+  const store = await started(storage);
+  await store.flush();
+  const statuses = [];
+  store.onStatus((s) => statuses.push(s.kind));
+  storage.failNext = 1;
+  addExpense(store, 5);
+  assert.equal(await store.flush(), false);
+  assert.equal(store.status().kind, 'error');
+  assert.equal(store.status().error, 'فشل الحفظ');
+  assert.equal(store.getState().transactions.length, 1); // kept in memory
+  // retry on the next dispatch (debounced)
+  addExpense(store, 6);
+  await sleep(60);
+  await store.flush();
+  assert.equal(store.status().error, null);
+  assert.equal(storage.saves.at(-1).transactions.length, 2);
+  assert.ok(statuses.includes('error') && statuses.at(-1) === 'saved');
+
+  // retry on flush alone
+  storage.failNext = 1;
+  addExpense(store, 7);
+  assert.equal(await store.flush(), false);
+  assert.equal(await store.flush(), true);
+  assert.equal(storage.saves.at(-1).transactions.length, 3);
+});
+
+test('save error without message gets a generic Arabic message', async () => {
+  const storage = spyStorage(seeded());
+  const store = await started(storage);
+  await store.flush();
+  storage.error = {};
+  storage.failNext = 1;
+  addExpense(store, 5);
+  await store.flush();
+  assert.match(store.status().error, /[؀-ۿ]/);
+});
+
+test('onStatus notifies on changes and unsubscribes', async () => {
+  const storage = spyStorage(seeded());
+  const store = await started(storage);
+  await store.flush();
+  const kinds = [];
+  const off = store.onStatus((s) => kinds.push([s.kind, s.saving]));
+  addExpense(store, 1);
+  await store.flush();
+  assert.ok(kinds.some(([k]) => k === 'dirty'));
+  assert.ok(kinds.some(([k, saving]) => k === 'saving' && saving));
+  assert.deepEqual(kinds.at(-1), ['saved', false]);
+  off();
+  const n = kinds.length;
+  addExpense(store, 2);
+  await store.flush();
+  assert.equal(kinds.length, n);
+});
+
+// ---------------------------------------------------------------------------
+
+test('state/replace and state/reset save a backup of the current state first (fire and forget)', async () => {
+  const storage = spyStorage(seeded());
+  const store = await started(storage);
+  const before = store.getState();
+  store.dispatch({ type: 'state/reset' });
+  assert.equal(storage.backups.at(-1).reason, 'before-reset');
+  assert.equal(storage.backups.at(-1).state, before);
+  assert.equal(store.getState().accounts.length, 0);
+
+  const replacement = seeded();
+  replacement.accounts[0].name = 'مستورد';
+  const mid = store.getState();
+  store.dispatch({ type: 'state/replace', state: replacement });
+  assert.equal(storage.backups.at(-1).reason, 'before-replace');
+  assert.equal(storage.backups.at(-1).state, mid);
+  assert.equal(store.getState().accounts[0].name, 'مستورد');
+
+  // an invalid replace changes nothing and takes no backup
+  const n = storage.backups.length;
+  assert.throws(() => store.dispatch({ type: 'state/replace', state: 'junk' }), ValidationError);
+  assert.equal(storage.backups.length, n);
+
+  // a failing backup does not break the dispatch
+  storage.saveBackup = async () => { throw new Error('no space'); };
+  assert.doesNotThrow(() => store.dispatch({ type: 'state/reset' }));
+  // undo brings the pre-reset state back
+  assert.equal(store.undo(), true);
+  assert.equal(store.getState().accounts[0].name, 'مستورد');
+  await store.flush();
+});
+
+// ---------------------------------------------------------------------------
+
+test('init auto-posts all pending occurrences of active autoPost rules up to today', async () => {
+  const stored = seeded((s, env) => {
+    const tpl = { type: 'expense', amount: egp(100), accountId: 'acc_cash', categoryId: 'exp_housing' };
+    s.recurring.push(makeRecurring({ id: 'r_auto', name: 'إيجار', startDate: '2026-09-15', frequency: 'monthly', autoPost: true, template: tpl }, env));
+    s.recurring.push(makeRecurring({ id: 'r_manual', name: 'يدوي', startDate: '2026-09-15', autoPost: false, template: tpl }, env));
+    s.recurring.push(makeRecurring({ id: 'r_off', name: 'متوقف', startDate: '2026-09-15', autoPost: true, active: false, template: tpl }, env));
+    s.recurring.push(makeRecurring({ id: 'r_end', name: 'منتهي', startDate: '2026-09-15', endDate: '2026-10-20', autoPost: true, template: tpl }, env));
+    s.recurring.push(makeRecurring({ id: 'r_future', name: 'قادم', startDate: '2026-12-10', autoPost: true, template: tpl }, env));
+    s.recurring.push(makeRecurring({ id: 'r_week', name: 'أسبوعي', startDate: '2026-11-18', frequency: 'weekly', autoPost: true, template: tpl }, env));
+    return s;
+  });
+  const store = await started(spyStorage(stored));
+  const st = store.getState();
+  const by = (id) => st.transactions.filter((t) => t.recurringId === id).map((t) => t.date);
+  assert.deepEqual(by('r_auto'), ['2026-09-15', '2026-10-15', '2026-11-15']);
+  assert.deepEqual(by('r_manual'), []);
+  assert.deepEqual(by('r_off'), []);
+  assert.deepEqual(by('r_end'), ['2026-09-15', '2026-10-15']);
+  assert.deepEqual(by('r_future'), []);
+  assert.deepEqual(by('r_week'), ['2026-11-18', '2026-11-25', '2026-12-02', '2026-12-09']);
+  const rule = (id) => st.recurring.find((r) => r.id === id);
+  assert.equal(rule('r_auto').nextDate, '2026-12-15');
+  assert.equal(rule('r_week').nextDate, '2026-12-16');
+  assert.equal(rule('r_manual').nextDate, '2026-09-15'); // untouched
+  await store.flush();
+  // a second start-up posts nothing new
+  const again = await started(spyStorage(await (async () => store.storage.inner.load())()));
+  assert.equal(again.getState().transactions.length, st.transactions.length);
+});
+
+test('auto-post handles long gaps beyond the 24-occurrence window and skips invalid rules', async () => {
+  const stored = seeded((s, env) => {
+    s.recurring.push(makeRecurring({ id: 'r_long', name: 'أسبوعي', startDate: '2024-01-01', frequency: 'weekly', autoPost: true, template: { type: 'expense', amount: 1, accountId: 'acc_cash', categoryId: 'exp_food' } }, env));
+    s.recurring.push(makeRecurring({ id: 'r_bad', name: 'حساب محذوف', startDate: '2026-11-01', autoPost: true, template: { type: 'expense', amount: 1, accountId: 'acc_gone', categoryId: 'exp_food' } }, env));
+    return s;
+  });
+  const store = await started(spyStorage(stored));
+  const st = store.getState();
+  const posted = st.transactions.filter((t) => t.recurringId === 'r_long');
+  assert.equal(posted.length, 154); // 2024-01-01 .. 2026-12-07 weekly
+  assert.equal(posted.at(-1).date, '2026-12-07');
+  assert.equal(st.transactions.some((t) => t.recurringId === 'r_bad'), false);
+  assert.equal(st.recurring.find((r) => r.id === 'r_bad').nextDate, '2026-11-01');
+});
+
+test('init upserts the current month snapshot from the net worth and replaces it on the next start', async () => {
+  const stored = seeded((s) => {
+    s.snapshots.push({ month: '2026-12', date: '2026-12-01', netWorth: 1, cash: 1, investments: 0, receivables: 0, liabilities: 0 });
+    s.snapshots.push({ month: '2026-11', date: '2026-11-30', netWorth: 5, cash: 5, investments: 0, receivables: 0, liabilities: 0 });
+    return s;
+  });
+  const storage = spyStorage(stored);
+  const store = await started(storage);
+  const snaps = store.getState().snapshots;
+  assert.equal(snaps.length, 2);
+  assert.deepEqual(snaps.map((s) => s.month), ['2026-11', '2026-12']);
+  assert.equal(snaps[1].netWorth, egp(1000));
+  assert.equal(snaps[1].cash, egp(1000));
+  assert.equal(snaps[1].date, TODAY);
+  assert.equal(snaps[0].netWorth, 5); // old month untouched
+
+  await store.flush();
+  const saves = storage.saves.length;
+  // identical snapshot on restart: nothing to save
+  const storage2 = spyStorage(await storage.inner.load());
+  const store2 = await started(storage2);
+  assert.equal(store2.status().kind, 'saved');
+  await sleep(40);
+  assert.equal(storage2.saves.length, 0);
+  assert.ok(saves >= 1);
+
+  // snapshot includes receivables/liabilities/investments
+  const withDebt = seeded((s, env) => {
+    s.debts.push({ id: 'd1', direction: 'owed_to_me', person: 'أحمد', kind: 'qard', openingAmount: egp(200), date: '2026-01-01', dueDate: null, installments: [], collectible: true, notes: '', closed: false, createdAt: env.now });
+    s.debts.push({ id: 'd2', direction: 'i_owe', person: 'علي', kind: 'qard', openingAmount: egp(50), date: '2026-01-01', dueDate: null, installments: [], collectible: false, notes: '', closed: false, createdAt: env.now });
+    return s;
+  });
+  const s3 = await started(spyStorage(withDebt));
+  const snap = s3.getState().snapshots[0];
+  assert.equal(snap.receivables, egp(200));
+  assert.equal(snap.liabilities, egp(50));
+  assert.equal(snap.netWorth, egp(1000 + 200 - 50));
+});
+
+test('daily auto-backup: once per day, only when the newest auto backup is not from today', async () => {
+  const storage = spyStorage(seeded());
+  await started(storage);
+  assert.deepEqual(storage.backups.filter((b) => b.reason === 'auto').length, 1);
+  // same day again: no new backup
+  await started(storage);
+  assert.equal(storage.backups.filter((b) => b.reason === 'auto').length, 1);
+  // a manual / other backup does not count
+  const s2 = spyStorage(seeded());
+  await s2.inner.saveBackup({ x: 1 }, 'before-reset');
+  await started(s2);
+  assert.equal(s2.backups.filter((b) => b.reason === 'auto').length, 1);
+  // next day: another auto backup
+  const store = createStore({ storage, env: makeEnv('2026-12-10'), saveDelayMs: 10 });
+  await store.init();
+  assert.equal(storage.backups.filter((b) => b.reason === 'auto').length, 2);
+  const list = await storage.listBackups();
+  assert.ok(list.filter((b) => b.reason === 'auto').length >= 1);
+  // backup failure never breaks init
+  const broken = spyStorage(seeded());
+  broken.saveBackup = async () => { throw new Error('quota'); };
+  await assert.doesNotReject(() => started(broken));
+});
+
+test('default env works (uid, real clock) with a plain memory storage', async () => {
+  const storage = createMemoryStorage();
+  const store = createStore({ storage, saveDelayMs: 5 });
+  await store.init();
+  store.dispatch({ type: 'account/add', account: { name: 'كاش', type: 'cash' } });
+  const acc = store.getState().accounts[0];
+  assert.match(acc.id, /^acc_/);
+  await store.flush();
+  const reloaded = await storage.load();
+  assert.equal(reloaded.accounts.length, 1);
+  assert.match(reloaded.meta.updatedAt, /^\d{4}-\d{2}-\d{2}T/);
+  const s2 = createStore({ storage });
+  await s2.init();
+  assert.equal(s2.getState().accounts[0].name, 'كاش');
+  await s2.flush();
+});
