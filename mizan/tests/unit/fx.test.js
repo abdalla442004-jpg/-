@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   baseCurrency, normalizeRate, rateFor, convert, convertInfo, toBase, sumInBase, currenciesInUse, fxStatus,
-  impliedRate, upsertRate, removeRate,
+  impliedRate, upsertRate, removeRate, itemCurrency, metalPricesCurrency, isValidRateEntry, convertPrice, cleanRates,
 } from '../../src/core/fx.js';
 import { CURRENCIES, CURRENCY_CODES, FX_PIVOT, INDICATIVE_FX, FX_MAX_ENTRIES, isCurrencyCode, currencyInfo } from '../../src/core/currencies.js';
 import { addDays } from '../../src/core/dates.js';
@@ -222,3 +222,122 @@ test('removeRate: removes only that entry and keeps the input intact', () => {
   assert.deepEqual(removeRate(RATES, 'SAR', '1999-01-01'), RATES);
   assert.deepEqual(removeRate(undefined, 'SAR', '2026-11-01'), []);
 });
+
+test('itemCurrency: the item currency when valid, else the base; metalPricesCurrency defaults to EGP', () => {
+  assert.equal(itemCurrency({ currency: 'SAR' }, settings()), 'SAR');
+  assert.equal(itemCurrency({ currency: 'EGP' }, settings({ currency: 'SAR' })), 'EGP');
+  assert.equal(itemCurrency({}, settings({ currency: 'SAR' })), 'SAR', 'old data without a currency is in the base');
+  assert.equal(itemCurrency({ currency: 'USD' }, settings()), 'EGP');
+  assert.equal(itemCurrency(null, settings({ currency: 'SAR' })), 'SAR');
+  assert.equal(itemCurrency(undefined, undefined), 'EGP');
+  assert.equal(metalPricesCurrency({}), 'EGP');
+  assert.equal(metalPricesCurrency(undefined), 'EGP');
+  assert.equal(metalPricesCurrency({ metalPricesCurrency: 'SAR' }), 'SAR');
+  assert.equal(metalPricesCurrency({ metalPricesCurrency: 'XAU' }), 'EGP');
+});
+
+test('isValidRateEntry: a catalog currency other than EGP, an ISO date and a positive rate', () => {
+  assert.equal(isValidRateEntry({ date: '2026-12-07', currency: 'SAR', rate: 14.33 }), true);
+  assert.equal(isValidRateEntry({ date: '2026-12-07', currency: 'SAR', rate: '14.33' }), true);
+  assert.equal(isValidRateEntry({ date: '2026-12-07', currency: 'EGP', rate: 1 }), false, 'EGP is the pivot');
+  assert.equal(isValidRateEntry({ date: '2026-12-07', currency: 'USD', rate: 50 }), false);
+  assert.equal(isValidRateEntry({ date: '2026-02-30', currency: 'SAR', rate: 14 }), false);
+  assert.equal(isValidRateEntry({ date: '2026-12-07', currency: 'SAR', rate: 0 }), false);
+  assert.equal(isValidRateEntry({ date: '2026-12-07', currency: 'SAR' }), false);
+  assert.equal(isValidRateEntry(null), false);
+  assert.equal(isValidRateEntry('SAR'), false);
+});
+
+test('rateFor: an empty or missing date means the latest entry', () => {
+  assert.equal(rateFor(settings(), 'SAR', '').rate, 14.33);
+  assert.equal(rateFor(settings(), 'SAR', null).rate, 14.33);
+  assert.equal(rateFor(settings(), 'SAR', undefined).rate, 14.33);
+});
+
+test('convert: non-finite amounts never leak into a sum, whatever the currencies (regression)', () => {
+  assert.ok(Object.is(convert(Infinity, 'EGP', 'EGP', settings()), 0));
+  assert.ok(Object.is(convert(NaN, 'SAR', 'SAR', settings()), 0));
+  assert.equal(convert(-Infinity, 'SAR', 'EGP', settings()), 0);
+  assert.equal(convert('abc', 'EGP', 'EGP', settings()), 0);
+  assert.equal(convert(undefined, 'EGP', 'EGP', settings()), 0);
+  assert.equal(convert('1500', 'EGP', 'EGP', settings()), 1500);
+  assert.equal(convert('10000', 'SAR', 'EGP', settings(), '2026-12-09'), 143300);
+  assert.equal(sumInBase([{ amount: Infinity, currency: 'EGP' }, { amount: 100 }, { amount: NaN, currency: 'SAR' }], settings()), 100);
+});
+
+test('convertInfo: rate = units of `to` per unit of `from`', () => {
+  assert.equal(convertInfo(10000, 'SAR', 'EGP', settings(), '2026-12-09').rate, 14.33);
+  assert.equal(convertInfo(10000, 'SAR', 'EGP', settings(), '2026-11-10').rate, 14.2);
+  assert.equal(convertInfo(143300, 'EGP', 'SAR', settings(), '2026-12-09').rate, 1 / 14.33);
+  assert.deepEqual(convertInfo(500, 'SAR', 'SAR', settings()), { amount: 500, rate: 1, estimated: false, ok: true });
+});
+
+test('base SAR: pounds convert into riyals at each date', () => {
+  const s = settings({ currency: 'SAR' });
+  assert.equal(baseCurrency(s), 'SAR');
+  assert.equal(toBase(142000, 'EGP', s, '2026-11-10'), 10000);
+  assert.equal(sumInBase([{ amount: 143300, currency: 'EGP', date: '2026-12-09' }, { amount: 100, currency: 'SAR' }, { amount: 50 }], s), 10000 + 100 + 50);
+  assert.deepEqual(currenciesInUse({ settings: s, accounts: [{ currency: 'EGP' }, { currency: 'SAR' }] }), ['SAR', 'EGP']);
+});
+
+test('convertPrice: keeps 6 decimals of a minor unit; same currency unchanged; null when it cannot convert', () => {
+  assert.equal(convertPrice(400000, 'EGP', 'SAR', settings(), '2026-12-09'), 27913.468248); // 4,000 EGP a gram in halalas
+  assert.equal(convertPrice(400000, 'EGP', 'SAR', settings(), '2026-11-10'), 28169.014085); // the rate of that date
+  assert.equal(convertPrice(30000, 'SAR', 'EGP', settings(), '2026-12-09'), 429900);
+  assert.equal(convertPrice('1000', 'SAR', 'EGP', settings(), '2026-12-09'), 14330);
+  assert.equal(convertPrice(12.5, 'EGP', 'EGP', settings()), 12.5, 'a fractional price stays as it is');
+  assert.equal(convertPrice(0, 'SAR', 'EGP', settings()), 0);
+  assert.equal(convertPrice(-1, 'SAR', 'EGP', settings()), null);
+  assert.equal(convertPrice(NaN, 'EGP', 'EGP', settings()), null);
+  assert.equal(convertPrice(Infinity, 'SAR', 'EGP', settings()), null);
+  assert.equal(convertPrice(100, 'USD', 'EGP', settings()), null);
+  // a converted price times a quantity, rounded once, matches converting the value itself
+  const grams = 10;
+  assert.equal(roundHalfAway(grams * convertPrice(400000, 'EGP', 'SAR', settings(), '2026-12-09')), convert(grams * 400000, 'EGP', 'SAR', settings(), '2026-12-09'));
+});
+
+const roundHalfAway = (x) => Math.sign(x) * Math.round(Math.abs(x));
+
+test('cleanRates: valid entries only, one per (currency, date) with the later winning, sorted, capped', () => {
+  const input = [
+    { date: '2026-12-07', currency: 'SAR', rate: 14.33 },
+    { date: 'bad', currency: 'SAR', rate: 99 },
+    { date: '2026-11-01', currency: 'SAR', rate: -5 },
+    { date: '2026-10-01', currency: 'EGP', rate: 3 },
+    { date: '2026-10-01', currency: 'SAR', rate: '14.1' },
+    null,
+    { date: '2026-12-07', currency: 'SAR', rate: 14.3512345 },
+  ];
+  const before = JSON.stringify(input);
+  assert.deepEqual(cleanRates(input), [
+    { date: '2026-10-01', currency: 'SAR', rate: 14.1 },
+    { date: '2026-12-07', currency: 'SAR', rate: 14.351235 },
+  ]);
+  assert.equal(JSON.stringify(input), before, 'input not mutated');
+  assert.deepEqual(cleanRates(undefined), []);
+  assert.deepEqual(cleanRates('x'), []);
+  const many = [];
+  let date = '2025-01-01';
+  for (let i = 0; i <= FX_MAX_ENTRIES; i++) { many.push({ date, currency: 'SAR', rate: 14 }); date = addDays(date, 1); }
+  const capped = cleanRates(many);
+  assert.equal(capped.length, FX_MAX_ENTRIES);
+  assert.equal(capped[0].date, '2025-01-02');
+  assert.equal(capped[capped.length - 1].date, many[many.length - 1].date, 'the latest entry is kept');
+});
+
+test('upsertRate: duplicates already in the list collapse to one entry (regression)', () => {
+  const dup = [
+    { date: '2026-12-07', currency: 'SAR', rate: 14.33 },
+    { date: '2026-10-01', currency: 'SAR', rate: 14.1 },
+    { date: '2026-12-07', currency: 'SAR', rate: 14.35 },
+  ];
+  assert.equal(rateFor({ fxRates: dup }, 'SAR').rate, 14.35, 'rateFor: the later duplicate wins');
+  const out = upsertRate(dup, { date: '2026-11-01', currency: 'SAR', rate: 14.2 });
+  assert.deepEqual(out, [
+    { date: '2026-10-01', currency: 'SAR', rate: 14.1 },
+    { date: '2026-11-01', currency: 'SAR', rate: 14.2 },
+    { date: '2026-12-07', currency: 'SAR', rate: 14.35 },
+  ], 'upsertRate keeps the same winner as rateFor');
+  assert.equal(dup.length, 3, 'input not mutated');
+});
+

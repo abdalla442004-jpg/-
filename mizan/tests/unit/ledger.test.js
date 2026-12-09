@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fixture, egp } from './_helpers.js';
+import { fixture, egp, sar, sarRates } from './_helpers.js';
 import {
   accountBalances, holdingPositions, debtBalances, netWorth, summarizeRange, monthlySummary,
   averageMonthlyExpenses, filterTransactions, resolveHoldingPrice, resolveAccountBucket, resolveHoldingBucket,
-  activeGoalIds,
+  activeGoalIds, txAccountDeltas, accountCurrencies, txCurrency, txAmountBase,
 } from '../../src/domain/ledger.js';
 
 test('account balances apply every flow type and respect asOf', () => {
@@ -235,7 +235,7 @@ test('average monthly expenses: a few days of spending are not a monthly average
   const bank = f.account({ type: 'bank', openingBalance: egp(80000), openingDate: '2026-12-01' });
   f.tx({ type: 'expense', amount: egp(150), accountId: bank.id, categoryId: 'exp_food', date: '2026-12-01' });
   f.tx({ type: 'expense', amount: egp(90), accountId: bank.id, categoryId: 'exp_food', date: '2026-12-02' });
-  assert.deepEqual(averageMonthlyExpenses(f.state, '2026-12-02'), { amount: 0, monthsUsed: 0, source: 'none', months: [] });
+  assert.deepEqual(averageMonthlyExpenses(f.state, '2026-12-02'), { amount: 0, monthsUsed: 0, source: 'none', months: [], currency: 'EGP' });
   assert.equal(averageMonthlyExpenses(f.state, '2026-12-06').source, 'none', '6 days tracked');
   const seven = averageMonthlyExpenses(f.state, '2026-12-07');
   assert.equal(seven.source, 'partial');
@@ -308,3 +308,205 @@ test('bucket resolution: only an active goal earmarks money', () => {
   assert.deepEqual([...activeGoalIds(f.state)], [f.state.goals[0].id]);
   assert.deepEqual([...activeGoalIds({})], []);
 });
+
+// ---------------- SPEC §13.3: currencies (EGP + SAR) ----------------
+
+/** EGP base, rates 14 / 14.2 / 14.33; an Egyptian bank account and a Saudi one with a salary and a remittance. */
+function twoCurrencies() {
+  const f = fixture({ settings: { fxRates: sarRates() } });
+  const ahly = f.account({ name: 'الأهلي', type: 'bank', openingBalance: egp(10000), openingDate: '2026-10-01' });
+  const rajhi = f.account({ name: 'الراجحي', type: 'bank', currency: 'SAR', openingBalance: sar(5000), openingDate: '2026-10-01' });
+  const salary = f.tx({ type: 'income', amount: sar(12000), accountId: rajhi.id, categoryId: 'inc_salary', date: '2026-11-25' });
+  const remit = f.tx({ type: 'transfer', amount: sar(3000), toAmount: egp(42000), accountId: rajhi.id, toAccountId: ahly.id, date: '2026-11-28' });
+  const rent = f.tx({ type: 'expense', amount: sar(1500), accountId: rajhi.id, categoryId: 'exp_food', date: '2026-12-01' });
+  return { f, ahly, rajhi, salary, remit, rent };
+}
+
+test('currencies: a transfer credits toAmount in the destination currency; balances stay native', () => {
+  const { f, ahly, rajhi, remit } = twoCurrencies();
+  assert.deepEqual(txAccountDeltas(remit), [{ accountId: rajhi.id, delta: -sar(3000) }, { accountId: ahly.id, delta: egp(42000) }]);
+  // no (or no usable) toAmount: the same amount lands, as before currencies
+  const same = { type: 'transfer', amount: 500, accountId: 'a', toAccountId: 'b' };
+  assert.deepEqual(txAccountDeltas(same), [{ accountId: 'a', delta: -500 }, { accountId: 'b', delta: 500 }]);
+  assert.deepEqual(txAccountDeltas({ ...same, toAmount: 0 }), [{ accountId: 'a', delta: -500 }, { accountId: 'b', delta: 500 }]);
+  assert.deepEqual(txAccountDeltas({ ...same, toAmount: null }), [{ accountId: 'a', delta: -500 }, { accountId: 'b', delta: 500 }]);
+  const bal = accountBalances(f.state);
+  assert.equal(bal[rajhi.id], sar(5000 + 12000 - 3000 - 1500));
+  assert.equal(bal[ahly.id], egp(10000 + 42000));
+  assert.equal(accountBalances(f.state, '2026-11-27')[ahly.id], egp(10000), 'the remittance lands on its date');
+});
+
+test('currencies: a transaction is in its account currency; txAmountBase converts at its own date', () => {
+  const { f, ahly, rajhi, salary, rent } = twoCurrencies();
+  const m = accountCurrencies(f.state);
+  assert.equal(m.get(ahly.id), 'EGP');
+  assert.equal(m.get(rajhi.id), 'SAR');
+  assert.equal(txCurrency(f.state, salary), 'SAR');
+  assert.equal(txCurrency(f.state, { accountId: 'ghost', amount: 1 }), 'EGP', 'an unknown account means the base currency');
+  assert.equal(txAmountBase(f.state, salary, m), egp(12000 * 14.2), 'Nov 25: 14.2');
+  assert.equal(txAmountBase(f.state, rent), egp(1500 * 14.2), 'Dec 1: the latest entry on or before it (14.2, not 14.33 of Dec 7)');
+});
+
+test('currencies: positions add currency and valueBase at asOf; debts carry their currency', () => {
+  const { f, rajhi } = twoCurrencies();
+  const fund = f.holding({ name: 'صندوق نقدي', assetClass: 'money_market', currency: 'SAR', price: sar(10) });
+  f.tx({ type: 'buy', amount: sar(1000), accountId: rajhi.id, holdingId: fund.id, quantity: 100, date: '2026-12-02' });
+  const egpFund = f.holding({ assetClass: 'money_market', price: egp(10), openingQuantity: 10, openingCost: egp(100), openingDate: '2026-10-01' });
+  const pos = holdingPositions(f.state);
+  assert.equal(pos[fund.id].currency, 'SAR');
+  assert.equal(pos[fund.id].value, sar(1000), 'value stays in riyals');
+  assert.equal(pos[fund.id].costBasis, sar(1000));
+  assert.equal(pos[fund.id].valueBase, egp(14330), 'the latest rate (14.33) when no asOf');
+  assert.equal(holdingPositions(f.state, '2026-12-05')[fund.id].valueBase, egp(14200), 'Dec 5: 14.2');
+  assert.equal(pos[egpFund.id].currency, 'EGP');
+  assert.equal(pos[egpFund.id].valueBase, pos[egpFund.id].value, 'a base-currency holding: valueBase = value');
+  const d = f.debt({ direction: 'owed_to_me', currency: 'SAR', openingAmount: sar(200), date: '2026-11-01' });
+  const e = f.debt({ direction: 'i_owe', openingAmount: egp(1000), date: '2026-11-01' });
+  const db = debtBalances(f.state);
+  assert.equal(db[d.id].currency, 'SAR');
+  assert.equal(db[d.id].outstanding, sar(200));
+  assert.equal(db[e.id].currency, 'EGP');
+});
+
+test('currencies: net worth in the base currency at asOf, byCurrency in native units', () => {
+  const { f, rajhi } = twoCurrencies();
+  const fund = f.holding({ name: 'صندوق نقدي', assetClass: 'money_market', currency: 'SAR', price: sar(10) });
+  f.tx({ type: 'buy', amount: sar(1000), accountId: rajhi.id, holdingId: fund.id, quantity: 100, date: '2026-12-02' });
+  f.debt({ direction: 'owed_to_me', currency: 'SAR', openingAmount: sar(200), date: '2026-11-01' });
+  f.debt({ direction: 'i_owe', openingAmount: egp(1000), date: '2026-11-01' });
+  f.debt({ direction: 'owed_to_me', currency: 'SAR', openingAmount: sar(999), date: '2026-11-01', closed: true });
+
+  const nw = netWorth(f.state, '2026-12-09'); // SAR at 14.33
+  assert.equal(nw.currency, 'EGP');
+  assert.deepEqual(Object.keys(nw.byCurrency), ['EGP', 'SAR']);
+  assert.deepEqual(nw.byCurrency.SAR, { cash: sar(11500), investments: sar(1000), receivables: sar(200), liabilities: 0, total: sar(12700) });
+  assert.deepEqual(nw.byCurrency.EGP, { cash: egp(52000), investments: 0, receivables: 0, liabilities: egp(1000), total: egp(51000) });
+  assert.equal(nw.cash, egp(52000) + 16479500); // 11,500 riyals x 14.33
+  assert.equal(nw.investments, 1433000);
+  assert.equal(nw.receivables, 286600);
+  assert.equal(nw.liabilities, egp(1000));
+  assert.equal(nw.total, nw.cash + nw.investments + nw.receivables - nw.liabilities);
+  assert.equal(nw.total, 23299100);
+
+  // stock rule: an earlier asOf uses that day's rate (14.2) and that day's balances
+  const early = netWorth(f.state, '2026-11-30');
+  assert.equal(early.cash, egp(52000) + 19880000); // 14,000 riyals x 14.2
+  assert.equal(early.investments, 0);
+  assert.equal(early.receivables, 284000);
+  assert.equal(early.total, egp(52000) + 19880000 + 284000 - egp(1000));
+});
+
+test('currencies: base SAR converts Egyptian pounds into riyals; new entities default to the base', () => {
+  const f = fixture({ settings: { currency: 'SAR', fxRates: sarRates() } });
+  const rajhi = f.account({ name: 'الراجحي', type: 'bank', openingBalance: sar(100), openingDate: '2026-10-01' });
+  assert.equal(rajhi.currency, 'SAR', 'the fixture passes the base currency, like the reducer');
+  f.account({ name: 'الأهلي', type: 'bank', currency: 'EGP', openingBalance: egp(14330), openingDate: '2026-10-01' });
+  const nw = netWorth(f.state, '2026-12-09');
+  assert.equal(nw.currency, 'SAR');
+  assert.deepEqual(Object.keys(nw.byCurrency), ['SAR', 'EGP'], 'base first');
+  assert.equal(nw.byCurrency.EGP.cash, egp(14330));
+  assert.equal(nw.cash, sar(100) + sar(1000));
+  assert.equal(nw.total, sar(1100));
+});
+
+test('currencies: one currency equal to the base gives the same numbers as before, plus currency fields', () => {
+  const f = fixture();
+  const bank = f.account({ type: 'bank', openingBalance: egp(5000), openingDate: '2026-11-01' });
+  const h = f.holding({ assetClass: 'money_market', price: egp(10) });
+  f.tx({ type: 'buy', amount: egp(1000), accountId: bank.id, holdingId: h.id, quantity: 100, date: '2026-11-28' });
+  f.tx({ type: 'expense', amount: egp(150), accountId: bank.id, categoryId: 'exp_food', date: '2026-11-29' });
+  f.debt({ direction: 'i_owe', openingAmount: egp(300), date: '2026-11-01' });
+  const nw = netWorth(f.state, '2026-12-09');
+  assert.deepEqual(nw, {
+    cash: egp(5000 - 1000 - 150), investments: egp(1000), receivables: 0, liabilities: egp(300), total: egp(3850 + 1000 - 300),
+    currency: 'EGP',
+    byCurrency: { EGP: { cash: egp(3850), investments: egp(1000), receivables: 0, liabilities: egp(300), total: egp(4550) } },
+  });
+  assert.equal(monthlySummary(f.state, '2026-11').expenses, egp(150));
+  assert.equal(monthlySummary(f.state, '2026-11').currency, 'EGP');
+});
+
+test('currencies: summaries convert each transaction at the rate of its own date (flow rule)', () => {
+  const f = fixture({ settings: { fxRates: sarRates() } });
+  const rajhi = f.account({ type: 'bank', currency: 'SAR', openingBalance: sar(5000), openingDate: '2026-09-01' });
+  const ahly = f.account({ type: 'bank', openingBalance: egp(5000), openingDate: '2026-09-01' });
+  f.tx({ type: 'income', amount: sar(1000), accountId: rajhi.id, categoryId: 'inc_salary', date: '2026-10-15' }); // 14
+  f.tx({ type: 'expense', amount: sar(100), accountId: rajhi.id, categoryId: 'exp_food', date: '2026-11-15' }); // 14.2
+  f.tx({ type: 'expense', amount: sar(100), accountId: rajhi.id, categoryId: 'exp_food', date: '2026-12-08' }); // 14.33
+  f.tx({ type: 'expense', amount: egp(50), accountId: ahly.id, categoryId: 'exp_food', date: '2026-12-08' });
+  f.tx({ type: 'charity', amount: sar(10), accountId: rajhi.id, date: '2026-11-20' }); // 14.2
+  f.tx({ type: 'transfer', amount: sar(100), toAmount: egp(1420), accountId: rajhi.id, toAccountId: ahly.id, date: '2026-11-21' });
+  const r = summarizeRange(f.state, '2026-10-01', '2026-12-31');
+  assert.equal(r.currency, 'EGP');
+  assert.equal(r.income, egp(14000));
+  assert.equal(r.incomeByCategory.inc_salary, egp(14000));
+  assert.equal(r.expenses, egp(1420) + egp(1433) + egp(50));
+  assert.equal(r.byCategory.exp_food, r.expenses);
+  assert.equal(r.charity, egp(142));
+  assert.equal(r.count, 6, 'the transfer counts but adds nothing');
+  assert.equal(r.net, r.totalIn - r.totalOut);
+  const nov = monthlySummary(f.state, '2026-11');
+  assert.equal(nov.currency, 'EGP');
+  assert.equal(nov.expenses, egp(1420));
+  // base SAR: the same riyal transactions are taken as they are, the pound expense converted at its date
+  const s2 = { ...f.state, settings: { ...f.state.settings, currency: 'SAR' } };
+  const dec = monthlySummary(s2, '2026-12');
+  assert.equal(dec.currency, 'SAR');
+  assert.equal(dec.expenses, sar(100) + Math.round(egp(50) / 14.33));
+});
+
+test('currencies: average monthly expenses are in the base currency, each month at its own rates', () => {
+  const f = fixture({ settings: { fxRates: sarRates() } });
+  const rajhi = f.account({ type: 'bank', currency: 'SAR', openingBalance: sar(50000), openingDate: '2026-09-01' });
+  f.tx({ type: 'income', amount: sar(5000), accountId: rajhi.id, categoryId: 'inc_salary', date: '2026-09-01' });
+  f.tx({ type: 'expense', amount: sar(1000), accountId: rajhi.id, categoryId: 'exp_food', date: '2026-09-10' }); // before every entry: 14
+  f.tx({ type: 'expense', amount: sar(1000), accountId: rajhi.id, categoryId: 'exp_food', date: '2026-10-10' }); // 14
+  f.tx({ type: 'expense', amount: sar(1000), accountId: rajhi.id, categoryId: 'exp_food', date: '2026-11-10' }); // 14.2
+  const avg = averageMonthlyExpenses(f.state, '2026-12-09');
+  assert.equal(avg.source, 'history');
+  assert.equal(avg.currency, 'EGP');
+  assert.deepEqual(avg.months, ['2026-11', '2026-10', '2026-09']);
+  assert.equal(avg.amount, Math.round((egp(14000) + egp(14000) + egp(14200)) / 3));
+  // the estimate setting is already in the base currency
+  const g = fixture({ settings: { estimatedMonthlyExpenses: egp(9000), fxRates: sarRates() } });
+  assert.deepEqual(averageMonthlyExpenses(g.state, '2026-12-09'), { amount: egp(9000), monthsUsed: 0, source: 'estimate', months: [], currency: 'EGP' });
+});
+
+test('currencies: filterTransactions by account currency; amount filters compare base values', () => {
+  const f = fixture({ settings: { fxRates: sarRates() } });
+  const rajhi = f.account({ type: 'bank', currency: 'SAR', openingBalance: sar(5000), openingDate: '2026-09-01' });
+  const ahly = f.account({ type: 'bank', openingBalance: egp(5000), openingDate: '2026-09-01' });
+  const inc = f.tx({ type: 'income', amount: sar(1000), accountId: rajhi.id, categoryId: 'inc_salary', date: '2026-10-15' }); // 14,000 EGP
+  const nov = f.tx({ type: 'expense', amount: sar(100), accountId: rajhi.id, categoryId: 'exp_food', date: '2026-11-15' }); // 1,420 EGP
+  const dec = f.tx({ type: 'expense', amount: sar(100), accountId: rajhi.id, categoryId: 'exp_food', date: '2026-12-08' }); // 1,433 EGP
+  const local = f.tx({ type: 'expense', amount: egp(50), accountId: ahly.id, categoryId: 'exp_food', date: '2026-12-08' });
+  const remit = f.tx({ type: 'transfer', amount: sar(100), toAmount: egp(1420), accountId: rajhi.id, toAccountId: ahly.id, date: '2026-11-21' });
+  const ids = (filters) => filterTransactions(f.state, filters).map((t) => t.id).sort();
+  assert.deepEqual(ids({ currency: 'SAR' }), [inc.id, nov.id, dec.id, remit.id].sort());
+  assert.deepEqual(ids({ currency: 'EGP' }), [local.id, remit.id].sort(), 'a transfer also matches on its destination');
+  assert.deepEqual(ids({ minAmount: egp(1420) }), [inc.id, nov.id, dec.id, remit.id].sort());
+  assert.deepEqual(ids({ minAmount: egp(1421), types: ['expense'] }), [dec.id]);
+  assert.deepEqual(ids({ maxAmount: egp(1425), types: ['expense'] }), [nov.id, local.id].sort());
+  assert.deepEqual(ids({ currency: 'SAR', maxAmount: egp(1000) }), []);
+});
+
+test('currencies: metal prices convert from metalPricesCurrency into the holding currency at asOf', () => {
+  const f = fixture({ settings: { fxRates: sarRates(), metalPrices: { gold24: egp(4000), gold21: 0, gold18: 0, silver: 0 } } });
+  const bank = f.account({ type: 'bank', currency: 'SAR', openingBalance: sar(100000), openingDate: '2026-10-01' });
+  const goldSar = f.holding({ assetClass: 'gold', karat: 24, priceSource: 'gold24', currency: 'SAR' });
+  const goldEgp = f.holding({ assetClass: 'gold', karat: 24, priceSource: 'gold24', openingQuantity: 1, openingCost: egp(3000), openingDate: '2026-10-01' });
+  f.tx({ type: 'buy', amount: sar(2700), accountId: bank.id, holdingId: goldSar.id, quantity: 10, date: '2026-11-01' });
+  // 4,000 EGP a gram = 400,000 / 14.33 halalas, kept to 6 decimals before multiplying by the grams
+  assert.equal(resolveHoldingPrice(goldSar, f.state.settings), 27913.468248);
+  assert.equal(resolveHoldingPrice(goldSar, f.state.settings, '2026-11-15'), 28169.014085, 'at the rate of asOf (14.2)');
+  assert.equal(resolveHoldingPrice(goldEgp, f.state.settings), egp(4000), 'same currency: unchanged');
+  const pos = holdingPositions(f.state);
+  assert.equal(pos[goldSar.id].value, 279135); // 10 g x 27,913.468248
+  assert.equal(pos[goldSar.id].valueBase, Math.round(279135 * 14.33));
+  assert.equal(pos[goldEgp.id].value, egp(4000));
+  // prices quoted in riyals convert into a pound holding
+  const s2 = { ...f.state, settings: { ...f.state.settings, metalPricesCurrency: 'SAR', metalPrices: { gold24: sar(300), gold21: 0, gold18: 0, silver: 0 } } };
+  assert.equal(resolveHoldingPrice(goldEgp, s2.settings), 429900);
+  assert.equal(resolveHoldingPrice(goldSar, s2.settings), sar(300));
+});
+
