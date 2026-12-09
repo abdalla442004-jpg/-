@@ -132,11 +132,13 @@ async function boot() {
       version: APP_VERSION,
       claude: claudeMode,
       integration: null,
+      navigate: null,
       loadDemo: () => store.dispatch({ type: 'state/replace', state: buildDemoState({ today: todayISO() }) }),
       reset: () => store.dispatch({ type: 'state/reset' }),
     };
     window.__mizan = api;
-    startApp({ store, root, claude: { host: claudeMode, storage: storage.kind === 'claude' ? 'claude' : 'local' } });
+    const app = startApp({ store, root, claude: { host: claudeMode, storage: storage.kind === 'claude' ? 'claude' : 'local' } });
+    api.navigate = app.navigate;
     if (claudeMode && db && uid) {
       api.integration = startClaudeIntegration({ store, db, uid, getDerivedFor: getDerived, today: () => todayISO(), toast });
     }
