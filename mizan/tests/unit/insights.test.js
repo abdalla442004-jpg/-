@@ -486,3 +486,24 @@ test('single-currency idle copy is unchanged (no currency mention)', () => {
   f.tx({ type: 'income', amount: egp(25000), accountId: bank.id, categoryId: 'inc_freelance', date: '2026-12-08' });
   assert.doesNotMatch(byId(run(f), 'idle-money').message, /منها|ر\.س/);
 });
+
+test('debts and holdings in another currency are named in their own currency, at their native amount (regression)', () => {
+  const { f } = healthy({ fxRates: sarRates() });
+  const owe = f.debt({ direction: 'i_owe', person: 'أبو فهد', currency: 'SAR', openingAmount: sar(1000), date: '2026-10-01', dueDate: '2026-12-01' });
+  const lent = f.debt({ direction: 'owed_to_me', person: 'سعد', currency: 'SAR', openingAmount: sar(300), date: '2026-12-01', dueDate: '2026-12-11' });
+  const pound = f.debt({ direction: 'i_owe', person: 'عمرو', openingAmount: egp(700), date: '2026-12-01', dueDate: '2026-12-12' });
+  const dep = f.holding({
+    name: 'صندوق نقدي بالريال', assetClass: 'islamic_deposit', currency: 'SAR', price: 100, openingQuantity: 5000, openingCost: sar(5000), openingDate: '2026-01-01', maturityDate: '2026-12-16',
+  });
+  const bad = f.holding({ name: 'سهم بنك ربوي', assetClass: 'stock', currency: 'SAR', shariaStatus: 'noncompliant', price: sar(40), openingQuantity: 50, openingCost: sar(1800), openingDate: '2026-01-01' });
+  const list = run(f);
+  const msg = (id) => byId(list, id).message;
+  // riyal amounts were printed as pounds ("1,000 ج.م" for 1,000 riyals)
+  assert.match(msg(`debt-overdue:${owe.id}`), /⁦1,000⁩ ر\.س/);
+  assert.match(msg(`debt-due:${lent.id}`), /⁦300⁩ ر\.س/);
+  assert.match(msg(`maturity:${dep.id}`), /⁦5,000⁩ ر\.س/);
+  assert.match(msg(`noncompliant:${bad.id}`), /⁦2,000⁩ ر\.س/);
+  for (const id of [`debt-overdue:${owe.id}`, `debt-due:${lent.id}`, `maturity:${dep.id}`, `noncompliant:${bad.id}`]) assert.doesNotMatch(msg(id), /ج\.م/, id);
+  // a pound debt next to them keeps the pound
+  assert.match(msg(`debt-due:${pound.id}`), /⁦700⁩ ج\.م/);
+});

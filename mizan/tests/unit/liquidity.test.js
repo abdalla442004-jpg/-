@@ -894,6 +894,53 @@ test('currencies: obligations keep their own currency and add amountBase; the to
   assert.equal(l.idle.amount, egp(50000 + 42990 - 11500) - egp(26510.5));
 });
 
+test('currencies: zakat owed in two currencies is protected per currency, base first, one refId per hawl', () => {
+  const f = sarSetup();
+  const bank = f.account({ type: 'bank', currency: 'EGP', openingBalance: egp(50000), openingDate: EARLY });
+  const riyal = f.account({ type: 'bank', currency: 'SAR', openingBalance: sar(3000), openingDate: EARLY });
+  // a closed hawl that owed 2,000 EGP and 100 SAR (3,400 EGP at the rate of its valuation date, 14)
+  const record = makeZakatRecord({
+    hawlStart: '2025-01-10', hawlEnd: '2025-12-31', due: egp(3400), dueByCurrency: { EGP: egp(2000), SAR: sar(100) }, valuationDate: '2025-12-31',
+  }, f.env());
+  f.state.zakatRecords.push(record);
+  const rows = () => computeLiquidity(f.state, TODAY).obligations.items.map((it) => [it.kind, it.refId, it.currency, it.amount, it.amountBase]);
+  assert.deepEqual(rows(), [
+    ['zakat', record.id, 'EGP', egp(2000), egp(2000)],
+    ['zakat', record.id, 'SAR', sar(100), egp(1433)], // riyals owed, valued at today's 14.33
+  ]);
+  f.tx({ type: 'zakat', amount: sar(40), accountId: riyal.id, hawlKey: '2025-12-31', date: '2026-01-15' });
+  f.tx({ type: 'zakat', amount: egp(2000), accountId: bank.id, hawlKey: '2025-12-31', date: '2026-01-20' });
+  // each payment settled its own currency: 60 riyals are still owed (before: 840 pounds of a single EGP row)
+  assert.deepEqual(rows(), [['zakat', record.id, 'SAR', sar(60), egp(859.8)]]);
+  assert.equal(computeLiquidity(f.state, TODAY).obligations.total, egp(859.8));
+  // two records of one hawl (imported data: the app refuses a second close) add up their dues, as before, and the
+  // hawl is protected once per currency, not once per record
+  f.state.zakatRecords.push({ ...record, id: 'zk_copy' });
+  const l = computeLiquidity(f.state, TODAY);
+  assert.deepEqual(rows(), [['zakat', 'zk_copy', 'EGP', egp(2000), egp(2000)], ['zakat', 'zk_copy', 'SAR', sar(160), egp(2292.8)]]);
+  assert.equal(l.obligations.total, computeZakat(f.state, TODAY).unpaidRecordsTotal);
+});
+
+test('currencies: the current hawl\'s zakat is protected per currency (an SAR balance owes riyals)', () => {
+  const f = sarSetup({
+    nisabBasis: 'silver', metalPrices: { gold24: 0, gold21: 0, gold18: 0, silver: egp(78) },
+    metalPricesUpdatedAt: TODAY, hawlStartDate: addDays(TODAY, 20 - 354),
+  });
+  f.account({ type: 'bank', currency: 'EGP', openingBalance: egp(100000), openingDate: EARLY });
+  const riyal = f.account({ type: 'bank', currency: 'SAR', openingBalance: sar(1000), openingDate: EARLY });
+  const hawl = hawlInfo(f.state, TODAY);
+  const rows = () => computeLiquidity(f.state, TODAY).obligations.items.map((it) => [it.refId, it.currency, it.amount, it.amountBase, it.label]);
+  assert.deepEqual(rows(), [
+    [hawl.dueDate, 'EGP', egp(2500), egp(2500), 'زكاة الحول الحالي'],
+    [hawl.dueDate, 'SAR', sar(25), egp(358.25), 'زكاة الحول الحالي'],
+  ]);
+  const z = computeZakat(f.state, TODAY);
+  assert.deepEqual(z.dueByCurrency, { EGP: egp(2500), SAR: sar(25) });
+  assert.equal(z.remainingCurrent, egp(2858.25));
+  f.tx({ type: 'zakat', amount: sar(10), accountId: riyal.id, hawlKey: hawl.dueDate, date: '2026-12-05' });
+  assert.deepEqual(rows().map((r) => [r[1], r[2]]), [['EGP', egp(2500)], ['SAR', sar(15)]]);
+});
+
 test('currencies: purification money is protected in the currency it was earned in', () => {
   const f = sarSetup();
   const old = f.account({ type: 'bank', name: 'بنك تقليدي', currency: 'EGP', openingBalance: egp(20000), openingDate: EARLY });

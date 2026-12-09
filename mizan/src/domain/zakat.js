@@ -330,9 +330,10 @@ function settleCollected(h, key, dues, valuationDate, settings) {
 /**
  * Where a settled hawl stands: { paid, remaining } in `into`, remainingBase (base currency) and byCurrency
  * { [code]: { due, paid, remaining, remainingBase } } (native minor units; base currency first).
- * paid and remaining value the settled and the still-owed zakat of each currency at the rate of the hawl's
- * valuation date, like its due, so due = paid + remaining (an overpayment counts at the rate it was credited at).
- * remainingBase values what is still owed at the rate of asOf (stock rule): what paying the rest takes today.
+ * paid values the settled zakat of each currency at the rate of the hawl's valuation date, like its due (an
+ * overpayment counts at the rate it was credited at). remaining (in `into`) and remainingBase value what is still
+ * owed at the rate of asOf (stock rule): what paying the rest takes today, so prefilling a payment with it settles
+ * the hawl. With a single currency due = paid + remaining; across currencies the two differ by the rate move.
  */
 function hawlFigures(h, into, settings, asOf) {
   const base = baseCurrency(settings);
@@ -360,7 +361,7 @@ function hawlFigures(h, into, settings, asOf) {
     const leftBase = toBase(left, code, settings, asOf);
     byCurrency[code] = { due, paid: got + extra, remaining: left, remainingBase: leftBase };
     paid += convert(got, code, into, settings, date);
-    remaining += convert(left, code, into, settings, date);
+    remaining += convert(left, code, into, settings, asOf);
     remainingBase += leftBase;
   }
   return { paid, remaining, remainingBase, byCurrency };
@@ -759,8 +760,8 @@ function assess(state, date, hawlKey) {
 
 /**
  * Saved hawls, newest first: { record, paid, remaining, currency, remainingBase, byCurrency }. paid and remaining
- * are in the record currency (`currency`), valued at the rate of the record's valuation date (see hawlFigures);
- * remainingBase is what is still owed in the base currency at the rate of asOf; byCurrency is
+ * are in the record currency (`currency`): paid at the rate of the record's valuation date, remaining (what is still
+ * owed) at the rate of asOf (see hawlFigures); remainingBase is the same in the base currency; byCurrency is
  * { [code]: { due, paid, remaining, remainingBase } }, native per currency the zakat is owed or was paid in.
  */
 function recordsWithPayments(state, asOf, allocation = allocateZakatPayments(state, asOf)) {

@@ -405,6 +405,16 @@ test('SAR money-market fund: priced in riyals, bought monthly from the SAR accou
   assert.ok(pos.unrealizedGain > 0, 'NAV grew');
 });
 
+test('the SAR fund is a generic Islamic money-market fund, not a commodity-murabaha (tawarruq) one presented as settled', () => {
+  const fund = demo.holdings.find((h) => h.currency === 'SAR');
+  // IIFA Resolution 179 (19/5) forbids organized tawarruq; the money_market class names wakala / mudaraba contracts
+  assert.equal(fund.name, 'صندوق نقدي إسلامي بالريال');
+  assert.ok(demo.holdings.every((h) => !/مرابحة|تورق/.test(`${h.name} ${h.notes || ''}`)), 'no holding is named after murabaha or tawarruq');
+  const notes = demo.transactions.filter((t) => t.holdingId === fund.id).map((t) => t.note);
+  assert.ok(notes.length > 0 && notes.every((n) => !/مرابحة/.test(n || '')), 'the monthly buys do not call it a murabaha fund');
+  assert.ok(notes.includes('اشتراك شهري في الصندوق النقدي بالريال'));
+});
+
 test('net worth in EGP and per currency: plausible, below the gold nisab, above the silver nisab', () => {
   const nw = netWorth(demo, TODAY);
   assert.equal(nw.currency, 'EGP');

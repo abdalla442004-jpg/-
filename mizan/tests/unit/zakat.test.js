@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { fixture, egp, sar, sarRates } from './_helpers.js';
 import { makeZakatRecord, makeSnapshot } from '../../src/core/schema.js';
 import { percentOf } from '../../src/core/money.js';
+import { convert } from '../../src/core/fx.js';
 import { buildInstallments } from '../../src/domain/debts.js';
 import {
   nisabInfo, zakatRate, hawlInfo, computeZakat, buildZakatRecord, zakatPaidFor, suggestHawlStart,
@@ -1170,12 +1171,20 @@ test('zakat is owed per currency: the riyals owed never depend on the base curre
     assert.deepEqual(row.byCurrency, { SAR: { due: sar(2577), paid: sar(2000), remaining: sar(577), remainingBase: left } });
     assert.equal(row.remainingBase, left);
     assert.equal(z.unpaidRecordsTotal, left);
-    // the record's own figures are valued at the hawl date rate, like its due
-    assert.equal(row.paid + row.remaining, rec.due);
+    // in the record currency: paid at the hawl date rate (like the due), what is left at today's rate, so prefilling a
+    // payment with it pays the last 577 riyals exactly
+    assert.equal(row.paid, currency === 'SAR' ? sar(2000) : egp(2000 * 14.33));
+    assert.equal(row.remaining, left);
     assert.equal(zakatPaidFor(f.state, rec.hawlEnd), currency === 'SAR' ? sar(2000) : egp(2000 * 14.33));
     // the riyals still owed are deducted from the next hawl, in riyals (id record.id in the record's own currency)
     const id = currency === 'SAR' ? rec.id : `${rec.id}:SAR`;
     assert.deepEqual(pick(byId(z, id)).slice(0, 2), [sar(577), 'SAR']);
+    // the pay form prefills `remaining` and converts it into the paying account's currency: that settles the hawl
+    const rest = convert(row.remaining, row.currency, 'SAR', f.state.settings, f.today);
+    assert.equal(rest, sar(577));
+    f.tx({ type: 'zakat', amount: rest, accountId: rajhi.id, hawlKey: rec.hawlEnd, date: f.today });
+    const settled = computeZakat(f.state, f.today);
+    assert.deepEqual([settled.records[0].remaining, settled.records[0].byCurrency.SAR.remaining, settled.unpaidRecordsTotal], [0, 0, 0]);
   }
 });
 
