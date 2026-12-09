@@ -52,7 +52,6 @@ export function isValidRateEntry(e) {
   return !!e && typeof e === 'object' && isCurrencyCode(e.currency) && e.currency !== FX_PIVOT
     && isValidISO(e.date) && normalizeRate(e.rate) !== null;
 }
-const isValidEntry = isValidRateEntry;
 
 function compareEntries(a, b) {
   if (a.date !== b.date) return a.date < b.date ? -1 : 1;
@@ -70,7 +69,7 @@ function entriesOf(settings, code) {
   if (!cached || cached.length !== list.length) {
     const byCode = new Map();
     for (const e of list) {
-      if (!isValidEntry(e)) continue;
+      if (!isValidRateEntry(e)) continue;
       if (!byCode.has(e.currency)) byCode.set(e.currency, []);
       byCode.get(e.currency).push({ date: e.date, currency: e.currency, rate: normalizeRate(e.rate) });
     }
@@ -231,7 +230,7 @@ export function impliedRate(amount, fromCode, toAmount, toCode) {
 export function cleanRates(list) {
   const byKey = new Map(); // `${currency}|${date}` -> entry; a later duplicate replaces an earlier one
   for (const e of Array.isArray(list) ? list : []) {
-    if (!isValidEntry(e)) continue;
+    if (!isValidRateEntry(e)) continue;
     byKey.set(`${e.currency}|${e.date}`, { date: e.date, currency: e.currency, rate: normalizeRate(e.rate) });
   }
   return pruneRates([...byKey.values()].sort(compareEntries));
@@ -245,7 +244,7 @@ export function cleanRates(list) {
 export function upsertRate(list, entry) {
   const rate = normalizeRate(entry && entry.rate);
   const clean = { date: entry && entry.date, currency: entry && entry.currency, rate };
-  if (!isValidEntry(clean)) throw new Error('invalid fx rate entry');
+  if (!isValidRateEntry(clean)) throw new Error('invalid fx rate entry');
   return cleanRates([...(Array.isArray(list) ? list : []), clean]); // last in the list: it wins its (currency, date)
 }
 
