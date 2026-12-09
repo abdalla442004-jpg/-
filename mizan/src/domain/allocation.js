@@ -3,9 +3,16 @@
 // -> long-term portfolio (cash-flow rebalancing toward the target allocation). Only compliant asset
 // classes are ever recommended (SPEC §11); every amount is explainable from the inputs.
 // Pure functions over the state; amounts in minor units, percentages as numbers (12.5 = 12.5%).
+//
+// Currencies (SPEC §13.4): the plan is in the base currency (settings.currency, `summary.currency`): the idle
+// amount, the emergency gap, what each goal still needs and the long-term values are stocks, all valued at the
+// rate of asOf. In idle mode each action says which accounts fund it, in their own currency (fromAccounts rows
+// { accountId, currency, amount (native), amountBase }). With every account in the base currency nothing changes.
 import {
   ASSET_CLASSES, DEFAULT_SETTINGS, EMERGENCY_ALLOCATION, HORIZONS, RISK_PROFILES,
 } from '../core/constants.js';
+import { CURRENCIES, isCurrencyCode } from '../core/currencies.js';
+import { baseCurrency, convert, itemCurrency, toBase } from '../core/fx.js';
 import {
   allocateProportional, floorToStep, formatMoney, formatNumber, percentOf, roundMinor,
 } from '../core/money.js';
@@ -87,7 +94,18 @@ function pushSplit(raw, base, amount, allocation) {
 // Waterfall
 // ---------------------------------------------------------------------------
 
+/**
+ * What a goal still needs, in the base currency. computeGoals rows are in the goal's own currency; stock rule:
+ * the remaining amount converts at the rate of asOf (a row's own remainingBase is used when it has one).
+ */
+function goalRemainingBase(g, settings, asOf) {
+  if (Number.isFinite(g.remainingBase)) return g.remainingBase;
+  const currency = isCurrencyCode(g.currency) ? g.currency : itemCurrency(g.goal, settings);
+  return toBase(g.remaining, currency, settings, asOf);
+}
+
 function waterfall(state, asOf, available, liquidity, portfolio, longTarget) {
+  const settings = state?.settings || {};
   const raw = [];
   let left = available;
 
@@ -100,10 +118,10 @@ function waterfall(state, asOf, available, liquidity, portfolio, longTarget) {
     if (g.status === 'done' || !(g.goal.targetAmount > 0) || !(g.remaining > 0)) continue;
     const allocation = (g.horizon !== 'long' && HORIZONS[g.horizon]?.allocation) || longTarget;
     const base = { step: 'goal', goalId: g.goal.id, goalName: g.goal.name, horizon: g.horizon };
-    left -= pushSplit(raw, base, Math.min(g.remaining, left), allocation);
+    left -= pushSplit(raw, base, Math.min(goalRemainingBase(g, settings, asOf), left), allocation);
   }
 
-  // 3. Long-term: the rest, rebalancing toward the target allocation.
+  // 3. Long-term: the rest, rebalancing toward the target allocation (computePortfolio values it in base).
   if (left > 0) {
     const parts = distributeLongTerm(left, portfolio.longTerm.byClass, longTarget);
     for (const [assetClass, amount] of Object.entries(parts)) {
@@ -227,27 +245,48 @@ function buildAction(a, settings, ctx) {
   });
 }
 
-/** Idle mode: consume liquidity.idle.byAccount in order across the actions (each sums to its amount). */
-function assignSources(actions, byAccount) {
-  const queue = (byAccount || []).map((s) => ({ accountId: s.accountId, left: s.amount }));
+/**
+ * Idle mode: consume liquidity.idle.byAccount in order across the actions, in base terms. Each action gets rows
+ * { accountId, currency, amount (native), amountBase } whose amountBase add up to its amount. The native amount
+ * follows the base amount at the rate of asOf, worked out on the running total taken from the account so the
+ * pieces never drift from its idle native amount and never go above it; the piece that empties a source takes
+ * exactly what is left of it. A piece worth less than one minor unit of the account currency moves nothing and
+ * is not listed (only possible between currencies: its base value, a few piasters, stays unassigned).
+ */
+function assignSources(actions, byAccount, ctx) {
+  const queue = (byAccount || []).map((s) => ({
+    accountId: s.accountId,
+    currency: isCurrencyCode(s.currency) ? s.currency : ctx.base,
+    base: Math.max(0, Number.isFinite(s.amountBase) ? s.amountBase : Number(s.amount) || 0),
+    native: Math.max(0, Number(s.amount) || 0),
+    takenBase: 0,
+    takenNative: 0,
+  }));
   let qi = 0;
   for (const action of actions) {
     let need = action.amount;
     while (need > 0 && qi < queue.length) {
       const src = queue[qi];
-      const take = Math.min(need, src.left);
+      const take = Math.min(need, src.base - src.takenBase);
       if (take > 0) {
-        action.fromAccounts.push({ accountId: src.accountId, amount: take });
-        src.left -= take;
+        const takenBase = src.takenBase + take;
+        const takenNative = takenBase >= src.base
+          ? src.native
+          // stock rule: the base amount converts back at the rate of asOf
+          : Math.min(src.native, convert(takenBase, ctx.base, src.currency, ctx.settings, ctx.asOf));
+        const amount = takenNative - src.takenNative;
+        if (amount > 0) action.fromAccounts.push({ accountId: src.accountId, currency: src.currency, amount, amountBase: take });
+        src.takenBase = takenBase;
+        src.takenNative = takenNative;
         need -= take;
       }
-      if (src.left <= 0) qi += 1;
+      if (src.takenBase >= src.base) qi += 1;
     }
   }
 }
 
-function deficitWarning(mode, deficit, digits) {
-  const money = formatMoney(deficit, { digits });
+function deficitWarning(mode, deficit, digits, currency) {
+  const money = formatMoney(deficit, { digits, currency });
   return {
     code: 'deficit',
     message: mode === 'idle'
@@ -265,11 +304,11 @@ function needsEstimateWarning(mode) {
   };
 }
 
-function noncompliantWarning(items) {
+function noncompliantWarning(items, currency) {
   const names = items.map((it) => String(it.holding.name || '').trim() || ASSET_CLASSES[it.assetClass]?.label).join('، ');
   return {
     code: 'noncompliant_holdings',
-    message: `عندك استثمارات غير متوافقة مع الشريعة (${names}): الواجب تخرج منها في أقرب فرصة وتتخلص من عوائدها المحرّمة، والخطة دي مش بتزوّد عليها ولا جنيه.`,
+    message: `عندك استثمارات غير متوافقة مع الشريعة (${names}): الواجب تخرج منها في أقرب فرصة وتتخلص من عوائدها المحرّمة، والخطة دي مش بتزوّد عليها ولا ${CURRENCIES[currency].short}.`,
   };
 }
 
@@ -288,7 +327,7 @@ function metalPriceWarning(actions, settings) {
   };
 }
 
-function summarize(actions, available) {
+function summarize(actions, available, currency) {
   let allocated = 0;
   let expectedAnnualProfit = 0;
   let expectedMonthlyProfit = 0;
@@ -305,19 +344,22 @@ function summarize(actions, available) {
     expectedAnnualProfit,
     expectedMonthlyProfit,
     blendedReturnPct: allocated > 0 ? weighted / allocated : 0,
+    currency,
   };
 }
 
 /**
- * Allocation plan (SPEC §6.10). mode 'idle' plans liquidity.idle.amount and says which account each
- * action is funded from; mode 'manual' (options.amount given, minor units) plans that amount with no
- * sources. In 'idle' mode a liquidity deficit blocks the plan (no actions + 'deficit' warning).
+ * Allocation plan (SPEC §6.10), in the base currency (summary.currency). mode 'idle' plans
+ * liquidity.idle.amount and says which account each action is funded from (fromAccounts, native amounts
+ * plus amountBase); mode 'manual' (options.amount given, minor units of the base currency) plans that
+ * amount with no sources. In 'idle' mode a liquidity deficit blocks the plan (no actions + 'deficit' warning).
  * options.liquidity: a computeLiquidity(state, asOf) result to reuse (optional, avoids recomputing).
  * Amounts are rounded DOWN to settings.roundingStep; actions under settings.minActionAmount are folded
  * into the largest action of the same step (or left over); leftover = available - allocated.
  */
 export function buildAllocationPlan(state, asOf, { amount = null, liquidity = null } = {}) {
   const settings = state?.settings || {};
+  const base = baseCurrency(settings);
   const digits = digitsOf(settings);
   const liq = liquidity || computeLiquidity(state, asOf);
   const mode = amount === null || amount === undefined ? 'idle' : 'manual';
@@ -326,9 +368,9 @@ export function buildAllocationPlan(state, asOf, { amount = null, liquidity = nu
   const longTarget = targetAllocation(settings);
 
   const warnings = [];
-  if (liq.deficit > 0) warnings.push(deficitWarning(mode, liq.deficit, digits));
+  if (liq.deficit > 0) warnings.push(deficitWarning(mode, liq.deficit, digits, base));
   if (liq.needsEstimate) warnings.push(needsEstimateWarning(mode));
-  if (portfolio.noncompliant.length) warnings.push(noncompliantWarning(portfolio.noncompliant));
+  if (portfolio.noncompliant.length) warnings.push(noncompliantWarning(portfolio.noncompliant, base));
 
   let actions = [];
   const blocked = mode === 'idle' && liq.deficit > 0;
@@ -340,7 +382,7 @@ export function buildAllocationPlan(state, asOf, { amount = null, liquidity = nu
     };
     const amounts = finalizeAmounts(waterfall(state, asOf, available, liq, portfolio, longTarget), settings);
     actions = amounts.map((a) => buildAction(a, settings, ctx));
-    if (mode === 'idle') assignSources(actions, liq.idle.byAccount);
+    if (mode === 'idle') assignSources(actions, liq.idle.byAccount, { base, settings, asOf });
   }
   const metal = metalPriceWarning(actions, settings);
   if (metal) warnings.push(metal);
@@ -350,7 +392,7 @@ export function buildAllocationPlan(state, asOf, { amount = null, liquidity = nu
     mode,
     available,
     actions,
-    summary: summarize(actions, available),
+    summary: summarize(actions, available, base),
     warnings,
     liquidity: liq,
   };

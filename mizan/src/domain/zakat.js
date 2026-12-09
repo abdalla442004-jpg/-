@@ -1,17 +1,29 @@
 // Zakat: nisab, hawl (Hijri by default), the zakatable base, the amount due and payments.
 // Rulings follow SPEC §6.2 and §11 (AAOIFI / International Islamic Fiqh Academy).
 // Pure functions; amounts in minor units; user-facing text in Arabic.
+//
+// Currencies (SPEC §13.4): zakat is assessed on the wealth as it stands on the day it falls due, at that day's
+// rate. Every item (cash, holdings, receivables, deductions) is valued in the base currency (settings.currency) at
+// the rate of the valuation date (the hawl date; asOf before it). Breakdown items keep the native amount (`value`,
+// `currency`) and add its base value (`valueBase`); `zakatable`, the totals and the amount due are in the base
+// currency. The nisab converts the metal price from settings.metalPricesCurrency into the base currency on the same
+// date. A saved hawl (zakat record) stays in the currency it was made in (record.currency); payments toward a hawl
+// are converted into that currency at the rate of each payment's own date (flow rule).
 import {
   ASSET_CLASSES, NISAB_GOLD_GRAMS, NISAB_SILVER_GRAMS, ZAKAT_RATE_HIJRI, ZAKAT_RATE_GREGORIAN,
   ZAKAT_JEWELRY_OPTIONS,
 } from '../core/constants.js';
+import { CURRENCIES } from '../core/currencies.js';
+import {
+  baseCurrency, convert, convertPrice, itemCurrency, metalPricesCurrency, toBase,
+} from '../core/fx.js';
 import { roundMinor, percentOf } from '../core/money.js';
 import {
   addDays, addZakatYear, diffDays, formatHijri, isValidISO, isValidMonthKey, minISO, monthStart, relativeDays,
 } from '../core/dates.js';
 import { makeZakatRecord } from '../core/schema.js';
 import {
-  END_OF_TIME, accountBalances, holdingPositions, sortTransactions,
+  END_OF_TIME, accountBalances, accountCurrencies, holdingPositions, sortTransactions,
 } from './ledger.js';
 import { computeDebts } from './debts.js';
 import { computePurification } from './purification.js';
@@ -60,13 +72,31 @@ const priceFieldName = (basis) => (basis === 'silver' ? 'سعر جرام الف�
 // Nisab, rate, hawl
 // ---------------------------------------------------------------------------
 
-/** Nisab value: 85 g x gold24 price (default) or 595 g x silver price. */
-export function nisabInfo(settings) {
+/**
+ * Nisab value: 85 g x gold24 price (default) or 595 g x silver price.
+ * pricePerGram is the saved metal price, in `priceCurrency` (settings.metalPricesCurrency); value and
+ * pricePerGramBase are in the base currency (`currency`), converted at the rate of `date` (no date: the latest rate).
+ */
+export function nisabInfo(settings, date) {
   const basis = settings?.nisabBasis === 'silver' ? 'silver' : 'gold';
   const grams = basis === 'silver' ? NISAB_SILVER_GRAMS : NISAB_GOLD_GRAMS;
   const raw = settings?.metalPrices?.[basis === 'silver' ? 'silver' : 'gold24'];
   const pricePerGram = isNum(raw) && raw > 0 ? raw : 0;
-  return { basis, grams, pricePerGram, value: roundMinor(grams * pricePerGram), missingPrice: pricePerGram <= 0 };
+  const currency = baseCurrency(settings);
+  const priceCurrency = metalPricesCurrency(settings);
+  // Stock rule: the metal price converts into the base currency at the rate of the valuation date.
+  const converted = pricePerGram > 0 ? convertPrice(pricePerGram, priceCurrency, currency, settings, date) : 0;
+  const pricePerGramBase = converted > 0 ? converted : 0;
+  return {
+    basis,
+    grams,
+    pricePerGram,
+    value: roundMinor(grams * pricePerGramBase),
+    missingPrice: pricePerGramBase <= 0,
+    currency,
+    priceCurrency,
+    pricePerGramBase,
+  };
 }
 
 /** 2.5% per Hijri year, 2.577% when the user counts the hawl in Gregorian years. */
