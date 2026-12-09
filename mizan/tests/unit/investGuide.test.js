@@ -179,6 +179,14 @@ test('Sharia copy states differing views fairly and never turns an index or a pr
   for (const id of ['sharia-certificates', 'sharia-not-fatwa']) assert.match(findTip(id).tip.body, /اسأل عالم تثق فيه/);
   assert.equal(findTip('sharia-certificates').tip.claimIds.length, 0);
   assert.doesNotMatch(findTip('sharia-certificates').tip.body, /دار الإفتاء|مجمع|أيوف/);
+  // no verified source states the scholars' positions on certificates or capital gains, so the tips state none
+  assert.doesNotMatch(findTip('sharia-certificates').tip.body, /عقد تمويل|ربا|الأحوط/);
+  assert.match(findTip('sharia-purify').tip.body, /ما اتكلمش عن تطهير الأرباح الرأسمالية/);
+  assert.doesNotMatch(findTip('sharia-purify').tip.body, /رأيين/);
+  // Dar al-Ifta 5075 is scoped to the contract in its question; the Sah programme is described as dated announcements
+  assert.match(findTip('sharia-prohibited').tip.body, /اللي وردت في السؤال/);
+  assert.match(findTip('saudi-options').tip.body, /أعلنت في 2024/);
+  assert.match(findTip('saudi-options').tip.body, /لسه بتتصدر/);
 });
 
 test('tone and actions: two to four sentences, known routes, sections and tabs', () => {

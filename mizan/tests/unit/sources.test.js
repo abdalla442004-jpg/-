@@ -113,6 +113,37 @@ test('binding corrections from the verification pass are kept', () => {
   assert.match(claimById('sharia:aaoifi-ss21-screening-thresholds').quote, /does not exceed 30%/);
 });
 
+test('second-pass corrections: footnotes quoted, scopes kept, no claim beyond the page', () => {
+  const q = (id) => claimById(id).quote;
+  const s = (id) => claimById(id).summary;
+  // IIFA footnotes: 28's [3] names 120 (13/3); 63's [2] points to 77 and 87, which were not reviewed
+  assert.ok(q('sharia:iifa-28-zakah-shares').includes('120 (13/3)'));
+  assert.ok(q('sharia:iifa-63-default-prohibition-and-trading-bans').includes('77 (8/8)'));
+  assert.ok(q('sharia:iifa-63-default-prohibition-and-trading-bans').includes('شروط الصرف المعروفة'));
+  assert.match(s('sharia:iifa-63-default-prohibition-and-trading-bans'), /ما راجعهمش/);
+  // SS21 3/4/7 (funds and managed wealth) and SS17 5/2/2 (no purchase undertaking at nominal value) are quoted
+  assert.ok(q('sharia:aaoifi-ss21-screening-thresholds').includes('management of wealth, like funds'));
+  assert.ok(q('sharia:aaoifi-ss17-sukuk-vs-bonds').includes('5/2/2'));
+  // Dar al-Ifta 5075 rules on the contract in its question; Mizan compares, it does not call it a breach
+  assert.doesNotMatch(s('sharia:ifta-5075-margin'), /مخالف/);
+  assert.match(s('sharia:ifta-5075-margin'), /اللي ورد في السؤال/);
+  assert.doesNotMatch(s('sharia:iifa-178-sukuk'), /في السوق/);
+  assert.doesNotMatch(q('local:dar-alifta-gold-fatwa-820'), /لعلة النقدية/);
+  // FINRA and Vanguard: the full list of approaches, the scope of the research, Mizan's additions marked
+  assert.ok(q('portfolio:finra-rebalancing-annual-and-methods').includes('redirecting money to the lagging asset classes'));
+  assert.match(s('portfolio:finra-check-registration'), /ميزان بيضيف/);
+  assert.ok(s('portfolio:vanguard-threshold-vs-calendar').includes('60/40'));
+  assert.doesNotMatch(s('portfolio:vanguard-threshold-vs-calendar'), /مؤسسية/);
+  assert.doesNotMatch(s('portfolio:finra-dca-regular-investing'), /التفوق على السوق/);
+  assert.ok(q('portfolio:vanguard-lump-sum-vs-dca').includes('not delaying when funds are available'));
+  assert.ok(q('portfolio:finra-fees-compound').includes('ask questions and shop around'));
+  // Sah: a dated announcement, no rate
+  assert.match(s('local:sah-launch-gov-savings-sukuk'), /2024/);
+  // published ids stay; start-investing cites context only (its advice item is mizan_guidance)
+  assert.deepEqual(claimsForAdvice('start-investing'),
+    ['portfolio:finra-dca-regular-investing', 'portfolio:finra-vanguard-written-plan']);
+});
+
 test('ADVICE_CLAIMS maps known advice rules to verified claims, frozen', () => {
   assert.ok(Object.isFrozen(ADVICE_CLAIMS));
   for (const [rule, ids] of Object.entries(ADVICE_CLAIMS)) {

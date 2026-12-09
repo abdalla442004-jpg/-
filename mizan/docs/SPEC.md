@@ -962,8 +962,8 @@ Hidden when `sample` resolves null or a call rejects `not_granted`/`sampling_dis
 ```js
 export const SOURCE_KINDS = { sharia: { label: 'جهة شرعية' }, regulator: { label: 'جهة رقابية' },
   research: { label: 'أبحاث ودراسات' }, provider: { label: 'مقدّم خدمة' } };
-export const SOURCES = Object.freeze([]);   // this release: empty (nothing could be verified)
-export const CLAIMS = Object.freeze([]);    // this release: empty
+export const SOURCES = Object.freeze([...]);   // 34 sources, from the verification pass of 2026-12-09
+export const CLAIMS = Object.freeze([...]);    // 44 claims (15.2 lists them by tip and rule)
 // Source: { id, name (Arabic), publisher, title, number: string|null, year: number|null, url (https://…),
 //           kind (SOURCE_KINDS key), lang: 'ar'|'en', checkedAt (ISO date) }
 // Claim:  { id, sourceId, summary (Arabic, what Mizan takes from it), quote (verbatim from the opened page),
@@ -986,7 +986,10 @@ export function validateRegistry(sources = SOURCES, claims = CLAIMS) → string[
   `sourcesFor(['nope'])` is `[]` and `sourceIdsForClaims(['nope'])` is `[]`. `SOURCES` and `CLAIMS` are frozen.
 - **Verification queue.** This list lives here and in the design scratchpad only, never in code. The pass of
   2026-12-09 verified 44 claims (15.2 lists them). Every claim id of the earlier queue was replaced by a verified claim
-  with its own id, except the rows below, which still failed. Re-run a check when its page can be read.
+  with its own id, except the rows below, which still failed. Re-run a check when its page can be read. A second check
+  the same day re-read every claim against its page: it lengthened eleven quotes (footnotes, and the clauses a summary
+  relied on), dropped one fragment no summary needed, narrowed several summaries and tips, and changed no id; the last
+  three rows come from it.
 
 | claim (failed or not reached) | would back | why it failed |
 |---|---|---|
@@ -999,10 +1002,19 @@ export function validateRegistry(sources = SOURCES, claims = CLAIMS) → string[
 | Vanguard "Rational rebalancing" (not reached) | `manage-band` | the PDF moved (404 page) |
 | Egypt's sovereign sukuk law 138 of 2021, CBE pages, SAMA consumer pages, an S&P Islamic index methodology (not reached) | `egypt-options`, `saudi-options`, `sharia-stocks` | no readable page; request rejected; empty reply; 403 |
 | AAOIFI SS 13 (mudarabah) and the Arabic originals of SS 17, 21, 35 (not reached) | `build-expected`, `sharia-stocks` | 404; members-only |
+| IIFA resolutions 77 (8/8) and 87 (9/4) (not reached) | `sharia-stocks` (whether the academy later tolerated small ratios) | resolution 63's footnote [2] points to them; the academy site search found no page for either |
+| IIFA resolution on credit cards (not reached) | `PROHIBITED_INSTRUMENTS` credit-card reason | resolution 63 deferred the question and its footnote [3] points to 96 (10/4); no page opened, so no number is cited |
+| Scholars' positions on purifying capital gains, and on bank certificates (not reached) | `sharia-purify`, `sharia-certificates`, the purification hints | no verified page states them; the copy names no position |
 
   When a claim is verified, the content agent adds the source and the claim, sets the tip's `claimIds` (its
   `sourceIds` always equal `sourceIdsForClaims(claimIds)`), and switches its `provenance` to `'source'` only if the
   quotes support the whole tip. A claim's caveats stay binding after verification (15.0).
+- **Re-verifying.** Compare each quote fragment (split at " … ") with the page text after NFC, collapsed whitespace
+  and plain quote marks and dashes. aaoifi.com PDFs have answered 404 to a plain client: retry with a browser
+  User-Agent. The Vanguard PDFs are two-column: read the non-layout `pdftotext` output, because some quoted sentences
+  are contiguous only there. Build Arabic quotes from the page text itself, never by retyping, because the order of
+  diacritics must match. A summary or tip that leans on a footnote or a later clause gets that text into the quote
+  too.
 
 ### 15.2 Guidance content: `src/core/investGuide.js` (content agent)
 ```js
@@ -1025,10 +1037,11 @@ export function findTip(id) → { section, tip } | null
   that uses a settings or defaults placeholder lists its key in `settingsUsed` or `defaultsUsed`.
 - **A source's numbers.** A digit written in the copy is a source's number. It may appear only in a tip that cites the
   claim whose quote contains it: `build-costs` (1, 20, 100,000, 4 and 28,000, `portfolio:finra-fees-compound`),
-  `manage-concentration` (10), `sharia-stocks` (30 and 5) and `saudi-options` (2025). `renderGuideText` writes these
-  in Arabic-Indic digits too when `settings.digits` is `'arab'`. Where a source's number differs from Mizan's default,
-  the tip gives both and says how to change Mizan's (`before-emergency`: FINRA's three to six months next to
-  `{emergencyMonths}` and the liquidity settings).
+  `manage-band` (60 and 40, `portfolio:vanguard-threshold-vs-calendar`), `manage-concentration` (10), `sharia-stocks`
+  (30 and 5) and `saudi-options` (2024 and 2025). `renderGuideText` writes these in Arabic-Indic digits too when
+  `settings.digits` is `'arab'`. Where a source's number differs from Mizan's default, the tip gives both and says how
+  to change Mizan's (`before-emergency`: FINRA's three to six months next to `{emergencyMonths}` and the liquidity
+  settings).
 - **Provenance and citations.** Any tip may cite verified claims (`claimIds`); the UI shows their sources as links
   under the tip. `provenance` is `'source'` only when the cited quotes support the whole tip: today
   `build-diversify`, `build-costs`, `build-licensed`, `protect-guaranteed` and `protect-understand`. Every other
@@ -1036,7 +1049,10 @@ export function findTip(id) → { section, tip } | null
   A tip names an outside body only when it cites a source of that body, and it names the body as what it is (a
   regulator's warning, a provider's research, an index methodology), never as a fatwa. Where Sharia sources differ, the
   tip states each view fairly, says which one Mizan applies and why (§11), and tells the user to ask a scholar they
-  trust. A government programme is described only from its verified page, with no rate.
+  trust. A view is stated only from a verified page: where none was verified (bank certificates, purifying capital
+  gains) the tip says only that scholars differ, gives Mizan's rule and its reason, and names no position. A fatwa is
+  scoped to the case in its question. A government programme is described only from its verified pages, as dated
+  announcements, with no rate, and the user is told to check that it still runs.
 - **Sections and tips** (ids are fixed because advice actions and tests refer to them). The copy lives in
   `investGuide.js`; each gist says what the tip conveys, and the last column lists the verified claims it cites.
 
@@ -1050,26 +1066,26 @@ export function findTip(id) → { section, tip } | null
 |  | `before-risk-profile` | answer the risk questions so the target fits age, horizon and tolerance (action: settings, section investing) | mizan_guidance | `portfolio:finra-risk-tolerance-definition`, `portfolio:finra-allocation-horizon` |
 | `build`: ابني محفظتك | `build-diversify` | spread money across several classes and several holdings, never all in one company (FINRA definitions of diversification and concentration risk) | source | `portfolio:finra-diversification-definition`, `portfolio:finra-concentration-risk-definition` |
 |  | `build-profile` | the target comes from the profile or a custom allocation; model portfolios are Mizan's defaults, not a recommendation from any body | mizan_default | `portfolio:finra-allocation-horizon` |
-|  | `build-costs` | ask about every fee and compare: fees compound and come out of the return (FINRA's dollar example, Vanguard on costs) | source | `portfolio:finra-fees-compound`, `portfolio:vanguard-cost-compounds` |
+|  | `build-costs` | FINRA: ask and compare what an investment costs to buy, hold and sell (commissions, yearly fund expenses); small fee differences compound (FINRA's dollar example); Vanguard: costs compound and are within your control | source | `portfolio:finra-fees-compound`, `portfolio:vanguard-cost-compounds` |
 |  | `build-licensed` | deal only with licensed providers; in Egypt check the licence and the negative list of الهيئة العامة للرقابة المالية, in Saudi Arabia the list of هيئة السوق المالية; beware of imposters | source | `local:fra-verify-licence-negative-list`, `local:fra-negative-list-licensed-registry-2025`, `local:cma-deal-only-authorised`, `local:cma-unlicensed-social-media`, `portfolio:finra-check-registration` |
-|  | `build-expected` | every return shown is expected, never guaranteed; in profit-and-loss contracts and sukuk you share the loss, and the manager guarantees only for misconduct | mizan_rule | `sharia:iifa-178-sukuk`, `sharia:aaoifi-ss17-sukuk-vs-bonds` |
-| `manage`: إدارة المحفظة | `manage-band` | Mizan suggests rebalancing beyond `{rebalanceBandPct}` points (a Mizan default); Vanguard's threshold research (daily-monitored funds) and FINRA's yearly review as context | mizan_default, defaultsUsed rebalanceBandPct | `portfolio:vanguard-threshold-vs-calendar`, `portfolio:finra-rebalancing-annual-and-methods` |
+|  | `build-expected` | every return shown is expected, never guaranteed; in profit-and-loss contracts and sukuk you share the loss, and the manager guarantees only for misconduct; SS 17: the prospectus may not promise a fixed profit | mizan_rule | `sharia:iifa-178-sukuk`, `sharia:aaoifi-ss17-sukuk-vs-bonds` |
+| `manage`: إدارة المحفظة | `manage-band` | Mizan suggests rebalancing beyond `{rebalanceBandPct}` points (a Mizan default); Vanguard's threshold research (daily-monitored funds, result for a 60/40 portfolio) and FINRA's yearly review as context | mizan_default, defaultsUsed rebalanceBandPct | `portfolio:vanguard-threshold-vs-calendar`, `portfolio:finra-rebalancing-annual-and-methods` |
 |  | `manage-new-money` | rebalance with new money first; sell only if you agree, and only back to the target; FINRA lists new money to lagging classes as a method | mizan_default | `portfolio:finra-rebalancing-annual-and-methods` |
-|  | `manage-monthly` | invest a fixed amount every month (`{savingsTargetPct}`% of income when there is no history); a lump sum invested at once beat cost averaging about two-thirds of the time in Vanguard's data, not a promise | mizan_guidance, settingsUsed savingsTargetPct | `portfolio:finra-dca-regular-investing`, `portfolio:vanguard-lump-sum-vs-dca` |
+|  | `manage-monthly` | invest a fixed amount every month (`{savingsTargetPct}`% of income when there is no history); FINRA: equal amounts at regular intervals take some emotion out, and the lower-return drawback does not apply to money invested as it is earned; Vanguard: a lump sum beat cost averaging about two-thirds of the time on global data (no Egypt or Saudi analysis) and investors gain by not delaying; not a promise | mizan_guidance, settingsUsed savingsTargetPct | `portfolio:finra-dca-regular-investing`, `portfolio:vanguard-lump-sum-vs-dca` |
 |  | `manage-concentration` | Mizan warns above `{singleHoldingMaxPct}`% in one company and `{volatileClassMaxPct}`% in one volatile class (defaults, not rules); FINRA quotes "some experts" at 10% and says no single figure suits everyone | mizan_default, defaultsUsed singleHoldingMaxPct, defaultsUsed volatileClassMaxPct | `portfolio:finra-concentration-risk-definition`, `portfolio:finra-single-stock-10pct` |
 |  | `manage-review` | review once every `{reviewEveryMonths}` months (good moment: the zakat date) and whenever you add money; no impulsive decisions in volatile markets | mizan_default, defaultsUsed reviewEveryMonths | `portfolio:finra-rebalancing-annual-and-methods`, `portfolio:finra-stay-the-course-volatility` |
 | `sharia`: الضوابط الشرعية | `sharia-no-riba` | no interest-bearing deposits, certificates, bonds, bills or loans; SS 21 and IIFA 178 forbid issuing and trading interest-bearing bonds; the alternative is investment sukuk | mizan_rule | `sharia:aaoifi-ss21-bonds-prohibited`, `sharia:iifa-178-sukuk` |
-|  | `sharia-prohibited` | no margin, short selling, options or futures; gold and currency hand to hand; Dar al-Ifta's different view on margin financing and wrought gold, the view Mizan keeps and why (link: learn) | mizan_rule | `sharia:aaoifi-ss21-margin-short-sale-derivatives`, `sharia:iifa-63-default-prohibition-and-trading-bans`, `sharia:iifa-84-gold-possession`, `sharia:ifta-5075-margin`, `local:dar-alifta-gold-fatwa-820`, `sharia:ifta-4001-gold-installments`, `sharia:ifta-5018-gold-online` |
-|  | `sharia-stocks` | screen on main activity and ratios; SS 21's 30/30/5 ("does not exceed", market-cap denominator); the tool starts at `{screenDebtPct}`/`{screenDepositsPct}`/`{screenIncomePct}`% and can be changed; IIFA 63 stricter, fatwa 3397 sets no ratios, MSCI is an index methodology | mizan_default, defaultsUsed screen | `sharia:aaoifi-ss21-screening-thresholds`, `sharia:iifa-63-default-prohibition-and-trading-bans`, `sharia:ifta-3397-bourse-shares`, `sharia:msci-islamic-screening-ratios` |
-|  | `sharia-purify` | purify the impermissible share of dividends; SS 21's per-share method differs from Mizan's simpler one; scholars differ on capital gains and Mizan lets you choose (setting) | mizan_rule, settingsUsed purifyCapitalGains | `sharia:aaoifi-ss21-purification` |
-|  | `sharia-certificates` | fixed-return bank certificates: a known difference of opinion among scholars in Egypt; Mizan takes the cautious view and does not recommend them; ask a scholar you trust (no body named: no page verified) | mizan_rule | – |
+|  | `sharia-prohibited` | no margin, short selling, options or futures; IIFA 84: possession in the session for gold; IIFA 63: no deferred-delivery currency trades; Mizan keeps gold and currency hand to hand; Dar al-Ifta's different view on the margin contract in fatwa 5075's question and on wrought gold, the view Mizan keeps and why (link: learn) | mizan_rule | `sharia:aaoifi-ss21-margin-short-sale-derivatives`, `sharia:iifa-63-default-prohibition-and-trading-bans`, `sharia:iifa-84-gold-possession`, `sharia:ifta-5075-margin`, `local:dar-alifta-gold-fatwa-820`, `sharia:ifta-4001-gold-installments`, `sharia:ifta-5018-gold-online` |
+|  | `sharia-stocks` | screen on main activity and ratios; SS 21's 30/30/5 ("does not exceed", market-cap denominator); the tool starts at `{screenDebtPct}`/`{screenDepositsPct}`/`{screenIncomePct}`% and can be changed; IIFA 63 stricter (its text sets no ratios; its footnote points to two resolutions not reviewed), fatwa 3397 sets no ratios, MSCI is an index methodology | mizan_default, defaultsUsed screen | `sharia:aaoifi-ss21-screening-thresholds`, `sharia:iifa-63-default-prohibition-and-trading-bans`, `sharia:ifta-3397-bourse-shares`, `sharia:msci-islamic-screening-ratios` |
+|  | `sharia-purify` | purify the impermissible share of dividends; SS 21's per-share method differs from Mizan's simpler one; SS 21 is silent on capital gains, so Mizan leaves them to a setting (no position named: none verified) | mizan_rule, settingsUsed purifyCapitalGains | `sharia:aaoifi-ss21-purification` |
+|  | `sharia-certificates` | fixed-return bank certificates and deposits: a known difference of opinion among contemporary scholars; Mizan does not recommend them because it never recommends a return fixed in advance, and offers expected-return alternatives; ask a scholar you trust (no body and no position named: no page verified) | mizan_rule | – |
 |  | `sharia-not-fatwa` | Mizan organizes and calculates; it is not a fatwa; personal cases go to a trusted scholar | mizan_rule | – |
 | `protect`: احمِ نفسك | `protect-guaranteed` | be very careful with «عائد عالي مضمون» offers (FINRA red flags; the fraud pattern described by الهيئة العامة للرقابة المالية) | source | `portfolio:finra-fraud-red-flags`, `local:fra-fraud-pattern-small-profits` |
 |  | `protect-understand` | do not put money in something you cannot explain simply: what it is, its risks, how it makes money; walk away from pressure | source | `portfolio:finra-fraud-red-flags` |
 |  | `protect-records` | keep contracts and receipts and record every movement in Mizan | mizan_guidance | – |
 | `egypt`: لو فلوسك بالجنيه | `egypt-options` | for liquidity: Islamic savings accounts and Sharia-compliant money-market funds; long term: compliant equity funds, sukuk funds, gold hand to hand; ask for the Sharia board and check the licence (no index, product or law named) | mizan_guidance | `local:fra-verify-licence-negative-list` |
 |  | `egypt-inflation` | money left idle loses value with inflation; Mizan estimates it from your inflation setting | mizan_default, settingsUsed inflationPct | – |
-| `saudi`: لو فلوسك بالريال | `saudi-options` | ask banks and providers for Sharia-compliant products and check the licence; Sah described only from the Ministry of Finance pages, with no rate, and the return can change per issue | mizan_guidance | `local:cma-deal-only-authorised`, `local:sah-launch-gov-savings-sukuk`, `local:sah-ijara-structure-2025` |
+| `saudi`: لو فلوسك بالريال | `saudi-options` | ask banks and providers for Sharia-compliant products and check the licence; Sah described only from the Ministry of Finance pages, as dated announcements (the 2024 launch, the February 2025 ijara change), with no rate; the return can change per issue, and the user checks that issues continue | mizan_guidance | `local:cma-deal-only-authorised`, `local:sah-launch-gov-savings-sukuk`, `local:sah-ijara-structure-2025` |
 |  | `saudi-currency` | if you will spend the money in pounds later, the exchange rate is a risk too; Mizan shows both currencies (§13) | mizan_guidance | – |
 
 - **Verified registry** (pass of 2026-12-09; quotes copied from the opened pages, `checkedAt` 2026-12-09). Claims
@@ -1085,11 +1101,11 @@ export function findTip(id) → { section, tip } | null
 | `finra-financial-hardship` | FINRA | 2024 | `portfolio:finra-emergency-fund-months`, `portfolio:finra-emergency-fund-liquid` | `before-emergency` | `emergency-first`, `soon-money` |
 | `finra-financial-foundations` | FINRA | – | `portfolio:finra-high-cost-debt-first` | `before-interest-debt` | `interest-debt`, `confirm-debt-kind` |
 | `finra-fees` | FINRA | – | `portfolio:finra-fees-compound` | `build-costs` | – |
-| `finra-dollar-cost-averaging` | FINRA | 2026 | `portfolio:finra-dca-regular-investing` | `manage-monthly` | `contribution` |
+| `finra-dollar-cost-averaging` | FINRA | 2026 | `portfolio:finra-dca-regular-investing` | `manage-monthly` | `contribution`, `start-investing` |
 | `finra-turbulent-markets` | FINRA | 2024 | `portfolio:finra-stay-the-course-volatility` | `manage-review` | – |
 | `finra-red-flags` | FINRA | – | `portfolio:finra-fraud-red-flags`, `portfolio:finra-check-registration` | `protect-guaranteed`, `protect-understand`, `build-licensed` | – |
 | `vanguard-rebalancing-edge` | Vanguard | 2024 | `portfolio:vanguard-threshold-vs-calendar` | `manage-band` | – |
-| `vanguard-principles` | Vanguard | – | `portfolio:vanguard-cost-compounds`, `portfolio:finra-vanguard-written-plan` | `build-costs` | `start-investing` |
+| `vanguard-principles` | Vanguard | – | `portfolio:vanguard-cost-compounds`, `portfolio:finra-vanguard-written-plan` (published id kept; Vanguard is its only source) | `build-costs` | `start-investing` |
 | `vanguard-cost-averaging` | Vanguard | 2023 | `portfolio:vanguard-lump-sum-vs-dca` | `manage-monthly` | `idle-money` |
 | `mof-sah-launch` | وزارة المالية السعودية | 2024 | `local:sah-launch-gov-savings-sukuk` | `saudi-options` | – |
 | `mof-sah-ijara` | وزارة المالية السعودية | 2025 | `local:sah-ijara-structure-2025` | `saudi-options` | – |
@@ -1136,14 +1152,19 @@ export function findTip(id) → { section, tip } | null
     everywhere, so `protect-guaranteed` quotes the phrase to beware of inside «…».
   - A tip that cites Dar al-Ifta together with another Sharia publisher says which view Mizan follows ("ميزان ماشي على")
     and "اسأل عالم تثق فيه"; "MSCI" appears only with "مش فتوى"; a tip that names «صح» has no "%" and says the return
-    can change from one issue to the next.
+    can change from one issue to the next. `sharia-certificates` names no position ("عقد تمويل", "ربا", "الأحوط"),
+    `sharia-purify` says SS 21 is silent on capital gains and has no "رأيين", `sharia-prohibited` scopes fatwa 5075 to
+    its question, and `saudi-options` dates the Sah announcements and says to check that issues continue.
   - Two to four sentences per tip; every `action.route` is a route id of the app (`dashboard, transactions, plan,
     investments, advice, accounts, budget, zakat, goals, debts, reports, learn, settings`), settings actions use a
     settings section and advice actions an advice tab.
 - **Tests** (`tests/unit/sources.test.js`, added by the verification pass): registry fields (languages, numbers as
   strings, quotes whose only gap marker is " … "), the dropped claims stay out, the binding corrections (IIFA
-  "121 (13/3)" with the alternate number 120, "28 (4/3)", MSCI not a fatwa, no Sah rate), and `ADVICE_CLAIMS` (known
-  rule ids, verified claim ids, frozen arrays, `adviceCitations`).
+  "121 (13/3)", whose summary names 120 (13/3) as the number in IIFA 28's footnote, "28 (4/3)", MSCI not a fatwa, no
+  Sah rate), the second-check corrections (IIFA 28's footnote naming 120 (13/3) and IIFA 63's footnote and currency
+  clause in the quotes, SS 21 3/4/7 and SS 17 5/2/2 quoted, fatwa 5075 scoped to its question, Mizan's additions
+  marked, the 60/40 scope of the Vanguard band research, no Sah rate), and `ADVICE_CLAIMS` (known rule ids, verified
+  claim ids, frozen arrays, `adviceCitations`, `start-investing` citing context only).
 
 ### 15.3 Domain
 Five modules: `src/core/investDefaults.js`, `src/domain/screening.js`, `src/domain/rebalance.js`,
