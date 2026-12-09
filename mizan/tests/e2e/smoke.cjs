@@ -1,19 +1,22 @@
 // Smoke test: every route, mobile + desktop, light + dark, with demo data and with an empty state.
-// Usage: node tests/e2e/smoke.cjs [--built] [--only <route>] [--quick]
-//   --built  use a freshly built single-file bundle via file:// instead of dev.html over http
-//   --only   visit a single route
-//   --quick  mobile + light only
+// Usage: node tests/e2e/smoke.cjs [--built] [--claude] [--only <route>] [--quick]
+//   --built   use a freshly built single-file bundle via file:// instead of dev.html over http
+//   --claude  run in fake-Claude mode (tests/e2e/fakeClaude.js): db storage, the assistant route is visited too
+//   --only    visit a single route
+//   --quick   mobile + light only
 // Screenshots: $SHOTS_DIR/smoke (default /tmp/claude-0/s/859148235283/scratchpad/shots/smoke).
 const path = require('node:path');
 const fs = require('node:fs');
-const { startServer, buildBundle, launch, openApp, h, closeAll, ROUTES } = require('./harness.cjs');
+const { startServer, buildBundle, launch, openApp, h, closeAll, ROUTES, CLAUDE_ROUTES } = require('./harness.cjs');
 
 const args = process.argv.slice(2);
 const built = args.includes('--built');
 const quick = args.includes('--quick');
+const claude = args.includes('--claude');
 const onlyIdx = args.indexOf('--only');
 const only = onlyIdx >= 0 ? args[onlyIdx + 1] : null;
-const SHOTS = process.env.SHOTS_DIR ? path.join(process.env.SHOTS_DIR, 'smoke') : '/tmp/claude-0/s/859148235283/scratchpad/shots/smoke';
+const SHOTS_NAME = claude ? 'smoke-claude' : 'smoke';
+const SHOTS = process.env.SHOTS_DIR ? path.join(process.env.SHOTS_DIR, SHOTS_NAME) : `/tmp/claude-0/s/859148235283/scratchpad/shots/${SHOTS_NAME}`;
 const BAD_TEXT = /(^|[^\p{L}\p{N}_])(undefined|NaN|null)([^\p{L}\p{N}_]|$)/u;
 const NEG_ZERO = /[-−]‎?[0٠](?:[.,٫][0٠]+)?\s*(?:ج\.م|%)/;
 
@@ -62,7 +65,7 @@ async function checkRoute(page, hh, errors, ctx, route, shotName) {
   if (built) url = buildBundle();
   else { server = await startServer(); url = server.url('/dev.html'); }
   const browser = await launch();
-  const routes = only ? [only] : ROUTES;
+  const routes = only ? [only] : (claude ? CLAUDE_ROUTES : ROUTES);
   const viewports = quick ? ['mobile'] : ['mobile', 'desktop'];
   const schemes = quick ? ['light'] : ['light', 'dark'];
   let visits = 0;
@@ -70,7 +73,7 @@ async function checkRoute(page, hh, errors, ctx, route, shotName) {
     for (const viewport of viewports) {
       for (const scheme of schemes) {
         const ctxName = `${viewport}/${scheme}`;
-        const { page, errors } = await openApp(browser, { url, viewport, colorScheme: scheme });
+        const { page, errors } = await openApp(browser, { url, viewport, colorScheme: scheme, claude });
         const hh = h(page);
         const theme = await page.evaluate(() => document.documentElement.dataset.theme);
         if (theme !== scheme) fail(ctxName, `theme should follow colorScheme (got ${theme})`);
@@ -99,5 +102,5 @@ async function checkRoute(page, hh, errors, ctx, route, shotName) {
     console.error(`smoke FAILED: ${failures.length} problem(s) in ${visits} visits\n  - ${failures.join('\n  - ')}`);
     process.exit(1);
   }
-  console.log(`smoke OK: ${visits} route visits (${built ? 'built bundle' : 'dev.html'}), screenshots in ${SHOTS}`);
+  console.log(`smoke OK: ${visits} route visits (${built ? 'built bundle' : 'dev.html'}${claude ? ', fake Claude' : ''}), screenshots in ${SHOTS}`);
 })();

@@ -1,6 +1,7 @@
 // Runs every journey in tests/e2e/journeys/*.cjs against a freshly built bundle (file://), mobile viewport,
 // each in a fresh browser context. Usage: node tests/e2e/run.cjs [--only <name>[,<name>]]
-// Journey contract: see the header of tests/e2e/harness.cjs.
+// Journey contract: see the header of tests/e2e/harness.cjs. Besides { page, h, errors, assert, shotsDir } a journey
+// also receives { browser, url, openApp(opts) -> { page, context, errors, h } } to open more apps (e.g. openApp({ claude: true, seed })).
 const fs = require('node:fs');
 const path = require('node:path');
 const { buildBundle, launch, openApp, h, assert, closeAll, SHOTS_DIR } = require('./harness.cjs');
@@ -30,8 +31,16 @@ const only = onlyIdx >= 0 ? String(args[onlyIdx + 1] || '').split(',').filter(Bo
       const shotsDir = path.join(SHOTS_DIR, 'journeys', journey.name || file);
       fs.mkdirSync(shotsDir, { recursive: true });
       ctx = await openApp(browser, { url, viewport: 'mobile' });
-      await journey.run({ page: ctx.page, h: h(ctx.page, { shotsDir }), errors: ctx.errors, assert, shotsDir });
-      if (ctx.errors.length) { status = 'FAIL'; detail = `console/page errors:\n      ${ctx.errors.map((e) => e.split('\n')[0]).join('\n      ')}`; }
+      // Extra apps a journey opens (for example in fake-Claude mode) have their errors checked too.
+      const extra = [];
+      const openMore = async (o = {}) => {
+        const app = await openApp(browser, { url, viewport: 'mobile', ...o });
+        extra.push(app);
+        return { ...app, h: h(app.page, { shotsDir }) };
+      };
+      await journey.run({ page: ctx.page, h: h(ctx.page, { shotsDir }), errors: ctx.errors, assert, shotsDir, browser, url, openApp: openMore });
+      const all = [...ctx.errors, ...extra.flatMap((a) => a.errors)];
+      if (all.length) { status = 'FAIL'; detail = `console/page errors:\n      ${all.map((e) => e.split('\n')[0]).join('\n      ')}`; }
     } catch (e) {
       status = 'FAIL';
       detail = String(e && e.stack ? e.stack.split('\n').slice(0, 6).join('\n      ') : e);

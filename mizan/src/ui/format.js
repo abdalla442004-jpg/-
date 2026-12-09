@@ -43,7 +43,7 @@ export function money(minor, opts = {}) {
 export function moneySigned(minor, opts = {}) { return money(minor, { sign: true, ...opts }); }
 export function moneyCompact(minor, opts = {}) { return money(minor, { compact: true, ...opts }); }
 /** Amount without the currency suffix. */
-export function moneyPlain(minor, opts = {}) { return money(minor, { currency: false, ...opts }); }
+export function moneyPlain(minor, opts = {}) { return money(minor, { ...opts, currency: false }); }
 
 export function num(n, decimals = 2) {
   return formatNumber(n, { digits: options.digits, decimals });

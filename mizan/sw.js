@@ -1,5 +1,7 @@
 // Mizan service worker: offline-first shell. Bump VERSION to invalidate caches.
-const VERSION = 'mizan-v1';
+// Navigations: network first (updates arrive when online) with the cached page as fallback. Icons: cache first.
+// Not used inside Claude (sandboxed frame): main.js never registers it there.
+const VERSION = 'mizan-v2';
 const CACHE = `${VERSION}-shell`;
 const PRECACHE = [
   './', './index.html', './manifest.webmanifest',

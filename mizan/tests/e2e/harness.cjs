@@ -17,8 +17,23 @@
 //             non-empty at the end. Journeys may assert on it earlier.
 //   assert    node:assert/strict.
 //   shotsDir  directory for screenshots (h.shot('name.png') saves inside it).
+//   browser, url, openApp(opts)   (run.cjs only) open another app in a new context at the same bundle, e.g.
+//             const app = await openApp({ claude: true, seed: {...} }); app.h.goto(...). Its errors fail the journey too.
 //   Throw (or let a Playwright timeout throw) to fail. Journeys must not touch the repo's files.
 //   Run one:  node tests/e2e/run.cjs --only transactions
+//
+// FAKE CLAUDE MODE: openApp(browser, { url, claude: true, seed, uid, features, persist }) injects tests/e2e/fakeClaude.js
+//   (window.claude.use(...) with in-memory db, user, sample, dictation and downloads) before the app loads, so the app boots
+//   exactly as it does inside Claude: data lives in the fake db under data/users/<uid>/..., the assistant route exists, exports
+//   go through the fake `downloads`. `seed` is { 'data/users/fake-user-1/...': body } (applied on the first load only: the
+//   fake db persists across page.reload() through sessionStorage unless persist:false). features: { db, user, sample,
+//   dictation, downloads } set to false makes that capability unavailable. Control it from a journey with h.fake():
+//     await h.fake('queueAnswer', '[{"type":"expense"}]')     // next sample answer
+//     await h.fake('queueInbox', { type: 'tx/add', payload: { tx } }, { note: 'غدا' })   // a chat inbox item for the app to apply
+//     await h.fake('dump', 'data/users/fake-user-1/')          // { path: body } of the fake db
+//     await h.fake('get', path) / h.fake('remoteSet', path, body) / h.fake('setOffline', true) / h.fake('failNext', 'set', 'quota_exceeded')
+//     (await h.fake('downloads')) -> [{ filename, data }] saved through downloads.save
+//   fake members are listed at the top of tests/e2e/fakeClaude.js. h.claudeUid() is the fake user id.
 //
 // h(page) members (all async unless noted):
 //   goto(route, params?, { wait = true })  set location.hash to '#/route?k=v' and wait for main[data-view=route]
@@ -37,6 +52,9 @@
 //   mainText()                              innerText of main#main
 //   shot(fileName)                          screenshot into shotsDir (or an absolute path)
 //   settle(ms = 120)                        wait two animation frames plus ms
+//   fake(method, ...args)                   call window.__fakeClaude[method] (or read the property) in the page (Claude mode only)
+//   claudeUid()                             the fake user id ('fake-user-1' unless openApp got uid)
+//   hash()                                  current location.hash
 //
 // Top level exports: startServer, buildBundle, launch, openApp, h, closeAll, plus the legacy helpers used by
 // gallery.cjs (openPage, shot, close, errorsOf, SHOT_DIR).
@@ -56,6 +74,9 @@ const SHOT_DIR = SHOTS_DIR;
 
 /** Every real route of the app (onboarding excluded: it only shows before onboarding is done). */
 const ROUTES = ['dashboard', 'transactions', 'plan', 'investments', 'accounts', 'budget', 'zakat', 'goals', 'debts', 'reports', 'learn', 'settings'];
+/** Routes in Claude mode (the assistant only exists there). */
+const CLAUDE_ROUTES = [...ROUTES.slice(0, 3), 'assistant', ...ROUTES.slice(3)];
+const FAKE_CLAUDE = path.join(__dirname, 'fakeClaude.js');
 
 const VIEWPORTS = { mobile: { width: 390, height: 844 }, desktop: { width: 1280, height: 800 } };
 
@@ -105,13 +126,19 @@ const isIgnored = (text) => IGNORED_ERRORS.some((re) => re.test(text));
  * openApp(browser, { url, viewport: 'mobile'|'desktop'|{width,height}, colorScheme: 'light'|'dark', hash })
  * -> { page, context, errors }. Waits for html[data-ready].
  */
-async function openApp(browser, { url, viewport = 'mobile', colorScheme = 'light', hash = '' } = {}) {
+async function openApp(browser, { url, viewport = 'mobile', colorScheme = 'light', hash = '', claude = false, seed, uid, features, persist } = {}) {
   const vp = typeof viewport === 'string' ? VIEWPORTS[viewport] : viewport;
   const context = await browser.newContext({
     viewport: vp, deviceScaleFactor: 1, locale: 'ar-EG', timezoneId: 'Africa/Cairo', colorScheme,
     hasTouch: vp.width < 640, isMobile: false, acceptDownloads: true,
   });
   contexts.push(context);
+  if (claude) {
+    const c = typeof claude === 'object' ? claude : {};
+    const fakeOptions = { uid: uid || c.uid, seed: seed || c.seed, features: features || c.features, persist: persist === undefined ? c.persist : persist };
+    await context.addInitScript((o) => { window.__FAKE_CLAUDE_OPTIONS__ = o; }, fakeOptions);
+    await context.addInitScript({ path: FAKE_CLAUDE });
+  }
   const page = await context.newPage();
   const errors = [];
   page.on('console', (m) => { if (m.type() === 'error' && !isIgnored(m.text())) errors.push(`console: ${m.text()}`); });
@@ -148,6 +175,16 @@ function h(page, { shotsDir = SHOTS_DIR } = {}) {
       await self.settle(40);
       return true;
     },
+    async fake(method, ...args) {
+      return page.evaluate(([m, a]) => {
+        const f = window.__fakeClaude;
+        if (!f) throw new Error('fake Claude is not active (open the app with claude: true)');
+        const v = f[m];
+        return typeof v === 'function' ? v.apply(f, a) : JSON.parse(JSON.stringify(v === undefined ? null : v));
+      }, [method, args]);
+    },
+    claudeUid() { return 'fake-user-1'; },
+    async hash() { return page.evaluate(() => location.hash); },
     async state() { return page.evaluate(() => JSON.parse(JSON.stringify(window.__mizan.store.getState()))); },
     async loadDemo() { await page.evaluate(() => window.__mizan.loadDemo()); await self.settle(60); },
     async reset() { await page.evaluate(() => window.__mizan.reset()); await self.settle(60); },
@@ -273,4 +310,4 @@ async function shot(page, name, { fullPage = true, ...rest } = {}) {
 const close = closeAll;
 function errorsOf(page) { return [...(page.consoleErrors || []), ...(page.pageErrors || [])]; }
 
-module.exports = { startServer, buildBundle, launch, openApp, h, closeAll, assert, VIEWPORTS, ROUTES, SHOTS_DIR, SHOT_DIR, openPage, shot, close, errorsOf };
+module.exports = { startServer, buildBundle, launch, openApp, h, closeAll, assert, VIEWPORTS, ROUTES, CLAUDE_ROUTES, SHOTS_DIR, SHOT_DIR, openPage, shot, close, errorsOf };

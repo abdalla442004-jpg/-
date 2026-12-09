@@ -143,19 +143,44 @@
 .sidebar-foot .save-status { padding: var(--space-2) var(--space-3); }
 @keyframes save-pulse { 50% { opacity: 0.4; } }
 
-/* External-change banner */
+/* Status banners (local-only, read-only, stale): fixed stack at the top; --banner-h is measured by app.js */
+.app-banners { position: fixed; inset-inline: 0; top: 0; z-index: 90; display: flex; flex-direction: column; }
 .app-banner {
-  position: fixed; inset-inline: 0; top: 0; z-index: 90; min-height: 56px; padding: 6px var(--space-4);
-  padding-top: calc(6px + var(--safe-top));
-  display: flex; align-items: center; justify-content: center; gap: var(--space-3);
+  display: flex; align-items: center; justify-content: center; gap: var(--space-3); flex-wrap: wrap;
+  min-height: 48px; padding: 6px var(--space-4); padding-top: calc(6px + var(--safe-top));
   background: var(--warning-soft); color: var(--warning); border-block-end: 1px solid var(--warning); font-weight: 700;
 }
-.app-banner-text { color: var(--text); }
-body.has-banner { padding-top: calc(56px + var(--safe-top)); }
-body.has-banner .app-topbar { top: calc(56px + var(--safe-top)); }
+.app-banner + .app-banner { padding-top: 6px; }
+.app-banner-info { background: var(--info-soft); color: var(--info); border-block-end-color: var(--info); }
+.app-banner-text { color: var(--text); font-size: 0.9375rem; line-height: 1.5; flex: 0 1 640px; min-width: 0; text-align: start; }
+body.has-banner { padding-top: var(--banner-h, 0px); }
+body.has-banner .app-topbar { top: var(--banner-h, 0px); }
 @media (min-width: 960px) {
-  body.has-banner .app-sidebar { top: calc(56px + var(--safe-top)); height: calc(100dvh - 56px - var(--safe-top)); }
+  body.has-banner .app-sidebar { top: var(--banner-h, 0px); height: calc(100dvh - var(--banner-h, 0px)); }
 }
+
+/* Claude boot: loading screen */
+.boot-loading {
+  min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: var(--space-4);
+  align-content: center; justify-items: center; gap: var(--space-4); text-align: center; color: var(--text-2);
+}
+.boot-loading .brand-mark { width: 64px; height: 64px; border-radius: 20px; }
+.boot-loading .brand-mark svg { width: 38px; height: 38px; }
+.boot-loading-text { font-weight: 700; font-size: 1.0625rem; line-height: 1.7; max-width: 320px; }
+.boot-spinner {
+  width: 28px; height: 28px; border-radius: 50%; border: 3px solid var(--border-strong); border-top-color: var(--primary);
+  animation: boot-spin 0.9s linear infinite;
+}
+@keyframes boot-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .boot-spinner { animation-duration: 3s; } }
+
+/* Kit extension: currency switch inside amountInput({ currencies }) */
+.currency-switch { display: inline-flex; gap: 2px; padding: 3px; border-radius: 999px; background: var(--surface-3); flex: none; }
+.currency-switch-item {
+  min-width: 44px; min-height: 36px; padding: 0 10px; border: 0; border-radius: 999px; background: none; color: var(--text-2);
+  font-weight: 700; font-size: 0.8125rem; white-space: nowrap; transition: background 0.15s, color 0.15s;
+}
+.currency-switch-item.is-active { background: var(--surface); color: var(--primary-fg); box-shadow: var(--shadow-1); }
 
 /* Fatal error panel + boot failure screen */
 .fatal-panel, .boot-error {

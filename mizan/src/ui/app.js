@@ -8,6 +8,8 @@ import { iconButton, alertBox, button, pageHeader } from './components/widgets.j
 import { openModal, confirmDialog } from './components/modal.js';
 import { toast } from './components/toast.js';
 import { todayISO } from '../core/dates.js';
+import { isClaudeHost, useCapability } from '../claude/runtime.js';
+import { saveFile as saveFileImpl } from './files.js';
 import { APP_NAME } from '../core/constants.js';
 import { getDerived } from '../domain/derive.js';
 import { ValidationError } from '../state/reducer.js';
@@ -23,12 +25,25 @@ import { view as goals } from './views/goals.js';
 import { view as debts } from './views/debts.js';
 import { view as reports } from './views/reports.js';
 import { view as learn } from './views/learn.js';
+import { view as assistant } from './views/assistant.js';
 import { view as settings } from './views/settings.js';
 import { view as onboarding } from './views/onboarding.js';
 
-const NAV_VIEWS = [dashboard, transactions, plan, investments, accounts, budget, zakat, goals, debts, reports, learn, settings];
-const VIEWS = {};
-for (const v of [...NAV_VIEWS, onboarding]) VIEWS[v.id] = v;
+// Order of the sidebar and the more sheet. `assistant` only exists inside Claude (see routesFor).
+const BASE_VIEWS = [dashboard, transactions, plan, investments, accounts, budget, zakat, goals, debts, reports, learn, settings];
+const ALL_VIEWS = { onboarding, assistant };
+for (const v of BASE_VIEWS) ALL_VIEWS[v.id] = v;
+
+function routesFor(host) {
+  if (!host) return BASE_VIEWS;
+  const out = [...BASE_VIEWS];
+  out.splice(out.indexOf(plan) + 1, 0, assistant);
+  return out;
+}
+
+/** claude.ai reserves the hashes settings, sidebar, customize, upgrade, downloads and comment-*: in Claude mode `settings` is written as `preferences`, no other route uses one. */
+const CLAUDE_HASH_OF = { settings: 'preferences' };
+const ROUTE_OF_CLAUDE_HASH = { preferences: 'settings' };
 
 /** Labels used in the navigation when they differ from the view title. */
 const NAV_LABELS = { plan: 'وزّع فلوسك' };
@@ -43,6 +58,7 @@ function prefersDark() {
   return typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches;
 }
 
+/** Reads '#route', '#/route' and '#/route?k=v' (any mode). Claude's 'preferences' hash maps back to settings. */
 function parseHash(hash) {
   let raw = String(hash || '').replace(/^#\/?/, '');
   const q = raw.indexOf('?');
@@ -50,10 +66,13 @@ function parseHash(hash) {
   if (q >= 0) raw = raw.slice(0, q);
   const params = {};
   for (const [k, v] of new URLSearchParams(query)) params[k] = v;
-  return { id: raw.replace(/\/+$/, ''), params };
+  const id = raw.replace(/\/+$/, '');
+  return { id: ROUTE_OF_CLAUDE_HASH[id] || id, params, hasQuery: q >= 0 };
 }
 
-function buildHash(route, params) {
+/** Normal mode: '#/route?k=v'. Claude mode: a plain '#route' (params are kept in memory by the router). */
+function buildHash(route, params, host = false) {
+  if (host) return `#${CLAUDE_HASH_OF[route] || route}`;
   const qs = new URLSearchParams();
   for (const [k, v] of Object.entries(params || {})) if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
   const s = qs.toString();
@@ -85,24 +104,48 @@ function focusKeyOf(el) {
 
 const sel = (k) => `[${k.attr}="${CSS.escape(k.value)}"]`;
 
-/** startApp({ store, root }) -> { navigate, rerender, destroy } */
-export function startApp({ store, root }) {
+const MSG_LOCAL_ONLY = 'البيانات محفوظة على الجهاز ده بس — سجّل دخولك في Claude عشان تتحفظ في حسابك';
+const MSG_STALE_DEVICE = 'البيانات اتعدلت من جهاز تاني';
+const MSG_STALE_TAB = 'البيانات اتعدلت في نافذة تانية';
+const MSG_READONLY = 'البيانات مفتوحة للقراءة بس، ومش هنحفظ أي تعديل لحد ما المشكلة تتحل.';
+const MSG_RELOAD_FAILED = 'لسه مقدرناش نوصل لبياناتك. اتأكد من الاتصال وجرّب تاني بعد شوية.';
+const MSG_RELOADED = 'اتحمّلت بياناتك';
+
+/**
+ * startApp({ store, root, claude? }) -> { navigate, rerender, destroy }
+ * claude: { host, storage } from main.js (defaults: host = isClaudeHost(), storage = 'local').
+ */
+export function startApp({ store, root, claude: claudeOpt } = {}) {
+  const host = claudeOpt && claudeOpt.host !== undefined ? !!claudeOpt.host : isClaudeHost();
+  const claude = {
+    host,
+    storage: (claudeOpt && claudeOpt.storage) || 'local',
+    sample: null,
+    dictation: null,
+    downloads: null,
+    saveFile: (args) => saveFileImpl(args, { claude: host }),
+  };
+  const NAV_VIEWS = routesFor(host);
+  const VIEWS = { onboarding };
+  for (const v of NAV_VIEWS) VIEWS[v.id] = v;
+
   const viewStates = {};
   const cleanups = [];
   const statusEls = [];
-  let shell = null; // { mode, main, ... }
+  let shell = null; // { mode, main, el }
   let lastRouteId = null;
   let lastHash = null;
   let raf = 0;
   let firstRender = true;
   let destroyed = false;
-  let externalBanner = null;
+  let externalSeen = false;
   let topbarTitle = null;
   let topbarDate = null;
   const navEls = []; // { id, els: [] }
   let eyeBtns = [];
   let moreBtn = null;
   let moreModal = null;
+  let mem = { route: null, params: {} }; // Claude mode keeps route params here (the hash is a plain '#route')
 
   // ----- ctx helpers --------------------------------------------------------
 
@@ -117,8 +160,12 @@ export function startApp({ store, root }) {
     }
   }
 
+  const hashFor = (route, params) => buildHash(route, params, host);
+
   function navigate(route, params) {
-    const hash = buildHash(route, params);
+    const target = VIEWS[route] ? route : 'dashboard';
+    if (host) mem = { route: target, params: params || {} };
+    const hash = hashFor(target, params);
     if (location.hash === hash) render();
     else location.hash = hash;
   }
@@ -126,11 +173,67 @@ export function startApp({ store, root }) {
   // ----- theme / settings ---------------------------------------------------
 
   function applySettings(s) {
-    setFormatOptions({ digits: s.digits });
+    setFormatOptions({ digits: s.digits, currency: s.currency });
     const resolved = s.theme === 'dark' || s.theme === 'light' ? s.theme : (prefersDark() ? 'dark' : 'light');
     document.documentElement.dataset.theme = resolved;
-    try { localStorage.setItem(THEME_KEY, resolved); } catch { /* storage may be unavailable */ }
+    try { localStorage.setItem(THEME_KEY, resolved); } catch { /* storage may be unavailable (sandboxed frame) */ }
     document.body.classList.toggle('hide-amounts', !!s.hideAmounts);
+  }
+
+  // ----- banners (local-only, read-only, stale) ------------------------------
+
+  const bannerBox = h('div.app-banners');
+  document.body.appendChild(bannerBox);
+  const bannerEls = new Map(); // key -> { el, sig }
+
+  function measureBanners() {
+    const px = bannerBox.offsetHeight || 0;
+    document.body.style.setProperty('--banner-h', `${px}px`);
+    document.body.classList.toggle('has-banner', px > 0);
+  }
+
+  function setBanner(key, spec) {
+    const cur = bannerEls.get(key);
+    if (!spec) {
+      if (cur) { cur.el.remove(); bannerEls.delete(key); }
+      return;
+    }
+    const sig = JSON.stringify([spec.text, spec.action && spec.action.label, spec.tone]);
+    if (cur && cur.sig === sig) return;
+    if (cur) cur.el.remove();
+    const el = h('div.app-banner', { role: 'status', class: `app-banner-${spec.tone || 'warning'}`, dataset: { banner: key } },
+      icon(spec.icon || 'alert', { size: 20 }),
+      h('span.app-banner-text', spec.text),
+      spec.action ? button(spec.action.label, { size: 'sm', variant: 'primary', onClick: spec.action.onClick }) : null);
+    bannerBox.appendChild(el);
+    bannerEls.set(key, { el, sig });
+  }
+
+  async function reloadStore() {
+    let ok = false;
+    try { ok = await store.reload(); } catch { ok = false; }
+    if (ok) toast(MSG_RELOADED, { type: 'success' });
+    else toast(MSG_RELOAD_FAILED, { type: 'warning' });
+    return ok;
+  }
+
+  function updateBanners() {
+    const st = store.status();
+    setBanner('local', host && claude.storage === 'local' ? { text: MSG_LOCAL_ONLY, tone: 'info', icon: 'info' } : null);
+    setBanner('readonly', st.readOnly
+      ? { text: `${MSG_READONLY}${st.error ? ` ${String(st.error.message || st.error)}` : ''}`, tone: 'warning', action: { label: 'إعادة المحاولة', onClick: reloadStore } }
+      : null);
+    const stale = st.stale && !st.readOnly;
+    if (host) {
+      setBanner('stale', stale ? { text: MSG_STALE_DEVICE, tone: 'warning', action: { label: 'تحديث', onClick: reloadStore } } : null);
+      setBanner('external', null);
+    } else {
+      setBanner('stale', null);
+      setBanner('external', externalSeen || stale
+        ? { text: MSG_STALE_TAB, tone: 'warning', action: { label: 'تحديث', onClick: () => location.reload() } }
+        : null);
+    }
+    measureBanners();
   }
 
   // ----- shell building -----------------------------------------------------
@@ -169,8 +272,8 @@ export function startApp({ store, root }) {
       size: 'md',
       onClose: () => { moreModal = null; },
       body: h('div.more-sheet', items.map((v) => h('a.more-item', {
-        href: buildHash(v.id), class: { 'is-active': v.id === current }, attrs: v.id === current ? { 'aria-current': 'page' } : {},
-        onClick: () => { if (moreModal) moreModal.close(); },
+        href: hashFor(v.id), class: { 'is-active': v.id === current }, attrs: v.id === current ? { 'aria-current': 'page' } : {},
+        onClick: () => { if (host) mem = { route: v.id, params: {} }; if (moreModal) moreModal.close(); },
       }, icon(v.icon, { size: 26 }), h('span', navLabel(v)))),
       ),
     });
@@ -199,7 +302,7 @@ export function startApp({ store, root }) {
     const sidebar = h('aside.app-sidebar',
       h('div.sidebar-brand', brandMark(), h('div', h('div.sidebar-brand-name', APP_NAME), h('div.sidebar-brand-tag', 'إدارة فلوسك بالحلال'))),
       h('nav.sidebar-nav', { ariaLabel: 'التنقل الرئيسي' }, NAV_VIEWS.map((v) => {
-        const a = h('a.sidebar-link', { href: buildHash(v.id) }, icon(v.icon, { size: 20 }), h('span', navLabel(v)));
+        const a = h('a.sidebar-link', { href: hashFor(v.id) }, icon(v.icon, { size: 20 }), h('span', navLabel(v)));
         registerNav(v.id, a);
         return a;
       })),
@@ -211,13 +314,13 @@ export function startApp({ store, root }) {
     const eyeTop = iconButton('eye', { label: 'إخفاء المبالغ', onClick: toggleHide, variant: 'ghost', cls: 'eye-btn' });
     eyeBtns.push({ el: eyeTop, side: false });
     const topbar = h('header.app-topbar',
-      h('a.topbar-brand', { href: buildHash('dashboard'), ariaLabel: APP_NAME }, brandMark()),
+      h('a.topbar-brand', { href: hashFor('dashboard'), ariaLabel: APP_NAME }, brandMark()),
       topbarTitle, topbarDate,
       h('div.topbar-actions', statusNode(true), eyeTop));
 
     // bottom nav
     const navItem = (v, label) => {
-      const a = h('a.bottom-nav-item', { href: buildHash(v.id) }, icon(v.icon, { size: 22 }), h('span', label));
+      const a = h('a.bottom-nav-item', { href: hashFor(v.id) }, icon(v.icon, { size: 22 }), h('span', label));
       registerNav(v.id, a);
       return a;
     };
@@ -260,17 +363,19 @@ export function startApp({ store, root }) {
   // ----- routing + render ---------------------------------------------------
 
   function currentRouteInfo() {
-    const { id, params } = parseHash(location.hash);
+    const { id, params, hasQuery } = parseHash(location.hash);
     const onboarded = !!store.getState().meta.onboarded;
     let routeId = id;
     if (!onboarded) routeId = 'onboarding';
     else if (id === 'onboarding' || !VIEWS[id]) {
       routeId = 'dashboard';
       if (id === 'onboarding' || (id && id !== 'dashboard')) {
-        try { history.replaceState(null, '', buildHash('dashboard')); } catch { /* ignore */ }
+        try { history.replaceState(null, '', hashFor('dashboard')); } catch { /* sandboxed frames may refuse */ }
       }
     }
-    return { routeId, params: routeId === id ? params : {} };
+    let p = routeId === id ? params : {};
+    if (host && routeId === id && !hasQuery) p = mem.route === id ? mem.params : {};
+    return { routeId, params: p };
   }
 
   const currentRouteId = () => currentRouteInfo().routeId;
@@ -280,7 +385,7 @@ export function startApp({ store, root }) {
       state, today, params,
       get d() { return getDerived(state, today); },
       store, dispatch, navigate, rerender: () => render(),
-      viewState: null, toast, openModal, confirm: confirmDialog,
+      viewState: null, toast, openModal, confirm: confirmDialog, claude,
     };
   }
 
@@ -340,6 +445,7 @@ export function startApp({ store, root }) {
     shell.main.dataset.view = routeId;
     shell.main.replaceChildren(node);
     updateChrome(routeId, v.title, state.settings, today);
+    updateBanners();
     document.title = `${v.title} · ${APP_NAME}`;
     if (routeChanged) window.scrollTo(0, 0); else window.scrollTo(0, scrollY);
     if (!routeChanged && !hashChanged) restoreFocus(focus);
@@ -354,32 +460,27 @@ export function startApp({ store, root }) {
     raf = requestAnimationFrame(() => { raf = 0; render(); });
   }
 
-  // ----- banner: another tab saved -----------------------------------------
-
-  function showExternalBanner() {
-    if (externalBanner) return;
-    externalBanner = h('div.app-banner', { role: 'alert' },
-      icon('alert', { size: 20 }), h('span.app-banner-text', 'البيانات اتعدلت في نافذة تانية'),
-      button('تحديث', { size: 'sm', variant: 'primary', onClick: () => location.reload() }));
-    document.body.appendChild(externalBanner);
-    document.body.classList.add('has-banner');
-  }
-
   // ----- wiring --------------------------------------------------------------
 
   const listen = (target, type, fn) => { target.addEventListener(type, fn); cleanups.push(() => target.removeEventListener(type, fn)); };
 
   cleanups.push(store.subscribe(() => schedule()));
-  cleanups.push(store.onStatus(() => updateStatus()));
+  cleanups.push(store.onStatus(() => { updateStatus(); updateBanners(); }));
   listen(window, 'hashchange', () => render());
+  listen(window, 'resize', () => measureBanners());
   listen(document, 'visibilitychange', () => { if (document.visibilityState === 'visible') render(); });
   if (typeof matchMedia === 'function') {
     const mq = matchMedia('(prefers-color-scheme: dark)');
     const onScheme = () => { applySettings(store.getState().settings); };
     if (mq.addEventListener) listen(mq, 'change', onScheme);
   }
-  if (store.storage && typeof store.storage.onExternalSave === 'function') {
-    cleanups.push(store.storage.onExternalSave(showExternalBanner));
+  if (!host && store.storage && typeof store.storage.onExternalSave === 'function') {
+    cleanups.push(store.storage.onExternalSave(() => { externalSeen = true; updateBanners(); }));
+  }
+  if (host) {
+    for (const name of ['sample', 'dictation', 'downloads']) {
+      useCapability(name).then((cap) => { if (cap && !destroyed) { claude[name] = cap; schedule(); } }, () => {});
+    }
   }
 
   render();
@@ -391,7 +492,8 @@ export function startApp({ store, root }) {
       destroyed = true;
       if (raf) cancelAnimationFrame(raf);
       for (const fn of cleanups.splice(0)) { try { fn(); } catch { /* ignore */ } }
-      if (externalBanner) externalBanner.remove();
+      bannerBox.remove();
+      document.body.style.removeProperty('--banner-h');
       document.body.classList.remove('has-banner');
       root.replaceChildren();
     },
