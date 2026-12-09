@@ -12,7 +12,7 @@ import { TX_TYPES } from '../../core/constants.js';
 import { addDays } from '../../core/dates.js';
 import { currencyInfo, isCurrencyCode } from '../../core/currencies.js';
 import { baseCurrency, convert, currenciesInUse, impliedRate } from '../../core/fx.js';
-import { resolveAccountBucket } from '../../domain/ledger.js';
+import { resolveAccountBucket, activeGoalIds } from '../../domain/ledger.js';
 import { getDerived } from '../../domain/derive.js';
 import { openInvestTxForm } from './investTxForm.js';
 import { openCategoryForm } from './categoryForm.js';
@@ -70,13 +70,14 @@ export function openTxForm(ctx, { tx, type, prefill, onSaved } = {}) {
   const defaultAccount = () => {
     const counts = new Map();
     for (const t of recent) counts.set(t.accountId, (counts.get(t.accountId) || 0) + 1);
-    const ops = usable.filter((a) => !a.archived && resolveAccountBucket(a) === 'operating');
+    const ops = usable.filter((a) => !a.archived && resolveAccountBucket(a, activeGoalIds(state)) === 'operating');
     const pool = ops.length ? ops : usable;
     return [...pool].sort((a, b) => (counts.get(b.id) || 0) - (counts.get(a.id) || 0))[0].id;
   };
 
   // ----- state -------------------------------------------------------------
-  const startType = init.type && !INVEST_TYPES.includes(init.type) ? init.type : 'expense';
+  const wantedType = tx ? tx.type : (type || init.type);
+  const startType = wantedType && TX_TYPES[wantedType] && !INVEST_TYPES.includes(wantedType) ? wantedType : 'expense';
   let mainType = OTHER_TYPES.includes(startType) ? 'other' : startType;
   let otherType = OTHER_TYPES.includes(startType) ? startType : 'charity';
   let toTouched = !!(editing && init.toAmount);
@@ -86,7 +87,7 @@ export function openTxForm(ctx, { tx, type, prefill, onSaved } = {}) {
 
   // ----- controls ----------------------------------------------------------
   const smartBtn = ctx.claude && ctx.claude.sample && !editing
-    ? button('✨ اكتبها بكلامك', { variant: 'soft', block: true, onClick: () => { handle.close(); openSmartEntry(ctx); } })
+    ? button('✨ اكتبها بكلامك', { variant: 'soft', block: true, onClick: () => { handle.close(); openSmartEntry(ctx, { editor: openTxForm }); } })
     : null;
 
   const typeC = segmented({

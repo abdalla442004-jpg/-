@@ -9,7 +9,7 @@ import { money, pct, date as fmtDate, num } from '../format.js';
 import { ACCOUNT_TYPES } from '../../core/constants.js';
 import { currencyInfo, isCurrencyCode } from '../../core/currencies.js';
 import { baseCurrency, convert, rateFor, sumInBase, currenciesInUse, fxStatus } from '../../core/fx.js';
-import { resolveAccountBucket } from '../../domain/ledger.js';
+import { resolveAccountBucket, activeGoalIds } from '../../domain/ledger.js';
 import { openAccountForm, openReconcileForm } from '../forms/accountForm.js';
 import { openTxForm } from '../forms/txForm.js';
 
@@ -30,6 +30,7 @@ export const view = {
     const inUse = currenciesInUse(state);
     const multi = inUse.length > 1;
     const goals = new Map(state.goals.map((g) => [g.id, g]));
+    const goalIds = activeGoalIds(state);
     const curOf = (a) => (isCurrencyCode(a.currency) ? a.currency : base);
     const bal = (a) => d.balances[a.id] || 0;
     const active = state.accounts.filter((a) => !a.archived);
@@ -63,7 +64,7 @@ export const view = {
       const b = bal(a);
       const t = ACCOUNT_TYPES[a.type] || ACCOUNT_TYPES.other;
       const goal = a.goalId ? goals.get(a.goalId) : null;
-      const bucket = resolveAccountBucket(a);
+      const bucket = resolveAccountBucket(a, goalIds);
       const badges = [
         a.isEmergencyFund || bucket === 'emergency' ? badge('طوارئ', 'warning') : null,
         goal ? badge(`هدف «${goal.name}»`, 'gold') : null,
@@ -103,7 +104,7 @@ export const view = {
     };
 
     const bucketSection = (bk) => {
-      const list = active.filter((a) => resolveAccountBucket(a) === bk.id);
+      const list = active.filter((a) => resolveAccountBucket(a, goalIds) === bk.id);
       let body;
       if (list.length) body = h('div.grid.accounts-grid', list.map(accountCard));
       else if (bk.id === 'emergency') {

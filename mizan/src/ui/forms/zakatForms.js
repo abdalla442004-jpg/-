@@ -155,6 +155,7 @@ export function openHawlForm(ctx) {
     suggestBox.append(
       h('p.zk-suggest-text', 'اقتراح ميزان: ', h('strong', `${fmtDate(suggestion)} (${hijri(suggestion)})`),
         ' — أول مرة صافي أموالك الزكوية وصل فيها للنصاب.'),
+      h('p.field-hint', 'التواريخ القديمة بتتقيّم بأسعار المعادن النهارده.'),
       button('استخدم الاقتراح', { variant: 'soft', size: 'sm', onClick: () => { dateCtl.value = suggestion; refresh(); } }));
   } else {
     suggestBox.append(h('p.field-hint', 'مفيش اقتراح دلوقتي: يا إما سعر المعدن مش مسجل، يا إما صافي أموالك الزكوية لسه أقل من النصاب. اكتب التاريخ اللي وصلت فيه للنصاب لو بتعرفه.'));

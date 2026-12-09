@@ -17,12 +17,13 @@ import { buildZakatRecord } from '../../domain/zakat.js';
 import { openZakatPayForm, openHawlForm } from '../forms/zakatForms.js';
 import { openMetalPricesForm } from '../forms/investTxForm.js';
 import { openTxForm } from '../forms/txForm.js';
+import { openHoldingForm } from '../forms/holdingForm.js';
 
 const GROUPS = [
   { kind: 'account', title: 'النقدية والحسابات', total: 'cash', icon: 'wallet' },
   { kind: 'holding', title: 'الاستثمارات', total: 'investments', icon: 'trendingUp' },
   { kind: 'receivable', title: 'فلوس ليك عند الناس', total: 'receivables', icon: 'handshake' },
-  { kind: 'deduction', title: 'ديون عليك (بتتخصم)', total: 'deductions', icon: 'minus', negative: true },
+  { kind: 'deduction', title: 'بيتخصم من الوعاء', total: 'deductions', icon: 'minus', negative: true },
 ];
 const STATUS = {
   not_set: { label: 'لسه ما اتحددش', tone: 'warning' },
@@ -35,10 +36,11 @@ const METHOD = [
   'الحول: سنة كاملة من يوم ما أموالك تبلغ النصاب. الزكاة بتتحسب على أموالك في يوم تمام الحول.',
   'بتدخل في الوعاء: كل النقدية في الحسابات، والاستثمارات بقيمتها السوقية مضروبة في نسبة الزكاة، والديون المرجو سدادها لك.',
   `الحُلي الشخصي: ${ZAKAT_JEWELRY_OPTIONS.exempt.note} ${ZAKAT_JEWELRY_OPTIONS.zakatable.note}`,
-  'الأسهم والصناديق: الأحوط 100%، ولك تخفضها لنسبة الأصول الزكوية في الشركة لو الاستثمار طويل الأجل.',
-  'العقار للسكن أو الإيجار لا زكاة في قيمته، والمعروض للبيع يُزكّى بقيمته كل حول.',
-  'الديون اللي عليك وتستحق خلال 12 شهر بتتخصم من الوعاء (حسب إعدادك).',
-  'الزكاة لا تجب إلا لو الصافي وصل للنصاب في يوم الحول.',
+  'الأسهم والصناديق: للمتاجرة بقيمتها السوقية، وللاقتناء طويل الأجل بحصتك من الأصول الزكوية للشركة (أو الأرباح الموزعة بس لو مفيش أصول زكوية)، و0% لو الشركة أو الصندوق بيخرج الزكاة عنك.',
+  'العقار: اللي اشتريته بنية التجارة (إعادة البيع والربح) بقيمته السوقية كل حول حتى لو لسه ما عرضتهوش للبيع. وللسكن أو الإيجار لا زكاة في قيمته، والزكاة في الإيجار اللي وفّرته بس.',
+  'الديون اللي عليك وتستحق خلال 12 شهر بتتخصم من الوعاء (حسب إعدادك)، ومعاها الأرصدة بالسالب وزكاة الحولات السابقة اللي لسه ما اتدفعتش (لو خصم الديون شغّال).',
+  'فلوس التطهير (فوائد ربوية وأرباح غير مشروعة) لسه ما اتخلصتش منها: مش ملكك فمفيهاش زكاة، وبتتخصم من الوعاء دايمًا، ولازم تخرجها كاملة في وجوه الخير.',
+  'النصاب بيتفحص في يوم تمام الحول: لو الصافي أقل منه مفيش زكاة عن الحول ده.',
 ];
 
 const sens = (text) => h('span.sensitive', text);
@@ -152,7 +154,7 @@ function breakdownCard(ctx, z) {
 
   const summary = h('div.zk-summary',
     kv('إجمالي الأموال الزكوية', amountText(t.gross, { currency: base, tone: 'neutral' })),
-    t.deductions > 0 ? kv('تخصم الديون', amountText(-t.deductions, { currency: base, tone: 'out' })) : null,
+    t.deductions > 0 ? kv('بيتخصم من الوعاء', amountText(-t.deductions, { currency: base, tone: 'out' })) : null,
     kv('الصافي', amountText(t.net, { currency: base, tone: 'neutral' })),
     z.nisab.missingPrice ? kv('مقارنة بالنصاب', badge('سعر الجرام ناقص', 'warning'))
       : kv('مقارنة بالنصاب', z.aboveNisab ? badge('فوق النصاب', 'success') : badge('تحت النصاب', 'neutral')));
@@ -205,10 +207,16 @@ function purificationCard(ctx, pur) {
   const perCurrency = byCur.length > 1
     ? h('div.zk-percur', byCur.filter(([, v]) => Number(v && v.remaining) > 0).map(([code, v]) =>
       h('div.row.row-between.small', h('span', currencyName(code)), amountText(v.remaining, { currency: code, tone: 'neutral' })))) : null;
-  const rows = pur.items.map((it) => h('div.zk-item', { dataset: { kind: it.kind } },
-    h('div.zk-item-main', h('div.zk-item-name', it.label), it.note ? h('div.zk-item-note', it.note) : null),
-    h('div.zk-item-end', amountText(it.amount, { currency: it.currency || base, tone: 'neutral' }),
-      it.pct < 100 ? h('div.zk-item-sub', `${pct(it.pct, 1)} من `, sens(money(it.base, { currency: it.currency || base }))) : null)));
+  const rows = pur.items.map((it) => {
+    const unknown = it.needsPct || it.pct === null || it.pct === undefined;
+    const holding = unknown && it.holdingId ? (ctx.state.holdings || []).find((x) => x.id === it.holdingId) : null;
+    return h('div.zk-item', { dataset: { kind: it.kind, ...(unknown ? { needsPct: 'true' } : {}) } },
+      h('div.zk-item-main', h('div.zk-item-name', it.label), it.note ? h('div.zk-item-note', it.note) : null,
+        unknown ? h('div.zk-item-note.strong', 'نسبة التطهير غير معروفة') : null,
+        unknown && holding ? button('حدّد النسبة', { variant: 'soft', size: 'sm', icon: 'edit', onClick: () => openHoldingForm(ctx, { holding }) }) : null),
+      unknown ? null : h('div.zk-item-end', amountText(it.amount, { currency: it.currency || base, tone: 'neutral' }),
+        it.pct < 100 ? h('div.zk-item-sub', `${pct(it.pct, 1)} من `, sens(money(it.base, { currency: it.currency || base }))) : null));
+  });
   return card({
     title: 'التطهير', subtitle: 'فوائد ربوية وجزء الأرباح غير المشروع', icon: 'shield', cls: 'zk-card zk-purify',
     children: h('div.stack',

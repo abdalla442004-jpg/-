@@ -17,7 +17,8 @@
 // grace period (garbage collection), so readers and concurrent writers that still use them are not disturbed.
 //
 // Never writes during load(), from a snapshot callback, or with unchanged content. One write at a time (each awaited).
-// Every db call is time-boxed.
+// Every db call is time-boxed. Data stored in format 1 (the layout before this one) is still read; the next save
+// rewrites it in format 2.
 
 export const PROFILE_FORMAT = 2;
 export const DOC_MAX_BYTES = 200000; // size threshold of one part
@@ -115,6 +116,7 @@ const SEGMENT_RE = /^[A-Za-z0-9_\-.~:@+]+$/;
 const validSegment = (s) => typeof s === 'string' && s.length > 0 && s.length <= 500 && SEGMENT_RE.test(s) && s !== '.' && s !== '..';
 
 const MONTH_RE = /^\d{4}-\d{2}/;
+const LEGACY_TX_ID = /^(\d{4}-\d{2}|unknown)(_\d+)?$/; // a month doc id of format 1
 const monthOfTx = (tx) => (tx && typeof tx.date === 'string' && MONTH_RE.test(tx.date) ? tx.date.slice(0, 7) : 'unknown');
 
 function txOrder(a, b) {
@@ -383,14 +385,19 @@ export async function openDbStorage({
     return clone(body.items);
   }
 
-  /** One pass: the profile, then the data docs. -> { empty: true } | { profile, parts, missing, cache, listed } */
+  /**
+   * One pass: the profile, then the data docs.
+   * -> { empty: true } | { profile, parts, missing, cache, listed } | { legacy: true, key, profile, parts } (format 1)
+   */
   async function readOnce() {
     const pSnap = await read(() => profileRef.get());
     if (!pSnap.exists) {
       if (confirmed(pSnap)) return { empty: true };
       throw transientError(MSG.cache); // never report "nothing stored" unless the server said so
     }
-    const profile = checkProfile(pSnap.data());
+    const raw = pSnap.data();
+    if (isObj(raw) && raw.app === 'mizan' && raw.format === 1) return readLegacy(pSnap);
+    const profile = checkProfile(raw);
     const qSnap = await read(() => dataCol.get());
     let cache = !confirmed(pSnap) || !confirmed(qSnap);
     const found = new Map();
@@ -414,6 +421,40 @@ export async function openDbStorage({
       else missing.push(part);
     }
     return { profile, parts, missing, cache, listed };
+  }
+
+  /**
+   * Format 1, the layout before copy-on-write (profile with budgets and docs: id -> savedAt; entity docs P/<name>; months in
+   * P/lists/tx/<YYYY-MM[_n]>), read the way that adapter read it: only the docs its profile lists. This keeps data stored
+   * with it from being stranded; the next save writes every part in format 2. The old docs stay until clear().
+   */
+  async function readLegacy(pSnap) {
+    const data = pSnap.data();
+    const ok = Number.isFinite(data.schemaVersion) && isObj(data.meta) && isObj(data.settings) && isObj(data.budgets)
+      && typeof data.savedAt === 'string' && (data.docs === undefined || isObj(data.docs));
+    if (!ok) throw corruptError(data);
+    const listedIds = Object.keys(data.docs || {});
+    const names = ENTITY_DOCS.filter((name) => listedIds.includes(name));
+    const months = listedIds.filter((id) => id.startsWith('tx:'));
+    if (months.some((id) => !LEGACY_TX_ID.test(id.slice(3)))) throw corruptError(data);
+    const snaps = await inBatches(names, 8, (name) => read(() => db.doc(`${P}/${name}`).get()));
+    const txSnap = await read(() => db.collection(`${P}/lists/tx`).get());
+    let cache = !confirmed(pSnap) || !confirmed(txSnap) || snaps.some((s) => !confirmed(s));
+    const parts = new Map([['budgets', checkPart('budgets', { items: budgetItems(data.budgets) })]]);
+    let missing = false;
+    snaps.forEach((s, i) => {
+      if (s.exists) parts.set(names[i], checkPart(names[i], s.data()));
+      else missing = true;
+    });
+    const tx = new Map((txSnap.docs || []).filter((d) => d.exists).map((d) => [d.id, d]));
+    for (const id of months) {
+      const d = tx.get(id.slice(3));
+      if (d) parts.set(id, checkPart(id, d.data()));
+      else missing = true;
+    }
+    if (missing && cache) throw transientError(MSG.cache); // do not invent empty lists from a stale cache
+    const profile = { schemaVersion: data.schemaVersion, meta: clone(data.meta), settings: clone(data.settings), savedAt: data.savedAt };
+    return { legacy: true, key: profileKey(data), profile, parts };
   }
 
   /** Records which listed docs no profile points to; they are deleted once their grace period is over. */
@@ -453,6 +494,11 @@ export async function openDbStorage({
       const pass = await readOnce();
       if (isCancelled()) return undefined;
       if (pass.empty) { adoptLoaded(null); return null; }
+      if (pass.legacy) { // nothing of format 1 can be reused: the next save writes every part and a format-2 profile
+        pendingCommit = null;
+        base = { ...emptyBase(), key: pass.key, savedAt: pass.profile.savedAt };
+        return assembleState(pass);
+      }
       if (!pass.missing.length) {
         adoptLoaded(pass);
         return assembleState({ profile: pass.profile, parts: pass.parts });

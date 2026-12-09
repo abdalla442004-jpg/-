@@ -775,12 +775,81 @@ test('corrupt data: a bad profile, an unknown format or a bad referenced doc thr
   assert.equal(JSON.parse(err.rawJson).items, 'nope');
   assert.match(err.message, /[؀-ۿ]/);
   fake.remoteSet(accPath, accounts);
-  for (const bad of [{ app: 'other' }, { ...profile, format: 1 }, { ...profile, docs: { ...profile.docs, 'bad part': 'x' } }]) {
+  for (const bad of [{ app: 'other' }, { ...profile, format: 3 }, { ...profile, docs: { ...profile.docs, 'bad part': 'x' } }]) {
     fake.remoteSet(PROFILE, bad);
     const e = await (await open(fake, { deviceId: 'devB' })).load().catch((x) => x);
     assert.equal(e.corrupt, true);
     assert.deepEqual(JSON.parse(e.rawJson), bad);
   }
+});
+
+/** The format-1 layout (before copy-on-write) of `state`; December is split in two docs. -> its profile's savedAt */
+function seedFormat1(fake, state) {
+  const at = '2026-12-01T08:00:00.000Z';
+  const doc = (items, month) => ({ ...(month ? { month } : {}), items, savedAt: at, writer: 'old' });
+  const [nov, dec] = splitTransactionsByMonth(state.transactions).map((m) => m.items);
+  fake.seed(`${P}/accounts`, doc(state.accounts));
+  fake.seed(`${P}/categories`, doc(state.categories));
+  fake.seed(`${P}/goals`, doc([{ id: 'goal_unlisted' }])); // not listed in profile.docs: an unfinished write, ignored
+  fake.seed(`${P}/lists/tx/2026-11`, doc(nov, '2026-11'));
+  fake.seed(`${P}/lists/tx/2026-12`, doc(dec.slice(0, 1), '2026-12'));
+  fake.seed(`${P}/lists/tx/2026-12_2`, doc(dec.slice(1), '2026-12'));
+  fake.seed(`${P}/lists/tx/2026-10`, doc([{ id: 'tx_unlisted', date: '2026-10-01' }], '2026-10'));
+  const docs = Object.fromEntries(['accounts', 'categories', 'tx:2026-11', 'tx:2026-12', 'tx:2026-12_2'].map((id) => [id, at]));
+  fake.seed(PROFILE, {
+    app: 'mizan', format: 1, schemaVersion: state.schemaVersion, meta: state.meta, settings: state.settings,
+    budgets: state.budgets, savedAt: at, writer: 'old', docs,
+  });
+  return at;
+}
+
+test('format-1 data loads as it did; the next save moves it to format 2 and leaves the old docs alone', async () => {
+  const fake = createFakeDb();
+  const state = normalize({ ...smallState(), budgets: { default: { exp_food: egp(500) } } });
+  const at = seedFormat1(fake, state);
+  const a = await open(fake);
+  fake.clearWrites();
+  assert.deepEqual(await a.load(), state);
+  assert.equal(await a.lastSavedAt(), at);
+  assert.equal(fake.writes.length, 0, 'reading format 1 writes nothing');
+
+  const next = { ...state, accounts: state.accounts.map((x) => ({ ...x, name: 'خزنة' })) };
+  const savedAt = await a.save(next);
+  const profile = profileOf(fake);
+  assert.equal(profile.format, PROFILE_FORMAT);
+  assert.equal(profile.savedAt, savedAt);
+  assert.equal(profile.parent, `${at}|`, 'committed against the format-1 profile it replaced');
+  assert.equal(profile.budgets, undefined);
+  assert.deepEqual(Object.keys(profile.docs).sort(), ['accounts', 'budgets', 'categories', 'tx:2026-11', 'tx:2026-12']);
+  for (const path of ['accounts', 'goals', 'lists/tx/2026-12_2']) assert.equal(fake.exists(`${P}/${path}`), true, path);
+  assert.deepEqual(await (await open(fake, { deviceId: 'devB' })).load(), next);
+  assert.equal(await a.save(next), savedAt, 'nothing left to write');
+});
+
+test('format-1 data: bad shapes are corrupt; a listed doc missing from a cached answer is transient', async () => {
+  const fake = createFakeDb();
+  const state = normalize(smallState());
+  seedFormat1(fake, state);
+  const profile = profileOf(fake);
+  const loadError = async () => (await open(fake, { deviceId: 'devB' })).load().catch((e) => e);
+  for (const bad of [{ ...profile, budgets: undefined }, { ...profile, docs: { ...profile.docs, 'tx:2026-1': 'x' } }]) {
+    fake.remoteSet(PROFILE, bad);
+    const e = await loadError();
+    assert.equal(e.corrupt, true);
+    assert.deepEqual(JSON.parse(e.rawJson), JSON.parse(JSON.stringify(bad)));
+  }
+  fake.remoteSet(PROFILE, profile);
+  fake.remoteSet(`${P}/lists/tx/2026-11`, { month: '2026-11', items: 'nope' });
+  assert.equal((await loadError()).corrupt, true);
+  fake.remoteDelete(`${P}/lists/tx/2026-11`);
+  fake.setFromCache(true);
+  const e = await loadError();
+  assert.equal(e.transient, true);
+  assert.equal(e.message, DB_MESSAGES.cache);
+  fake.setFromCache(false);
+  const loaded = await (await open(fake, { deviceId: 'devB' })).load();
+  assert.deepEqual(loaded.transactions.map((t) => t.id), state.transactions.filter((t) => t.date >= '2026-12').map((t) => t.id),
+    'a listed doc the server says is gone reads as empty, as format 1 did');
 });
 
 test('F-6/F-11: orphaned and malformed unreferenced docs neither slow nor break a load (1 get + 1 query)', async () => {

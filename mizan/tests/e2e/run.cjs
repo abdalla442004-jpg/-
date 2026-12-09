@@ -43,7 +43,7 @@ const only = onlyIdx >= 0 ? String(args[onlyIdx + 1] || '').split(',').filter(Bo
       if (all.length) { status = 'FAIL'; detail = `console/page errors:\n      ${all.map((e) => e.split('\n')[0]).join('\n      ')}`; }
     } catch (e) {
       status = 'FAIL';
-      detail = String(e && e.stack ? e.stack.split('\n').slice(0, 6).join('\n      ') : e);
+      detail = String(e && e.stack ? e.stack.split('\n').slice(0, 12).join('\n      ') : e);
     } finally {
       if (ctx) await ctx.context.close().catch(() => {});
     }

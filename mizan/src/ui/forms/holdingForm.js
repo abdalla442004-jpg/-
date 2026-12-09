@@ -116,8 +116,23 @@ export function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
     options: Object.entries(SHARIA_STATUS).map(([value, s]) => ({ value, label: s.label })),
     onChange: () => paint(),
   });
-  const purifyCtl = input({ name: 'purificationPct', type: 'number', step: '0.1', min: '0', max: '100', inputMode: 'decimal', value: editing ? String(holding.purificationPct || 0) : '0' });
+  const UNKNOWN_PURIFY = ['stock', 'equity_fund'];
+  const purifyUnknownInit = editing ? holding.purificationPct == null : UNKNOWN_PURIFY.includes(assetClass);
+  const purifyCtl = input({
+    name: 'purificationPct', type: 'number', step: '0.1', min: '0', max: '100', inputMode: 'decimal',
+    value: editing && holding.purificationPct != null ? String(holding.purificationPct) : '0', disabled: purifyUnknownInit,
+  });
+  const purifyUnknownCtl = toggle({
+    name: 'purifyUnknown', checked: purifyUnknownInit, label: 'مش عارف نسبة التطهير',
+    onChange: (on) => { purifyCtl.disabled = on; paint(); },
+  });
   const zakatPctCtl = input({ name: 'zakatablePct', type: 'number', step: '1', min: '0', max: '100', inputMode: 'decimal', value: editing ? String(holding.zakatablePct) : '100' });
+  const estateInit = editing && holding.assetClass === 'real_estate' && holding.zakatablePct > 0 ? 'trade' : 'use';
+  const purposeCtl = segmented({
+    name: 'realEstatePurpose', value: estateInit,
+    options: [{ value: 'use', label: 'سكن أو إيجار' }, { value: 'trade', label: 'بنية التجارة: إعادة البيع والربح' }],
+    onChange: (v) => { zakatPctCtl.value = v === 'trade' ? '100' : '0'; paint(); },
+  });
   const jewelryCtl = toggle({ name: 'isPersonalJewelry', checked: !!src.isPersonalJewelry, label: 'ده حُلي للاستعمال الشخصي (مش للادخار)', onChange: () => paint() });
   const notesCtl = textarea({ name: 'notes', value: src.notes || '', rows: 2, placeholder: 'ملاحظات (اختياري)' });
 
@@ -146,6 +161,8 @@ export function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
   const shariaNote = h('div.hf-sharia-note');
   const fSharia = field({ label: 'الحالة الشرعية', control: shariaCtl, name: 'shariaStatus' });
   const fPurify = field({ label: 'نسبة التطهير %', control: purifyCtl, name: 'purificationPct', hint: 'نسبة الإيراد غير المشروع في الشركة أو الصندوق (بتتعلن في تقارير الفحص الشرعي). بنحسب منها اللي لازم تتخلص منه من الأرباح.' });
+  const fPurifyUnknown = field({ label: '', control: purifyUnknownCtl, name: 'purifyUnknown', hint: 'لو معرفتش النسبة، هنفكرك تحددها أول ما يوصلك ربح من الاستثمار ده.' });
+  const fPurpose = field({ label: 'الغرض من العقار', control: purposeCtl, name: 'realEstatePurpose' });
   const zakatHint = h('p.field-hint');
   const fZakat = field({ label: 'نسبة الزكاة %', control: zakatPctCtl, name: 'zakatablePct' });
   const fJewelry = field({ label: '', control: jewelryCtl, name: 'isPersonalJewelry' });
@@ -171,7 +188,7 @@ export function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
     h('h3.hf-section', 'الغرض من الاستثمار'),
     fBucket, bucketHint, fGoal,
     h('h3.hf-section', 'الشرع والزكاة'),
-    otherWarn, fSharia, shariaNote, fPurify, fZakat, zakatHint, fJewelry, h('h3.hf-section', 'تفاصيل إضافية'), fNotes);
+    otherWarn, fSharia, shariaNote, fPurify, fPurifyUnknown, fPurpose, fZakat, zakatHint, fJewelry, h('h3.hf-section', 'تفاصيل إضافية'), fNotes);
   detailsBox.hidden = true;
 
   const changeBtn = h('button.btn.btn-ghost.btn-sm', { type: 'button', onClick: () => { picked = false; paint(); } }, 'تغيير النوع');
@@ -197,7 +214,15 @@ export function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
     const c = cls();
     setSelectOptions(unitCtl, unitOptions(), normUnit(editing && holding.assetClass === assetClass ? holding.unit : c.unit));
     liquidityCtl.value = editing && holding.assetClass === assetClass ? holding.liquidity : c.liquidity;
-    zakatPctCtl.value = editing && holding.assetClass === assetClass ? String(holding.zakatablePct) : String(c.zakatablePct);
+    const same = editing && holding.assetClass === assetClass;
+    // business: no silent 100%, the user has to enter the zakatable share
+    zakatPctCtl.value = same ? String(holding.zakatablePct) : assetClass === 'business' ? '' : String(c.zakatablePct);
+    if (!same && assetClass === 'real_estate') { purposeCtl.value = 'use'; zakatPctCtl.value = '0'; }
+    if (!same) {
+      const unknown = UNKNOWN_PURIFY.includes(assetClass);
+      purifyUnknownCtl.checked = unknown;
+      purifyCtl.disabled = unknown;
+    }
     if (!editing || holding.assetClass !== assetClass) {
       shariaCtl.value = c.status;
       expectedPlaceholder();
@@ -239,10 +264,11 @@ export function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
       h('span.hf-class-icon', { style: { '--hf-color': c.color } }, h('span.emoji', c.icon)),
       h('div.hf-summary-main', h('strong', c.label), h('span.muted.small', `${RISK_LABELS[c.risk]} · ${LIQUIDITY_LEVELS[c.liquidity].label}`)),
       changeBtn);
-    conditions.replaceChildren(
+    conditions.replaceChildren(...[
       c.contract ? h('p.hf-contract', h('strong', 'نوع العقد: '), c.contract) : null,
       h('ul.hf-checklist', c.conditions.map((t) => h('li', icon('check', { size: 16 }), h('span', t)))),
-      c.examples && c.examples.length ? h('p.small.muted', `أمثلة: ${c.examples.join(' • ')}`) : null);
+      c.examples && c.examples.length ? h('p.small.muted', `أمثلة: ${c.examples.join(' • ')}`) : null,
+    ].filter(Boolean));
     otherWarn.hidden = assetClass !== 'other';
     const unit = unitCtl.value;
     const money_ = isMoneyUnit(unit);
@@ -281,13 +307,19 @@ export function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
     const status = shariaCtl.value || c.status;
     shariaNote.replaceChildren(alertBox({ tone: SHARIA_STATUS[status].tone === 'success' ? 'success' : SHARIA_STATUS[status].tone, message: SHARIA_NOTES[status] }));
     fPurify.hidden = !(PURIFY_CLASSES.includes(assetClass) || status !== 'compliant');
+    const canUnknown = UNKNOWN_PURIFY.includes(assetClass);
+    fPurifyUnknown.hidden = fPurify.hidden || !canUnknown;
+    purifyCtl.disabled = canUnknown && purifyUnknownCtl.checked;
+    fPurpose.hidden = assetClass !== 'real_estate';
     fJewelry.hidden = !metalOf();
     const jewelry = metalOf() && jewelryCtl.checked;
     fZakat.hidden = jewelry;
+    setLabelText(fZakat, assetClass === 'business' ? 'نسبة الأموال الزكوية من قيمة حصتك %' : 'نسبة الزكاة %');
     zakatHint.hidden = jewelry;
     zakatHint.textContent = assetClass === 'stock' || assetClass === 'equity_fund'
       ? 'لو شايل الأسهم أو الصندوق للاحتفاظ طويل الأجل، ممكن تحسب الزكاة على نسبة الأصول الزكوية في الشركة بس (غالبًا بين 25% و50%). اسأل الجهة عن النسبة، وسيبها 100% احتياطًا لو معندكش.'
-      : assetClass === 'real_estate' ? 'العقار للسكن أو للإيجار: زكاته في الإيجار المدخر بس (صفر). لو معروض للبيع خليها 100%.'
+      : assetClass === 'real_estate' ? 'السكن أو الإيجار: لا زكاة في قيمة العقار، والزكاة في الإيجار اللي وفّرته بس (0%). العقار اللي اشتريته بنية التجارة بيتزكّى بقيمته السوقية (100%) حتى لو لسه ما عرضتهوش للبيع. تقدر تعدّل النسبة.'
+        : assetClass === 'business' ? 'لازم تكتب النسبة: بس الأموال الزكوية في المشروع هي اللي بتتحسب (النقد والديون المرجوة والبضاعة)، من غير المعدات والمباني والأثاث والسيارات. لو المشروع بيخرج الزكاة عنك اكتب 0.'
         : 'النسبة اللي بتدخل في وعاء الزكاة من قيمة الاستثمار.';
     if (jewelry) {
       zakatHint.hidden = false;
@@ -333,6 +365,9 @@ export function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
     for (const k of ['expectedReturnPct', 'purificationPct', 'zakatablePct']) {
       if (v[k] !== null && v[k] !== undefined && (v[k] < 0 || v[k] > 100)) errs[k] = 'النسبة لازم تكون بين 0 و100';
     }
+    if (assetClass === 'business' && (v.zakatablePct === null || v.zakatablePct === undefined)) {
+      errs.zakatablePct = 'اكتب نسبة الأموال الزكوية من قيمة حصتك (لو المشروع بيخرج الزكاة عنك اكتب 0)';
+    }
     if (v.bucketChoice === 'goal' && !v.goalId) errs.goalId = 'اختار الهدف';
     if (Object.keys(errs).length) { setErrors(form, errs); return; }
 
@@ -355,7 +390,7 @@ export function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
       bucket: bucketChoice === 'emergency' ? 'emergency' : bucketChoice === 'long' ? 'long' : null,
       goalId: bucketChoice === 'goal' ? v.goalId : null,
       shariaStatus: v.shariaStatus || c.status,
-      purificationPct: Number(v.purificationPct) || 0,
+      purificationPct: UNKNOWN_PURIFY.includes(assetClass) && v.purifyUnknown ? null : (Number(v.purificationPct) || 0),
       zakatablePct: v.zakatablePct === null || v.zakatablePct === undefined ? c.zakatablePct : Number(v.zakatablePct),
       isPersonalJewelry: metalOf() ? !!v.isPersonalJewelry : false,
       notes: String(v.notes || '').trim(),

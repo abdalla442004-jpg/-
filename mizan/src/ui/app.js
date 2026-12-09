@@ -413,7 +413,7 @@ export function startApp({ store, root, claude: claudeOpt } = {}) {
 
   function renderError(v, err) {
     console.error(err);
-    return h('div.page',
+    return h('div.page.view-error',
       pageHeader({ title: v.title || APP_NAME }),
       alertBox({ tone: 'danger', title: 'حصلت مشكلة', message: MSG_VIEW_ERROR, action: button('رجوع للرئيسية', { variant: 'primary', onClick: () => navigate('dashboard') }) }));
   }

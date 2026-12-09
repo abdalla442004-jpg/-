@@ -41,7 +41,7 @@ async function checkRoute(page, hh, errors, ctx, route, shotName) {
       text: document.body.innerText,
       overflow: de.scrollWidth - window.innerWidth,
       h1: h1.length,
-      boundary: !!(main && main.querySelector('.alert-danger')),
+      boundary: !!(main && main.querySelector('.view-error')),
     };
   });
   const c = `${ctx} ${route}`;
@@ -51,7 +51,7 @@ async function checkRoute(page, hh, errors, ctx, route, shotName) {
   if (NEG_ZERO.test(data.text)) fail(c, 'visible text contains a negative zero');
   if (data.overflow > 1) fail(c, `horizontal overflow ${data.overflow}px`);
   if (!data.h1) fail(c, 'missing h1');
-  if (data.boundary) fail(c, 'view rendered the error boundary (alert-danger)');
+  if (data.boundary) fail(c, 'view rendered the error boundary (.view-error)');
   for (const e of errors.slice(before)) fail(c, `error: ${e.split('\n')[0]}`);
   try {
     fs.mkdirSync(SHOTS, { recursive: true });
