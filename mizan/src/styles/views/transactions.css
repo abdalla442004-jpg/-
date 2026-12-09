@@ -1,1 +1,52 @@
-/* Styles for the transactions screen (and its forms). */
+/* Transactions screen and the transaction form (classes prefixed "transactions-"). */
+
+.transactions-monthbar { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.transactions-month-label {
+  flex: 1 1 140px; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  text-align: center; font-size: 1.0625rem; gap: 2px;
+}
+.transactions-alltime.is-on { color: var(--primary-fg); }
+.transactions-note { display: flex; align-items: center; gap: 4px; margin: var(--space-2) 0 0; color: var(--muted); font-size: 0.8125rem; }
+.transactions-stats-host { display: flex; flex-direction: column; }
+
+.transactions-filters { display: flex; flex-direction: column; gap: var(--space-2); }
+.transactions-search {
+  display: flex; align-items: center; gap: var(--space-2); padding-inline: var(--space-3);
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); min-height: 48px;
+}
+.transactions-search .icon { color: var(--muted); flex: none; }
+.transactions-search .input { border: 0; box-shadow: none; background: transparent; padding-inline: 0; flex: 1; min-width: 0; }
+.transactions-search:focus-within { border-color: var(--primary); box-shadow: var(--ring); }
+.transactions-selects { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+.transactions-filter-actions { display: flex; justify-content: flex-end; }
+
+.transactions-list { display: flex; flex-direction: column; gap: var(--space-4); }
+.transactions-day { display: flex; flex-direction: column; gap: var(--space-2); }
+.transactions-dayhead { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding-inline: var(--space-1); }
+.transactions-daytitle { display: flex; align-items: baseline; gap: var(--space-2); flex-wrap: wrap; }
+.transactions-daytotal { display: flex; align-items: baseline; gap: var(--space-2); font-size: 0.875rem; }
+.transactions-more { display: flex; justify-content: center; }
+.transactions-row .list-sub { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+@media (min-width: 720px) {
+  .transactions-selects { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .transactions-filters { flex-direction: row; flex-wrap: wrap; align-items: center; }
+  .transactions-search { flex: 1 1 280px; }
+  .transactions-selects { flex: 2 1 480px; }
+}
+
+/* ----- transaction form ----- */
+.transactions-types { width: 100%; }
+.transactions-form .field:has(.transactions-types) { margin-block-end: 0; }
+.transactions-rate {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); flex-wrap: wrap;
+  padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--surface-2);
+}
+.transactions-rate:empty { display: none; }
+.transactions-rate-text { font-size: 0.875rem; font-weight: 600; }
+.transactions-cats { display: flex; flex-direction: column; gap: var(--space-2); }
+.transactions-cat-tools { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.transactions-add-cat { border-style: dashed; color: var(--primary-fg); }
+.transactions-more-cats { color: var(--muted); }
+.transactions-actions { flex-wrap: wrap; }
+.transactions-modal .numeric-box { min-height: 64px; }

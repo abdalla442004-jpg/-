@@ -57,7 +57,15 @@ export function parseAmount(input, { allowNegative = false, allowZero = false } 
   let negative = false;
   if (s.startsWith('-') || s.startsWith('−')) { negative = true; s = s.slice(1); }
   if (!/^\d*\.?\d*$/.test(s) || s === '' || s === '.') return null;
-  const [intPart = '0', fracRaw = ''] = s.split('.');
+  let [intPart = '0', fracRaw = ''] = s.split('.');
+  if (multiplier === 1000) {
+    // "1.255k": move the decimal point 3 digits right on the digits themselves, so the
+    // thousands are never rounded away before the multiplication.
+    const f = `${fracRaw}000`;
+    intPart = `${intPart}${f.slice(0, 3)}`;
+    fracRaw = f.slice(3);
+    multiplier = 1;
+  }
   // Keep 3 fractional digits to round the 3rd correctly.
   const frac = (fracRaw + '000').slice(0, 3);
   let minor = Number(intPart || '0') * 100 + Number(frac.slice(0, 2));

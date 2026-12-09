@@ -30,6 +30,20 @@ test('parseAmount handles western, arabic digits, separators and k', () => {
   assert.equal(parseAmount(12.345), 1235);
 });
 
+test('parseAmount: "k" shifts the decimal point before rounding to piasters', () => {
+  assert.equal(parseAmount('1.255k'), 125500);
+  assert.equal(parseAmount('1.2345k'), 123450);
+  assert.equal(parseAmount('0.005k'), 500);
+  assert.equal(parseAmount('12.755k'), 1275500);
+  assert.equal(parseAmount('1.23456k'), 123456);
+  assert.equal(parseAmount('1.234567k'), 123457, 'the 6th decimal (a tenth of a piaster) rounds');
+  assert.equal(parseAmount('2.5k'), 250000);
+  assert.equal(parseAmount('.5k'), 50000);
+  assert.equal(parseAmount('١٫٢٥٥k'), 125500);
+  assert.equal(parseAmount('-1.255k', { allowNegative: true }), -125500);
+  assert.equal(parseAmount('k'), null);
+});
+
 test('parseQuantity, rounding and helpers', () => {
   assert.equal(parseQuantity('20.5'), 20.5);
   assert.equal(parseQuantity('٢٠٫٥'), 20.5);
