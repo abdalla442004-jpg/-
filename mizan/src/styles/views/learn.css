@@ -57,3 +57,4 @@
 .learn-prohibit-name { margin: 0; font-size: 1rem; display: flex; gap: var(--space-2); align-items: flex-start; line-height: 1.7; }
 .learn-prohibit-icon { flex: none; color: var(--danger); margin-block-start: 4px; }
 .learn-alt .learn-check-icon { color: var(--success); }
+.learn-quote { display: inline-block; padding: 0 var(--space-2); background: var(--primary-soft); color: var(--primary-fg); border-radius: var(--radius); font-weight: 600; }

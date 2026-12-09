@@ -9,6 +9,8 @@ import {
   ASSET_CLASSES, PROHIBITED_INSTRUMENTS, SHARIA_DISCLAIMER, EGYPT_IFTA_NOTE, RISK_PROFILES,
   NISAB_GOLD_GRAMS, NISAB_SILVER_GRAMS, ZAKAT_RATE_HIJRI, ZAKAT_RATE_GREGORIAN, ZAKAT_JEWELRY_OPTIONS,
 } from '../../core/constants.js';
+import { currencyInfo, INDICATIVE_FX } from '../../core/currencies.js';
+import { fxStatus, baseCurrency } from '../../core/fx.js';
 
 const LIQUIDITY_LABELS = { instant: 'فورية', short: 'خلال أيام', locked: 'مقيّدة بمدة' };
 const RISK_LABELS = ['', 'منخفضة جدًا', 'منخفضة', 'متوسطة', 'مرتفعة', 'مرتفعة جدًا'];
@@ -218,6 +220,65 @@ function debts(ctx) {
   ];
 }
 
+function currencies(ctx) {
+  const settings = ctx.state.settings || {};
+  const base = baseCurrency(settings);
+  const baseInfo = currencyInfo(base);
+  const fx = ctx.d?.fx || fxStatus(ctx.state, ctx.today);
+  const rows = (fx?.rates || []).map((r) => {
+    const info = currencyInfo(r.code);
+    if (!info || !Number.isFinite(r.rate)) return null;
+    const label = `1 ${info.name}`;
+    const note = r.estimated ? ' · سعر تقريبي مؤقت، ادخل سعرك' : (r.date ? ` · آخر تحديث ${date(r.date)}` : '');
+    return kv(label, h('span', `${num(r.rate, 2)} جنيه`, note));
+  }).filter(Boolean);
+  const indicative = INDICATIVE_FX.SAR;
+  return [
+    p('ميزان بيتعامل مع عملتين: ', strong('الجنيه المصري'), ' و', strong('الريال السعودي'), '. كل حساب وكل استثمار ودين وهدف ليه عملته، وكل معاملة بتتسجل بعملة حسابها بالظبط من غير ما تتحول.'),
+    sub('الإجماليات والسعر'),
+    p(`الأرقام الكلية (صافي الثروة، الزكاة، الميزانية) بتتعرض بعملتك الأساسية${baseInfo ? ` (حاليًا: ${baseInfo.name})` : ''}. ولما في حسابات بعملة تانية بيحولها ميزان بآخر سعر صرف انت دخلته. ولو ما دخلتش سعر، بيستخدم سعرًا تقريبيًا (حوالي ${digitize(String(indicative))} جنيه للريال) كمكان مؤقت بس، وبيعلّمه لك إنه تقريبي.`),
+    rows.length ? h('div.learn-facts', rows) : null,
+    alertBox({ tone: 'info', message: 'حدّث السعر كل ما يتغير بشكل ملحوظ، وعلى الأقل مرة كل أسبوعين. السعر القديم بيخلّي الإجمالي والزكاة بعيدين عن الحقيقة. وفي التحويل بين عملتين ميزان بيستنتج السعر الفعلي من اللي اتحوّل فعلًا.' }),
+    sub('أحكام صرف العملات'),
+    checklist([
+      'الصرف (بيع عملة بعملة) لازم يكون في المجلس يدًا بيد: التسليم والاستلام في نفس الوقت، وبسعر اليوم.',
+      'لا يجوز الصرف المؤجل ولا الآجل (Forward)، ولا أن يتأخر قبض أحد البدلين.',
+      'اللي بتسجله في ميزان تحويل بين حساب جنيه وحساب ريال لازم يكون تم فعلًا بسعر يومه، مش وعد بتحويل بعدين.',
+    ], { title: 'اتأكد من' }),
+    sub('الزكاة على الريال والجنيه'),
+    p('الفلوس بأي عملة فيها زكاة لما تبلغ النصاب ويحول عليها الحول. بتتحسب قيمتها يوم وجوب الزكاة (يوم تمام الحول) بسعر صرف اليوم ده، وتخرج زكاتها بالعملة اللي معاك أو بما يعادلها.'),
+    sub('الدين والعملة'),
+    p('الدين يُسدَّد بعملته: اللي اقترضته بالريال بتردّه ريالًا بنفس المبلغ. ولو اتفق الطرفان على السداد بعملة تانية فيكون بسعر يوم السداد (مش سعر يوم القرض)، وبحيث ما يتفرقاش وبينهما شيء باقٍ.'),
+    sub('التطهير'),
+    p('المال المحرّم اللي لازم تتخلص منه (زي فوائد بنك تقليدي) بتتخلص منه بنفس العملة اللي دخل بيها. فائدة بالريال تتصدق بيها ريالًا، وما تحوّلهاش لتنفع نفسك.'),
+    source('المراجع: معيار أيوفي الشرعي رقم 1 (التعامل بالعملات)، وقرارات مجمع الفقه الإسلامي الدولي في أحكام العملات وتغير قيمتها.'),
+    linkRow(ctx, [{ label: 'الإعدادات وأسعار الصرف', route: 'settings', icon: 'settings' }]),
+  ];
+}
+
+function withClaude(ctx) {
+  return [
+    p('ميزان شغال هنا جوّه Claude، وبياناتك بتتحفظ في حسابك على Claude وتتزامن بين أجهزتك.'),
+    sub('اسأل من أي محادثة'),
+    p('في أي محادثة مع Claude تقدر تسأل عن فلوسك، زي: ', h('span.learn-quote', '«كام فلوسي المركونة؟»'), ' ويجاوبك من واقع أرقامك.'),
+    sub('سجّل بكلامك'),
+    p('وتقدر تقول: ', h('span.learn-quote', '«سجّل في ميزان: دفعت 200 جنيه بنزين»'), ' فيحطها Claude في الطابور.'),
+    steps([
+      'Claude بيسجّل طلبك في طابور مؤقت.',
+      'أول ما تفتح ميزان تاني، المعاملات اللي في الطابور بتتضاف تلقائيًا.',
+      'بيظهر لك إشعار بالمعاملات اللي اتضافت، وتقدر تعدّل أو تحذف أي واحدة.',
+    ]),
+    sub('جوّه التطبيق'),
+    bullets([
+      'اسأل ميزان: شاشة محادثة تسأل فيها عن مصروفك وفلوسك وأهدافك.',
+      'اكتبها بكلامك: اكتب أو قول المعاملة بجملة عادية وميزان يفهمها ويجهّزها لك تراجعها قبل الحفظ.',
+    ]),
+    linkRow(ctx, [{ label: 'اسأل ميزان', route: 'assistant', icon: 'sparkles' }]),
+    sub('الخصوصية'),
+    alertBox({ tone: 'info', message: 'بياناتك في مساحتك الخاصة في التطبيق ده، ومش بتتشارك مع حد. ميزان ما بيطلبش بيانات بنكية ولا بيدخل على حساباتك، والإدخال كله منك.' }),
+  ];
+}
+
 function disclaimer() {
   return [
     alertBox({ tone: 'warning', title: 'اقرأ ده كويس', message: SHARIA_DISCLAIMER }),
@@ -232,6 +293,8 @@ const SECTIONS = [
   { id: 'zakat', title: 'الزكاة', icon: 'coins', build: zakat },
   { id: 'purify', title: 'التطهير', icon: 'sparkles', build: purification },
   { id: 'debts', title: 'الديون', icon: 'handshake', build: debts },
+  { id: 'currencies', title: 'الجنيه والريال', icon: 'coins', build: currencies },
+  { id: 'claude', title: 'ميزان مع Claude', icon: 'sparkles', build: withClaude, when: (ctx) => Boolean(ctx.claude?.host) },
   { id: 'notice', title: 'تنبيه مهم', icon: 'alert', build: disclaimer },
 ];
 
@@ -246,12 +309,13 @@ function render(ctx) {
     if (s) s.focus({ preventScroll: true });
   };
 
+  const SHOWN = SECTIONS.filter((sec) => !sec.when || sec.when(ctx));
   const toc = h('nav.learn-toc', { ariaLabel: 'فهرس الدليل' },
     h('div.learn-toc-title', 'المحتويات'),
-    h('ol', SECTIONS.map((sec) => h('li', h('button.learn-toc-link', { type: 'button', onClick: () => jump(sec.id) },
+    h('ol', SHOWN.map((sec) => h('li', h('button.learn-toc-link', { type: 'button', onClick: () => jump(sec.id) },
       icon(sec.icon, { size: 18 }), h('span', sec.title))))));
 
-  const sections = SECTIONS.map((sec, i) => {
+  const sections = SHOWN.map((sec, i) => {
     const el = details({ summary: [icon(sec.icon, { size: 20, cls: 'learn-sum-icon' }), ' ', sec.title], open: i === 0, cls: 'learn-section', children: h('div.learn-body', sec.build(ctx)) });
     el.id = `learn-${sec.id}`;
     els[sec.id] = el;

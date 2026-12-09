@@ -1,7 +1,7 @@
 // Presentational widgets. All text goes through text nodes.
 import { h, svg, domId } from '../dom.js';
 import { icon, ICON_NAMES } from '../icons.js';
-import { money, pct as fmtPct, digitize } from '../format.js';
+import { money, pct as fmtPct, digitize, currencySymbol } from '../format.js';
 
 const TONE_ICONS = { info: 'info', success: 'check', warning: 'alert', danger: 'alert', primary: 'sparkles', gold: 'sparkles', neutral: 'info' };
 
@@ -80,14 +80,14 @@ export function listItem({ icon: ic, iconBg, title, subtitle, trailing, trailing
   return el;
 }
 
-/** amountText(minor, { tone: 'auto'|'in'|'out'|'neutral', signed, big, compact, decimals }) */
-export function amountText(minor, { tone = 'auto', signed = false, big = false, compact = false, decimals, cls } = {}) {
+/** amountText(minor, { tone: 'auto'|'in'|'out'|'neutral', signed, big, compact, decimals, currency }) - currency: 'EGP'|'SAR', default = base */
+export function amountText(minor, { tone = 'auto', signed = false, big = false, compact = false, decimals, currency, cls } = {}) {
   const v = Number(minor) || 0;
   const t = tone === 'auto' ? (v > 0 ? 'in' : v < 0 ? 'out' : 'neutral') : tone;
   const opts = { currency: false, sign: signed, compact };
   if (decimals !== undefined) opts.decimals = decimals;
   return h('span.amount', { class: [`amount-${t}`, big ? 'amount-big' : '', cls] },
-    h('span.amount-num', money(minor, opts)), h('span.amount-cur', 'ج.م'));
+    h('span.amount-num', money(minor, opts)), h('span.amount-cur', currencySymbol(currency)));
 }
 
 export function kv(label, value) {

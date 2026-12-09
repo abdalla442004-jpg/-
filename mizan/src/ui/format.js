@@ -2,12 +2,23 @@
 // No DOM access at module top level (importable from Node tests).
 import { formatMoney, formatNumber, MINOR_PER_MAJOR } from '../core/money.js';
 import { formatDate, formatHijri, formatMonthKey, relativeDays } from '../core/dates.js';
+import { CURRENCIES, isCurrencyCode } from '../core/currencies.js';
 
-const options = { digits: 'latn' };
+const options = { digits: 'latn', currency: 'EGP' };
 
-/** setFormatOptions({ digits: 'latn' | 'arab' }) */
+/** setFormatOptions({ digits: 'latn' | 'arab', currency: 'EGP' | 'SAR' }): currency is the default (base) currency. */
 export function setFormatOptions(opts = {}) {
   if (opts.digits === 'latn' || opts.digits === 'arab') options.digits = opts.digits;
+  if (isCurrencyCode(opts.currency)) options.currency = opts.currency;
+}
+
+/** Symbol of a currency code ('ج.م', 'ر.س'); unknown or missing code = the default currency. */
+export function currencySymbol(code) {
+  return CURRENCIES[isCurrencyCode(code) ? code : options.currency].symbol;
+}
+/** Arabic name of a currency code ('جنيه مصري'). */
+export function currencyName(code) {
+  return CURRENCIES[isCurrencyCode(code) ? code : options.currency].name;
 }
 export function getFormatOptions() { return { ...options }; }
 
@@ -19,7 +30,16 @@ export function digitize(text) {
   return options.digits === 'arab' ? toArabDigits(text) : String(text);
 }
 
-export function money(minor, opts = {}) { return formatMoney(minor, { digits: options.digits, ...opts }); }
+/**
+ * money(minor, { currency }): currency = a code ('EGP'|'SAR'), false (number only) or omitted (the default currency).
+ * The symbol is appended here so it works whatever the core formatter knows about currencies.
+ */
+export function money(minor, opts = {}) {
+  const { currency, ...rest } = opts;
+  const body = formatMoney(minor, { digits: options.digits, ...rest, currency: false });
+  if (currency === false) return body;
+  return `${body} ${currencySymbol(isCurrencyCode(currency) ? currency : undefined)}`;
+}
 export function moneySigned(minor, opts = {}) { return money(minor, { sign: true, ...opts }); }
 export function moneyCompact(minor, opts = {}) { return money(minor, { compact: true, ...opts }); }
 /** Amount without the currency suffix. */

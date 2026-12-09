@@ -3,7 +3,8 @@ import { h, domId } from '../dom.js';
 import { icon, ICON_NAMES } from '../icons.js';
 import { parseAmount, parseQuantity } from '../../core/money.js';
 import { formatHijri, isValidISO } from '../../core/dates.js';
-import { money, qty as fmtQty, minorToInput, getFormatOptions } from '../format.js';
+import { money, qty as fmtQty, minorToInput, getFormatOptions, currencySymbol, currencyName } from '../format.js';
+import { CURRENCIES, CURRENCY_CODES, isCurrencyCode } from '../../core/currencies.js';
 
 const ARABIC_TO_LATIN = {
   '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4', '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9',
@@ -90,18 +91,77 @@ function numericControl({ kind, name, value, placeholder, autofocus, onChange, p
   wrap.input = inputEl;
   wrap.focusEl = inputEl;
   wrap.focus = () => inputEl.focus();
+  wrap.refresh = refresh;
   Object.defineProperty(wrap, 'value', { get: () => wrap.getValue(), set: (v) => wrap.setValue(v) });
   if (value !== undefined && value !== null && value !== '') wrap.setValue(value);
   return wrap;
 }
 
-/** amountInput({ name, value (minor), placeholder, autofocus, onChange, allowZero, allowNegative }) */
-export function amountInput({ name, value, placeholder, autofocus, onChange, allowZero = false, allowNegative = false } = {}) {
-  return numericControl({
-    kind: 'amount', name, value, placeholder, autofocus, onChange, big: true, unit: 'ج.م', allowZero, allowNegative,
+/**
+ * amountInput({ name, value (minor), placeholder, autofocus, onChange, allowZero, allowNegative,
+ *               currency, currencies, onCurrencyChange })
+ * currency: code shown as the unit and used by the live preview (default = base currency).
+ * currencies: array of codes; when it has 2+ entries a compact currency switch replaces the unit label.
+ * Extra members: getCurrency(), setCurrency(code), .currency (get/set); a switch change fires a bubbling 'change' event.
+ */
+export function amountInput({
+  name, value, placeholder, autofocus, onChange, allowZero = false, allowNegative = false,
+  currency, currencies, onCurrencyChange,
+} = {}) {
+  let cur = isCurrencyCode(currency) ? currency : getFormatOptions().currency;
+  const choices = Array.isArray(currencies) ? currencies.filter(isCurrencyCode) : [];
+  if (choices.length && !choices.includes(cur)) cur = choices[0];
+  const wrap = numericControl({
+    kind: 'amount', name, value, placeholder, autofocus, onChange, big: true, unit: currencySymbol(cur), allowZero, allowNegative,
     parse: (raw, o) => parseAmount(raw, o),
-    format: (v) => money(v, { decimals: 'auto' }),
+    format: (v) => money(v, { decimals: 'auto', currency: cur }),
     toText: (v) => minorToInput(v),
+  });
+  const unitEl = wrap.querySelector('.numeric-unit');
+  const buttons = new Map();
+  const paint = () => {
+    if (unitEl) unitEl.textContent = currencySymbol(cur);
+    for (const [code, b] of buttons) {
+      b.setAttribute('aria-checked', String(code === cur));
+      b.classList.toggle('is-active', code === cur);
+      b.tabIndex = code === cur ? 0 : -1;
+    }
+  };
+  wrap.getCurrency = () => cur;
+  wrap.setCurrency = (code, { silent = false } = {}) => {
+    if (!isCurrencyCode(code) || code === cur) return;
+    cur = code;
+    paint();
+    wrap.refresh();
+    if (!silent) {
+      if (onCurrencyChange) onCurrencyChange(cur);
+      emit(wrap, 'change');
+    }
+  };
+  Object.defineProperty(wrap, 'currency', { get: () => cur, set: (c) => wrap.setCurrency(c) });
+  if (unitEl && choices.length > 1) {
+    const group = h('div.currency-switch', { role: 'radiogroup', attrs: { 'aria-label': 'العملة' } },
+      choices.map((code) => {
+        const b = h('button.currency-switch-item', {
+          type: 'button', role: 'radio', ariaLabel: currencyName(code), title: currencyName(code),
+          onClick: () => wrap.setCurrency(code),
+        }, currencySymbol(code));
+        buttons.set(code, b);
+        return b;
+      }));
+    unitEl.replaceWith(group);
+  }
+  paint();
+  wrap.refresh();
+  return wrap;
+}
+
+/** currencySelect({ name, value, disabled, onChange }) -> select wrapper with every supported currency (Arabic names). */
+export function currencySelect({ name, value, disabled, onChange } = {}) {
+  const v = isCurrencyCode(value) ? value : getFormatOptions().currency;
+  return select({
+    name, value: v, disabled, onChange,
+    options: CURRENCY_CODES.map((code) => ({ value: code, label: `${CURRENCIES[code].name} (${CURRENCIES[code].symbol})` })),
   });
 }
 

@@ -2,7 +2,7 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import * as f from '../../src/ui/format.js';
 
-beforeEach(() => f.setFormatOptions({ digits: 'latn' }));
+beforeEach(() => f.setFormatOptions({ digits: 'latn', currency: 'EGP' }));
 
 test('money wraps core formatMoney with latin digits by default', () => {
   assert.equal(f.money(1250000), '⁦12,500⁩ ج.م');
@@ -19,7 +19,7 @@ test('money passes options through (compact, sign, decimals, currency)', () => {
 
 test('arab digits via setFormatOptions', () => {
   f.setFormatOptions({ digits: 'arab' });
-  assert.deepEqual(f.getFormatOptions(), { digits: 'arab' });
+  assert.deepEqual(f.getFormatOptions(), { digits: 'arab', currency: 'EGP' });
   assert.match(f.money(1250000), /١٢٬٥٠٠/);
   assert.equal(f.date('2026-12-09'), '٩ ديسمبر ٢٠٢٦');
   assert.equal(f.digitize('12 يوم'), '١٢ يوم');
@@ -65,4 +65,24 @@ test('minorToInput gives an editable plain string', () => {
 
 test('moneyPlain drops the currency', () => {
   assert.equal(f.moneyPlain(5000), '⁦50⁩');
+});
+
+test('currency option: default currency, per-call override, symbol and name helpers', () => {
+  assert.equal(f.money(1250000, { currency: 'SAR' }), '⁦12,500⁩ ر.س');
+  assert.equal(f.money(1250000, { currency: false }), '⁦12,500⁩');
+  assert.equal(f.moneySigned(-500, { currency: 'SAR' }), '⁦-5⁩ ر.س');
+  assert.equal(f.moneyCompact(250000000, { currency: 'SAR' }), '⁦2.5⁩ مليون ر.س');
+  assert.equal(f.moneyPlain(100, { currency: 'SAR' }), '⁦1⁩');
+  assert.equal(f.currencySymbol('SAR'), 'ر.س');
+  assert.equal(f.currencySymbol('EGP'), 'ج.م');
+  assert.equal(f.currencyName('SAR'), 'ريال سعودي');
+  assert.equal(f.currencyName('EGP'), 'جنيه مصري');
+  f.setFormatOptions({ currency: 'SAR' });
+  assert.equal(f.getFormatOptions().currency, 'SAR');
+  assert.equal(f.money(100), '⁦1⁩ ر.س');
+  assert.equal(f.currencySymbol(), 'ر.س');
+  assert.equal(f.money(100, { currency: 'EGP' }), '⁦1⁩ ج.م');
+  f.setFormatOptions({ currency: 'XXX' }); // unknown codes are ignored
+  assert.equal(f.getFormatOptions().currency, 'SAR');
+  assert.equal(f.currencySymbol('XXX'), 'ر.س');
 });
