@@ -14,6 +14,15 @@ test('buildInstallments splits exactly and as equally as possible', () => {
   assert.equal(new Set(list.map((i) => i.id)).size, 3);
 });
 
+test('buildInstallments puts the rounding remainder on the last installments', () => {
+  const f = fixture();
+  const three = buildInstallments({ total: egp(1000), count: 3, firstDueDate: '2026-01-05' }, f.uid);
+  assert.deepEqual(three.map((i) => i.amount), [33333, 33333, 33334]);
+  const twelve = buildInstallments({ total: egp(12000.05), count: 12, firstDueDate: '2026-01-05' }, f.uid);
+  assert.deepEqual(twelve.map((i) => i.amount), [...Array(7).fill(100000), ...Array(5).fill(100001)]);
+  assert.equal(twelve.reduce((s, i) => s + i.amount, 0), egp(12000.05));
+});
+
 test('buildInstallments weekly, degenerate inputs', () => {
   const f = fixture();
   const w = buildInstallments({ total: egp(100), count: 4, firstDueDate: '2026-12-30', frequency: 'weekly' }, f.uid);
@@ -190,4 +199,39 @@ test('additional lend transactions increase principal', () => {
   const it = computeDebts(f.state, f.today).items[0];
   assert.equal(it.principal, egp(150));
   assert.equal(it.schedule[0].amount, egp(150));
+});
+
+test('installments adding up to more than the debt: the excess comes off the last ones', () => {
+  // murabaha of 12 x 1,000; the seller then gave a 2,000 discount (amount edited to 10,000)
+  const f = fixture({ today: '2026-12-09' });
+  const bank = f.account({ type: 'bank', openingBalance: egp(50000), openingDate: '2025-12-01' });
+  const d = f.debt({
+    direction: 'i_owe', person: 'معرض', kind: 'murabaha', openingAmount: egp(10000), date: '2025-12-20',
+    installments: buildInstallments({ total: egp(12000), count: 12, firstDueDate: '2026-01-05' }, f.uid),
+  });
+  for (let m = 1; m <= 10; m += 1) {
+    f.tx({ type: 'repay_out', amount: egp(1000), accountId: bank.id, debtId: d.id, date: `2026-${String(m).padStart(2, '0')}-05` });
+  }
+  let r = computeDebts(f.state, f.today);
+  let it = r.items[0];
+  assert.equal(it.outstanding, 0);
+  assert.equal(it.schedule.length, 10);
+  assert.ok(it.schedule.every((e) => e.status === 'paid'));
+  assert.equal(it.overdueAmount, 0);
+  assert.equal(it.isOverdue, false);
+  assert.equal(it.nextDue, null);
+  assert.equal(r.totals.overduePayable, 0);
+  assert.deepEqual(r.upcoming, []);
+
+  // a 1,500 discount: the 11th installment keeps 500, the 12th disappears
+  d.openingAmount = egp(10500);
+  r = computeDebts(f.state, f.today);
+  it = r.items[0];
+  assert.equal(it.outstanding, egp(500));
+  assert.deepEqual(it.schedule.slice(-1).map((e) => [e.dueDate, e.amount, e.remaining, e.status]), [
+    ['2026-11-05', egp(500), egp(500), 'overdue'],
+  ]);
+  assert.equal(it.overdueAmount, egp(500));
+  assert.deepEqual(it.nextDue, { date: '2026-11-05', amount: egp(500) });
+  assert.equal(it.schedule.reduce((s, e) => s + e.amount, 0), it.principal);
 });

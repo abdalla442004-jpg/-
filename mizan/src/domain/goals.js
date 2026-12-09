@@ -52,7 +52,9 @@ export function computeGoals(state, asOf) {
     const remaining = Math.max(0, target - current);
     const progressPct = target > 0 ? Math.max(0, Math.min(100, (current / target) * 100)) : 100;
     const monthsLeft = goal.targetDate ? Math.max(0, diffMonths(asOf, goal.targetDate)) : null;
-    const monthlyRequired = remaining > 0 ? roundMinor(remaining / Math.max(1, monthsLeft ?? 1)) : 0;
+    // No target date: there is no monthly pace to keep (null), not the whole remaining amount.
+    let monthlyRequired = 0;
+    if (remaining > 0) monthlyRequired = monthsLeft === null ? null : roundMinor(remaining / Math.max(1, monthsLeft));
     out.push({
       goal,
       current,

@@ -263,6 +263,8 @@ test('noncompliant holdings: danger, advise exit and purification', () => {
   assert.ok(i.title.includes('سهم بنك تقليدي'));
   assert.ok(i.message.includes('5,000'));
   assert.ok(i.message.includes('تتخلص'));
+  assert.ok(i.message.includes('لازم تخرج منه في أقرب فرصة'), 'exiting is required, not just better');
+  assert.ok(!i.message.includes('الأفضل'));
   assert.equal(i.action.route, 'investments');
   // review status is not flagged here, and a sold-out noncompliant holding is ignored
   f.holding({ name: 'تحت المراجعة', assetClass: 'stock', shariaStatus: 'review', price: egp(50), openingQuantity: 10, openingCost: egp(400), openingDate: '2026-01-01' });
@@ -277,6 +279,22 @@ test('purification remaining', () => {
   assert.ok(p.message.includes('500'));
   f.tx({ type: 'charity', amount: egp(500), accountId: bank.id, purification: true, date: '2026-12-08' });
   assert.equal(byId(run(f), 'purification'), undefined);
+});
+
+test('profits with an unknown purification percentage: an info insight asks for it', () => {
+  const { f, bank } = healthy();
+  const stock = f.holding({ name: 'سهم شركة أسمنت', assetClass: 'stock', price: egp(50) });
+  stock.purificationPct = null; // unknown, not a declared 0%
+  f.tx({ type: 'buy', amount: egp(5000), accountId: bank.id, holdingId: stock.id, quantity: 100, date: '2026-06-01' });
+  f.tx({ type: 'profit', amount: egp(300), accountId: bank.id, holdingId: stock.id, date: '2026-12-08' });
+  const i = byId(run(f), 'purification-pct-missing');
+  assert.ok(i);
+  assert.equal(i.severity, 'info');
+  assert.ok(i.message.includes('سهم شركة أسمنت'));
+  assert.deepEqual(i.action, { label: 'افتح الاستثمارات', route: 'investments', params: { holdingId: stock.id } });
+  assert.equal(byId(run(f), 'purification'), undefined, 'nothing is owed until the percentage is known');
+  stock.purificationPct = 0; // a declared 0% is respected
+  assert.equal(byId(run(f), 'purification-pct-missing'), undefined);
 });
 
 test('debts: overdue (mine = danger, theirs = warning) and due within 7 days', () => {
@@ -333,6 +351,8 @@ test('zakat al-fitr reminder only in Ramadan (Hijri month 9)', () => {
   const ram = byId(computeInsights(f.state, '2026-02-25'), 'zakat-fitr');
   assert.ok(ram);
   assert.equal(ram.action.route, 'zakat');
+  assert.ok(ram.message.includes('عنك وعن كل من تلزمك نفقته'), 'for oneself and those one supports');
+  assert.ok(!ram.message.includes('كل فرد في بيتك'));
   assert.equal(byId(computeInsights(f.state, '2026-04-10'), 'zakat-fitr'), undefined);
 });
 

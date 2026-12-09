@@ -75,6 +75,7 @@ test('statuses: done, overdue, no_date, on_track, behind', () => {
   assert.equal(byName.nodate.status, 'no_date');
   assert.equal(byName.nodate.monthsLeft, null);
   assert.equal(byName.nodate.horizon, 'long');
+  assert.equal(byName.nodate.monthlyRequired, null, 'no date: no monthly pace, not the whole remaining amount');
   assert.equal(byName.track.status, 'on_track');
   assert.equal(byName.behind.status, 'behind');
 });

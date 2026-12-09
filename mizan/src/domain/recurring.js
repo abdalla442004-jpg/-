@@ -1,5 +1,7 @@
 // Recurring transaction rules: occurrence math and materialization. Pure functions.
-import { addDays, addMonths, parseISO } from '../core/dates.js';
+import {
+  addDays, addMonths, daysInMonth, isValidISO, parseISO,
+} from '../core/dates.js';
 
 const SAFETY_LIMIT = 5000;
 
@@ -7,11 +9,25 @@ function stepOf(rule) {
   return Math.max(1, Math.floor(Number(rule.interval) || 1));
 }
 
-/** Next occurrence after dateISO. Monthly/yearly keep the day of rule.startDate as anchor. */
+/**
+ * Day of month that monthly/yearly occurrences keep: the day of the rule's current nextDate, so
+ * moving nextDate moves the whole schedule. When nextDate is a month end clamped from a later start
+ * day (start 31 -> Feb 28, Apr 30) the start day is kept (31 -> 28 -> 31).
+ */
+function anchorDay(dateISO, rule) {
+  const start = parseISO(isValidISO(rule.startDate) ? rule.startDate : dateISO).getUTCDate();
+  if (!isValidISO(rule.nextDate)) return start;
+  const nd = parseISO(rule.nextDate);
+  const day = nd.getUTCDate();
+  const monthEnd = day === daysInMonth(nd.getUTCFullYear(), nd.getUTCMonth() + 1);
+  return monthEnd && start > day ? start : day;
+}
+
+/** Next occurrence after dateISO. Monthly/yearly keep the anchor day (see anchorDay). */
 export function nextOccurrence(dateISO, rule) {
   const n = stepOf(rule);
   if (rule.frequency === 'weekly') return addDays(dateISO, 7 * n);
-  const anchor = parseISO(rule.startDate || dateISO).getUTCDate();
+  const anchor = anchorDay(dateISO, rule);
   if (rule.frequency === 'yearly') return addMonths(dateISO, 12 * n, anchor);
   return addMonths(dateISO, n, anchor);
 }

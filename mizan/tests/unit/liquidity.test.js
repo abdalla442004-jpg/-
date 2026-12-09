@@ -455,6 +455,79 @@ test('recurring repay_out and zakat rules are never double-counted', () => {
   assert.notEqual(l.obligations.items[2].refId, zakatRule.id);
 });
 
+test('monthly and weekly repayment rules are reserved (repayments are not in the expense average)', () => {
+  const f = setup();
+  const bank = f.account({ type: 'bank', openingBalance: egp(15000), openingDate: EARLY });
+  const qard = f.debt({ direction: 'i_owe', person: 'خالي', openingAmount: egp(40000), date: '2026-01-01' });
+  const monthly = f.recurring({
+    name: 'سداد خالي', template: { type: 'repay_out', amount: egp(5000), accountId: bank.id, debtId: qard.id },
+    frequency: 'monthly', startDate: '2026-06-15', nextDate: '2026-12-15',
+  });
+  f.recurring({ // a monthly expense rule stays inside the average, never reserved twice
+    name: 'إيجار', template: { type: 'expense', amount: egp(3000), accountId: bank.id, categoryId: 'exp_housing' },
+    frequency: 'monthly', startDate: '2026-06-20', nextDate: '2026-12-20',
+  });
+  let l = computeLiquidity(f.state, TODAY);
+  assert.deepEqual(l.obligations.items, [
+    { kind: 'recurring', label: 'سداد خالي (شهري)', amount: egp(5000), dueDate: '2026-12-15', refId: monthly.id, overdue: false },
+  ]);
+  assert.equal(l.idle.amount, 0);
+  assert.equal(l.deficit, egp(1500)); // 11,500 target + 5,000 due - 15,000
+
+  // weekly occurrences of one debt never reserve more than what is still owed
+  const g = setup();
+  const b2 = g.account({ type: 'bank', openingBalance: egp(50000), openingDate: EARLY });
+  const gam3eya = g.debt({ direction: 'i_owe', person: 'الجمعية', openingAmount: egp(2500), date: '2026-01-01' });
+  g.recurring({
+    name: 'قسط الجمعية', template: { type: 'repay_out', amount: egp(1000), accountId: b2.id, debtId: gam3eya.id },
+    frequency: 'weekly', startDate: addDays(TODAY, 1), nextDate: addDays(TODAY, 1),
+  });
+  const zakatRule = g.recurring({ // no hawl set: a monthly zakat rule is the only zakat signal
+    name: 'زكاة شهرية', template: { type: 'zakat', amount: egp(700), accountId: b2.id },
+    frequency: 'monthly', startDate: addDays(TODAY, 4), nextDate: addDays(TODAY, 4),
+  });
+  l = computeLiquidity(g.state, TODAY);
+  assert.deepEqual(l.obligations.items.map((it) => [it.label, it.amount, it.dueDate]), [
+    ['قسط الجمعية (أسبوعي)', egp(1000), addDays(TODAY, 1)],
+    ['زكاة شهرية (شهري)', egp(700), addDays(TODAY, 4)],
+    ['قسط الجمعية (أسبوعي)', egp(1000), addDays(TODAY, 8)],
+    ['قسط الجمعية (أسبوعي)', egp(500), addDays(TODAY, 15)],
+  ]);
+  assert.equal(l.obligations.items[1].refId, zakatRule.id);
+});
+
+test('money linked to an archived goal is not earmarked any more: it is counted in its own bucket', () => {
+  const f = setup();
+  const done = f.goal({ name: 'عمرة', archived: true });
+  const live = f.goal({ name: 'عربية' });
+  const bank = f.account({ type: 'bank', openingBalance: egp(12000), openingDate: EARLY });
+  const box = f.account({ type: 'savings', goalId: done.id, isEmergencyFund: false, openingBalance: egp(40000), openingDate: EARLY });
+  f.account({ type: 'savings', goalId: live.id, openingBalance: egp(30000), openingDate: EARLY });
+  const fund = f.holding({
+    assetClass: 'money_market', bucket: 'emergency', goalId: done.id, price: egp(100),
+    openingQuantity: 50, openingCost: egp(5000), openingDate: EARLY,
+  });
+  const l = computeLiquidity(f.state, TODAY);
+  assert.deepEqual(l.operating.accounts.map((r) => r.account.id), [bank.id, box.id]);
+  assert.equal(l.operating.available, egp(52000));
+  assert.equal(l.idle.amount, egp(52000 - 11500));
+  assert.deepEqual(l.emergency.holdings.map((x) => x.holding.id), [fund.id]);
+  assert.equal(l.emergency.current, egp(5000));
+  assert.equal(l.totals.liquid, egp(57000), 'the active goal money stays earmarked');
+});
+
+test('a new user with a few days of spending: the average is unknown, nothing is idle yet', () => {
+  const f = fixture({ today: '2026-12-02' });
+  const bank = f.account({ type: 'bank', openingBalance: egp(80000), openingDate: '2026-12-01' });
+  f.tx({ type: 'expense', amount: egp(150), accountId: bank.id, categoryId: 'exp_food', date: '2026-12-01' });
+  f.tx({ type: 'expense', amount: egp(90), accountId: bank.id, categoryId: 'exp_food', date: '2026-12-02' });
+  const l = computeLiquidity(f.state, '2026-12-02');
+  assert.equal(l.avgExpenses.source, 'none');
+  assert.equal(l.needsEstimate, true);
+  assert.equal(l.idle.amount, 0);
+  assert.equal(l.emergency.target, 0);
+});
+
 test('unpaid purification money is protected and never idle', () => {
   const f = setup();
   const old = f.account({ type: 'bank', name: 'بنك تقليدي', openingBalance: egp(20000), openingDate: EARLY });

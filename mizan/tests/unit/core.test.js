@@ -9,7 +9,9 @@ import {
   addZakatYear, formatDate, formatHijri, relativeDays, isValidISO, todayISO,
 } from '../../src/core/dates.js';
 import { createEmptyState, migrate, validateState, makeTransaction, makeHolding } from '../../src/core/schema.js';
-import { DEFAULT_CATEGORIES, RISK_PROFILES, ASSET_CLASSES, EMERGENCY_ALLOCATION, HORIZONS } from '../../src/core/constants.js';
+import {
+  DEFAULT_CATEGORIES, RISK_PROFILES, ASSET_CLASSES, EMERGENCY_ALLOCATION, HORIZONS, PROHIBITED_INSTRUMENTS,
+} from '../../src/core/constants.js';
 
 const strip = (s) => s.replace(/[⁦⁩]/g, '');
 
@@ -127,6 +129,23 @@ test('constants are consistent', () => {
   }
   const ids = DEFAULT_CATEGORIES.map((c) => c.id);
   assert.equal(new Set(ids).size, ids.length);
+});
+
+test('Sharia texts: trade intent for real estate, IIFA 108 on credit cards, murabaha sukuk are not traded', () => {
+  const estate = ASSET_CLASSES.real_estate.conditions.join(' ');
+  assert.ok(!estate.includes('المعدّ للبيع'), 'the test is the intention of trade, not being listed for sale');
+  assert.match(estate, /بنية التجارة/);
+  assert.match(estate, /ولو لم تعرضه للبيع/);
+  assert.match(estate, /لا يجعله عروض تجارة/);
+
+  const card = PROHIBITED_INSTRUMENTS.find((p) => p.name.includes('بطاقات الائتمان'));
+  assert.ok(card);
+  assert.ok(!card.name.includes('تدوير'), 'not limited to revolving a balance');
+  assert.match(card.reason, /108 \(2\/12\)/);
+  assert.match(card.reason, /فترة السماح/);
+
+  assert.ok(!ASSET_CLASSES.sukuk.contract.includes('مرابحة'));
+  assert.ok(ASSET_CLASSES.sukuk.conditions.some((c) => /المرابحة/.test(c) && /القيمة الاسمية|قيمتها الاسمية/.test(c)));
 });
 
 test('schema: empty state validates, migrate fills defaults', () => {

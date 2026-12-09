@@ -22,6 +22,20 @@ const PRIORITIES = [
 const baseOf = (ctx) => ctx.state.settings?.currency || 'EGP';
 const currencyOf = (ctx, x) => (isCurrencyCode(x?.currency) ? x.currency : baseOf(ctx));
 
+/** Clears a field's error message as soon as the user edits it. */
+function clearErrorsOnInput(form) {
+  const clear = (e) => {
+    const f = e.target.closest && e.target.closest('.field.has-error');
+    if (!f) return;
+    f.classList.remove('has-error');
+    const err = f.querySelector('.field-error');
+    if (err) { err.textContent = ''; err.hidden = true; }
+    f.querySelectorAll('[aria-invalid]').forEach((c) => c.removeAttribute('aria-invalid'));
+  };
+  form.addEventListener('input', clear);
+  form.addEventListener('change', clear);
+}
+
 /** openGoalForm(ctx, { goal }) - goal omitted = create. */
 export function openGoalForm(ctx, { goal } = {}) {
   const editing = !!goal;
@@ -96,6 +110,7 @@ export function openGoalForm(ctx, { goal } = {}) {
     ctx.toast(editing ? 'اتحفظ التعديل' : 'اتضاف الهدف', { type: 'success' });
   }
 
+  clearErrorsOnInput(form);
   const modal = openModal({ title: editing ? 'تعديل الهدف' : 'هدف جديد', body: form, size: 'md' });
   return modal;
 }

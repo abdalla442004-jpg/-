@@ -1,8 +1,8 @@
 // الميزانية: monthly limits per category, daily allowance, suggestions, the 50/30/20 guide, copy of last month.
 import { h } from '../dom.js';
-import { currencySymbol, monthLabel, pct, digitize } from '../format.js';
+import { currencySymbol, moneyPlain, monthLabel, pct, digitize } from '../format.js';
 import {
-  pageHeader, card, badge, button, iconButton, emptyState, alertBox, progressBar, ring, statCard, amountText, sectionTitle,
+  pageHeader, card, badge, button, iconButton, emptyState, alertBox, progressBar, ring, amountText, sectionTitle,
 } from '../components/widgets.js';
 import { amountInput, segmented, select, field, readForm, setErrors } from '../components/form.js';
 import { openModal } from '../components/modal.js';
@@ -87,6 +87,8 @@ function monthSwitcher(ctx, month, cur) {
     month !== cur ? button('الشهر الحالي', { variant: 'ghost', size: 'sm', onClick: () => go(cur) }) : null);
 }
 
+const stat = (label, value) => h('div.budget-stat', h('div.muted.small', label), h('div.budget-stat-value', value));
+
 function totalsCard(ctx, month, b) {
   const t = b.totals;
   const tone = t.pct > 100 ? 'danger' : t.pct >= 80 ? 'warning' : 'success';
@@ -101,10 +103,10 @@ function totalsCard(ctx, month, b) {
           h('div.muted.small', t.remaining >= 0 ? 'المتبقي من الميزانية' : 'زيادة عن الميزانية'),
           h('div.budget-remaining', amountText(Math.abs(t.remaining), { tone: t.remaining >= 0 ? 'neutral' : 'out', big: true })),
           h('div.muted.small', 'صرفت ', amountText(t.spent, { tone: 'neutral' }), ' من ', amountText(t.budget, { tone: 'neutral' })))),
-      h('div.grid-stats.cols-3.budget-stats',
-        statCard({ label: 'الميزانية', value: amountText(t.budget, { tone: 'neutral' }), icon: 'pie' }),
-        b.daysLeft > 0 ? statCard({ label: 'فاضل في الشهر', value: `${digitize(String(b.daysLeft))} يوم`, icon: 'calendar' }) : statCard({ label: 'الشهر', value: 'خلص', icon: 'calendar' }),
-        b.daysLeft > 0 ? statCard({ label: 'تقدر تصرف يوميًا', value: amountText(b.dailyAllowance, { tone: 'neutral' }), icon: 'wallet', tone: 'primary' }) : statCard({ label: 'المصروف', value: amountText(t.spent, { tone: 'neutral' }), icon: 'wallet' }))),
+      h('div.budget-stats',
+        stat('الميزانية', amountText(t.budget, { tone: 'neutral' })),
+        b.daysLeft > 0 ? stat('فاضل في الشهر', `${digitize(String(b.daysLeft))} يوم`) : stat('الشهر', 'خلص'),
+        b.daysLeft > 0 ? stat('تصرف يوميًا', amountText(b.dailyAllowance, { tone: 'neutral' })) : stat('المصروف', amountText(t.spent, { tone: 'neutral' }))),
       multi ? h('p.muted.small.budget-fx-note', 'الأرقام بـ', currencySymbol(base), ' والمصروفات بعملة تانية متحوّلة بسعر كل يوم.') : null,
     ],
   });
@@ -157,7 +159,7 @@ function categoryRow(ctx, month, cur, item) {
     h('div.budget-row-head',
       h('span.budget-row-icon.emoji', item.category.icon),
       h('div.budget-row-title', h('span.budget-row-name', item.category.name),
-        h('span.budget-row-nums', amountText(item.spent, { tone: 'neutral' }), h('span.muted', ' من '), amountText(item.budget, { tone: 'neutral' }))),
+        h('span.budget-row-nums', h('span.amount', moneyPlain(item.spent)), h('span.muted', ' من '), amountText(item.budget, { tone: 'neutral' }))),
       badge(st.label, st.tone),
       iconButton('edit', { label: `تعديل ميزانية ${item.category.name}`, variant: 'ghost', onClick: () => { ctx.viewState.editing = editing ? null : item.category.id; ctx.rerender(); } })),
     progressBar({ value: item.spent, max: item.budget, tone, label: item.category.name }),
@@ -291,8 +293,7 @@ export const view = {
           message: 'الميزانية هي الحد اللي بتقرر تصرفه على كل بند في الشهر (الأكل، المواصلات، الترفيه…). كده تعرف إنت ماشي كويس ولا لأ قبل ما الشهر يخلص. ابدأ باقتراح من مصاريفك الفعلية، أو ضيف بند بإيدك.',
           action: { label: 'اقترح ميزانية', icon: 'sparkles', onClick: () => openSuggest(ctx) },
         }),
-        addCard(ctx, month, cur, b),
-        guideCard(ctx, month, summary));
+        ...[addCard(ctx, month, cur, b), guideCard(ctx, month, summary)].filter(Boolean));
       return root;
     }
 
@@ -304,9 +305,7 @@ export const view = {
     const sorted = [...b.items].sort((x, y) => y.pct - x.pct);
     root.append(
       h('section.section', sectionTitle('التصنيفات'), h('ul.budget-list.card', sorted.map((it) => categoryRow(ctx, month, cur, it)))),
-      unbudgetedCard(ctx, month, b, summary),
-      addCard(ctx, month, cur, b),
-      guideCard(ctx, month, summary));
+      ...[unbudgetedCard(ctx, month, b, summary), addCard(ctx, month, cur, b), guideCard(ctx, month, summary)].filter(Boolean));
     return root;
   },
 };

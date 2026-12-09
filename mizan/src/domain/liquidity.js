@@ -3,11 +3,13 @@
 // ("الفلوس المركونة"). Conservative by design: the pay-cycle target and near-term obligations are
 // protected first, and nothing is called idle before the user's monthly spending is known.
 // Pure functions over the state; amounts in minor units, percentages as numbers (12.5 = 12.5%).
-import { ACCOUNT_TYPES, DEFAULT_SETTINGS, TX_TYPES } from '../core/constants.js';
+import {
+  ACCOUNT_TYPES, DEFAULT_SETTINGS, RECURRING_FREQUENCIES, TX_TYPES,
+} from '../core/constants.js';
 import { percentOf, roundMinor } from '../core/money.js';
 import { addDays, addMonths, diffDays, formatHijri, isValidISO, monthStart } from '../core/dates.js';
 import {
-  accountBalances, averageMonthlyExpenses, holdingPositions, resolveAccountBucket, resolveHoldingBucket,
+  accountBalances, activeGoalIds, averageMonthlyExpenses, holdingPositions, resolveAccountBucket, resolveHoldingBucket,
 } from './ledger.js';
 import { computeDebts } from './debts.js';
 import { computeZakat } from './zakat.js';
@@ -17,10 +19,12 @@ import { expectedReturnFor } from './portfolio.js';
 
 /** Obligations due within this many days of asOf (or already overdue) are protected. */
 export const OBLIGATION_WINDOW_DAYS = 30;
-/** An unposted yearly recurring outflow that fell due up to this many days ago still counts. */
+/** An unposted recurring outflow that fell due up to this many days ago still counts. */
 const RECURRING_GRACE_DAYS = 30;
-/** Recurring template types that take money out (monthly ones are already in the average). */
+/** Recurring template types that take money out. */
 const RECURRING_OUTFLOWS = new Set(['expense', 'charity', 'zakat', 'repay_out']);
+/** Outflow types already inside the monthly expense average: only their yearly rules are reserved. */
+const IN_AVERAGE = new Set(['expense', 'charity']);
 const KIND_ORDER = { purification: 0, debt: 1, zakat: 2, recurring: 3 };
 /** Tie-break when two operating accounts hold the same balance: idle money leaves bank first, cash last. */
 const SOURCE_TYPE_ORDER = { bank: 0, wallet: 1, other: 2, cash: 3, savings: 4 };
@@ -149,31 +153,41 @@ function purificationObligations(state, asOf) {
 function recurringLabel(rule) {
   const type = rule.template?.type;
   const name = String(rule.name || rule.template?.note || '').trim() || TX_TYPES[type]?.label || 'مصروف';
-  return `${name} (سنوي)`;
+  const freq = RECURRING_FREQUENCIES[rule.frequency]?.label || RECURRING_FREQUENCIES.yearly.label;
+  return `${name} (${freq})`;
 }
 
 /**
- * Yearly outflow rules (expense, charity, zakat, repay_out) with an unposted occurrence due within
- * the window, or overdue by up to RECURRING_GRACE_DAYS (older unposted ones are stale and are shown
- * as pending recurring elsewhere). Monthly and weekly rules are already inside the expense average.
+ * Outflow rules with an unposted occurrence due within the window, or overdue by up to
+ * RECURRING_GRACE_DAYS (older unposted ones are stale and are shown as pending recurring elsewhere):
+ * yearly rules of every outflow type (expense, charity, zakat, repay_out), and monthly/weekly rules
+ * of repay_out and zakat. Monthly/weekly expense and charity rules are already inside the expense
+ * average; repayments and zakat never are.
  * Never double-counted: zakat rules are skipped when the zakat module already reports zakat due;
- * a repay_out rule is skipped when its debt has a dated schedule (counted above) or nothing left.
+ * a repay_out rule is skipped when its debt has a dated schedule (counted above) or nothing left,
+ * and all the occurrences of one debt together never reserve more than its outstanding balance.
  */
 function recurringObligations(state, asOf, debts, skipZakat) {
   const debtItems = new Map(debts.items.map((it) => [it.debt.id, it]));
+  const debtLeft = new Map(); // debtId -> outstanding not reserved yet
   const from = addDays(asOf, -(RECURRING_GRACE_DAYS + 1));
   const span = RECURRING_GRACE_DAYS + 1 + OBLIGATION_WINDOW_DAYS;
   const items = [];
   for (const { rule, date, amount } of upcomingRecurring(state, from, span)) {
     const type = rule.template?.type;
-    if (rule.frequency !== 'yearly' || !RECURRING_OUTFLOWS.has(type) || !(amount > 0)) continue;
+    if (!RECURRING_OUTFLOWS.has(type) || !(amount > 0)) continue;
+    if (rule.frequency !== 'yearly' && IN_AVERAGE.has(type)) continue;
     if (type === 'zakat' && skipZakat) continue;
     let value = amount;
     const debtItem = type === 'repay_out' && rule.template.debtId ? debtItems.get(rule.template.debtId) : null;
     if (debtItem) {
       if (debtItem.debt.closed || !(debtItem.outstanding > 0)) continue;
       if (debtItem.schedule.some((e) => e.dueDate)) continue;
-      value = Math.min(value, debtItem.outstanding);
+      const id = debtItem.debt.id;
+      const left = debtLeft.has(id) ? debtLeft.get(id) : debtItem.outstanding;
+      value = Math.min(value, left);
+      if (!(value > 0)) continue;
+      debtLeft.set(id, left - value);
     }
     items.push({
       kind: 'recurring',
@@ -215,9 +229,9 @@ function computeObligations(state, asOf, settings) {
 // Accounts, emergency fund, idle money
 // ---------------------------------------------------------------------------
 
-function accountRows(accounts, bucket, balances) {
+function accountRows(accounts, bucket, balances, goals) {
   return accounts
-    .filter((a) => resolveAccountBucket(a) === bucket)
+    .filter((a) => resolveAccountBucket(a, goals) === bucket)
     .map((account) => ({ account, balance: balances[account.id] || 0 }));
 }
 
@@ -245,11 +259,11 @@ function idleSources(operatingRows, idleAmount) {
   return out;
 }
 
-function emergencyFund(state, accounts, balances, asOf, avg, settings) {
-  const accountList = accountRows(accounts, 'emergency', balances);
+function emergencyFund(state, accounts, balances, asOf, avg, settings, goals) {
+  const accountList = accountRows(accounts, 'emergency', balances, goals);
   const positions = holdingPositions(state, asOf);
   const holdings = (state.holdings || [])
-    .filter((h) => resolveHoldingBucket(h) === 'emergency' && positions[h.id]?.quantity > 0)
+    .filter((h) => resolveHoldingBucket(h, goals) === 'emergency' && positions[h.id]?.quantity > 0)
     .map((holding) => ({ holding, value: positions[holding.id].value }));
   const current = positiveBalances(accountList) + holdings.reduce((s, x) => s + positive(x.value), 0);
   const targetMonths = settingNumber(settings, 'emergencyMonths');
@@ -274,12 +288,14 @@ function emergencyFund(state, accounts, balances, asOf, avg, settings) {
  * Liquidity picture as of a date (SPEC §6.9).
  * - operating: non-archived accounts in the 'operating' bucket; available = sum of positive balances;
  *   target = max(minTarget, avg x cycleFraction x (1 + buffer)), minTarget = avg x minOperatingPct.
- * - obligations: see computeObligations (debts, zakat, yearly recurring outflows, unpaid purification).
+ * - obligations: see computeObligations (debts, zakat, recurring outflows outside the average, unpaid
+ *   purification).
  * - emergency: 'emergency' bucket accounts (non-archived) and held holdings; target = avg x months.
  * - idle = available - target - obligations (>= 0; always 0 while the average is unknown);
  *   deficit = target + obligations - available (>= 0).
  * - totals.liquid = operating available + emergency fund; earningLiquid = savings-type accounts and
- *   emergency holdings; idleRatioPct = idle / liquid x 100. Goal money is earmarked, not liquidity.
+ *   emergency holdings; idleRatioPct = idle / liquid x 100. Goal money is earmarked, not liquidity;
+ *   money linked to an archived goal is not earmarked any more and falls back to its own bucket.
  */
 export function computeLiquidity(state, asOf) {
   const settings = state?.settings || {};
@@ -288,8 +304,9 @@ export function computeLiquidity(state, asOf) {
   const needsEstimate = avgExpenses.source === 'none';
   const balances = accountBalances(state, asOf);
   const live = (state?.accounts || []).filter((a) => !a.archived);
+  const goals = activeGoalIds(state);
 
-  const operatingRows = accountRows(live, 'operating', balances);
+  const operatingRows = accountRows(live, 'operating', balances, goals);
   const available = positiveBalances(operatingRows);
   const cycle = payCycle(asOf, paydayOf(settings));
   const cycleFraction = cycle ? cycle.cycleFraction : 1;
@@ -298,7 +315,7 @@ export function computeLiquidity(state, asOf) {
   const target = Math.max(minTarget, roundMinor(avg * cycleFraction * buffer));
 
   const obligations = computeObligations(state, asOf, settings);
-  const emergency = emergencyFund(state, live, balances, asOf, avg, settings);
+  const emergency = emergencyFund(state, live, balances, asOf, avg, settings, goals);
 
   const idleAmount = needsEstimate ? 0 : Math.max(0, available - target - obligations.total);
   const deficit = Math.max(0, target + obligations.total - available);

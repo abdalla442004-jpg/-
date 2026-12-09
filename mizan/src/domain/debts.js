@@ -6,15 +6,17 @@ import { debtBalances } from './ledger.js';
 const DUE_SOON_DAYS = 30;
 
 /**
- * Split `total` into `count` installments (exact sum, amounts as equal as possible).
- * Monthly dates anchor on the first due date's day; weekly dates are +7 days.
+ * Split `total` into `count` installments: the exact sum, amounts as equal as possible (within one
+ * piaster of each other), the extra piasters on the last installments (1,000.00 / 3 -> 333.33,
+ * 333.33, 333.34). Monthly dates anchor on the first due date's day; weekly dates are +7 days.
  */
 export function buildInstallments({ total, count, firstDueDate, frequency = 'monthly' }, uid) {
   const t = Math.round(Number(total) || 0);
   let n = Math.floor(Number(count) || 0);
   if (t <= 0 || n < 1 || !firstDueDate) return [];
   n = Math.min(n, t); // never produce zero-amount installments
-  const amounts = allocateProportional(t, Array(n).fill(1));
+  // allocateProportional gives the extra piasters to the first slots: reverse to put them last.
+  const amounts = allocateProportional(t, Array(n).fill(1)).reverse();
   const anchor = parseISO(firstDueDate).getUTCDate();
   return amounts.map((amount, i) => ({
     id: uid('inst'),
@@ -39,7 +41,12 @@ function statusOf(entry, asOf, soonLimit) {
   return entry.paid > 0 ? 'partial' : 'upcoming';
 }
 
-/** Scheduled amounts (installments + unscheduled remainder), before applying repayments. */
+/**
+ * Scheduled amounts (installments + unscheduled remainder), before applying repayments. The schedule
+ * always adds up to the principal: a remainder entry covers what the installments leave out, and
+ * installments that add up to more than the debt (amount edited down after a discount, or entered
+ * with a markup the principal does not include) lose the excess from the last ones.
+ */
 function scheduledEntries(debt, principal) {
   const insts = [...(debt.installments || [])]
     .map((i) => ({ id: i.id, dueDate: i.dueDate, amount: i.amount }))
@@ -52,6 +59,14 @@ function scheduledEntries(debt, principal) {
   if (principal > sum) {
     insts.push({ id: `${debt.id}:rest`, dueDate: debt.dueDate || null, amount: principal - sum });
     insts.sort(byDueDate);
+  } else if (principal > 0 && sum > principal) {
+    let excess = sum - principal;
+    for (let i = insts.length - 1; i >= 0 && excess > 0; i -= 1) {
+      const cut = Math.min(excess, insts[i].amount);
+      insts[i].amount -= cut;
+      excess -= cut;
+    }
+    return insts.filter((i) => i.amount > 0);
   }
   return insts;
 }

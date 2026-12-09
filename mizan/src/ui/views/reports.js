@@ -158,7 +158,7 @@ function categoryCard(ctx, range) {
           h('div.reports-rank-sub',
             h('span', `${digitize(String(r.count))} ${r.count === 1 ? 'معاملة' : 'معاملات'}`),
             h('span.sensitive', pct(r.pct, 1))),
-          progressBar({ value: r.pct, max: 100, tone: kind === 'income' ? 'success' : 'primary', label: r.category.name })))))),
+          progressBar({ value: r.pct, max: 100, tone: kind === 'income' ? 'success' : 'primary', label: r.category.name }))))),
     ];
   }
   return card({ title: 'التصنيفات', subtitle: kind === 'expense' ? 'فين راحت فلوسك في الفترة' : 'منين جه دخلك في الفترة', icon: 'pie', actions: head, cls: 'reports-cat-card', children: body });
@@ -175,7 +175,7 @@ function netWorthCard(ctx) {
       last ? h('div.reports-nw-head',
         h('div', h('div.muted.small', 'دلوقتي'), amountText(last.netWorth, { tone: 'neutral', big: true })),
         series.length > 1 && first !== last ? h('div.reports-nw-change', h('div.muted.small', `التغيّر منذ ${first.label || monthLabel(first.month)}`), amountText(change, { tone: 'auto', signed: true })) : null) : null,
-      lineChart({ title: 'صافي الثروة', labels: series.map((s) => s.label || monthLabel(s.month)), values: series.map((s) => s.netWorth), height: 210 }),
+      h('div.reports-nw-chart', lineChart({ title: 'صافي الثروة', labels: series.map((s) => s.label || monthLabel(s.month)), values: series.map((s) => s.netWorth), height: 210 })),
     ],
   });
 }

@@ -49,7 +49,7 @@ export function openZakatPayForm(ctx, { hawlKey, amount } = {}) {
     const c = currencyOf(state0, a);
     return { value: a.id, label: `${a.name} — ${money(bal[a.id] || 0, { currency: c })}` };
   });
-  const accountSel = select({ name: 'accountId', options: accOptions, onChange: () => onAccount() });
+  const accountSel = select({ name: 'accountId', options: accOptions, value: accOptions[0] ? accOptions[0].value : '', onChange: () => onAccount() });
   const dateCtl = dateInput({ name: 'date', value: ctx.today, onChange: () => refresh() });
   const wanted = Number.isFinite(amount) && amount > 0 ? amount : target.remaining;
   const amountCtl = amountInput({ name: 'amount', currency: base, autofocus: true });

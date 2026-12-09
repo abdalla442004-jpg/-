@@ -148,14 +148,24 @@ function downloadMessage(code, fallback) {
   return hasMessage(code) ? MESSAGES[code] : MESSAGES[fallback];
 }
 
+const DEFAULT_SAVE_TIMEOUT_MS = 120000; // long enough for a permission prompt the user is still reading
+const TIMED_OUT = Symbol('timed out');
+
+function settleWithin(promise, ms) {
+  let timer = null;
+  const limit = new Promise((resolve) => { timer = setTimeout(() => resolve(TIMED_OUT), ms); });
+  return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
+}
+
 /**
  * Saves a file through the `downloads` capability. Only call it from an explicit user click.
+ * opts: { win, timeoutMs (capability request), saveTimeoutMs (the save itself, default 2 min) }.
  * Returns { ok: true } or { ok: false, error } (Arabic). Never throws, whatever the arguments.
  */
 export async function saveDownload(file, opts) {
   try {
     const { filename, data } = file || {};
-    const { win, timeoutMs } = opts || {};
+    const { win, timeoutMs, saveTimeoutMs } = opts || {};
     const res = await requestCapability('downloads', { win, timeoutMs });
     if (!res.ok) {
       if (res.reason === 'absent') return { ok: false, error: MESSAGES.downloads_unavailable };
@@ -163,7 +173,9 @@ export async function saveDownload(file, opts) {
     }
     const downloads = res.value;
     if (!downloads || typeof downloads.save !== 'function') return { ok: false, error: MESSAGES.downloads_unavailable };
-    await downloads.save({ filename, data });
+    const saving = Promise.resolve().then(() => downloads.save({ filename, data }));
+    const limit = typeof saveTimeoutMs === 'number' && Number.isFinite(saveTimeoutMs) && saveTimeoutMs >= 0 ? saveTimeoutMs : DEFAULT_SAVE_TIMEOUT_MS;
+    if ((await settleWithin(saving, limit)) === TIMED_OUT) return { ok: false, error: MESSAGES.timeout };
     return { ok: true };
   } catch (e) {
     return { ok: false, error: downloadMessage(codeOf(e), 'download_failed') };

@@ -4,7 +4,7 @@
 import { TX_TYPES, PRICE_SOURCES } from '../core/constants.js';
 import { roundMinor, roundQty } from '../core/money.js';
 import {
-  monthKey, monthStart, monthEnd, addMonthKey, daysInMonth,
+  monthKey, monthStart, monthEnd, addMonthKey, daysInMonth, diffDays,
 } from '../core/dates.js';
 
 export const END_OF_TIME = '9999-12-31';
@@ -59,24 +59,39 @@ export function accountBalance(state, accountId, asOf = END_OF_TIME) {
   return accountBalances(state, asOf)[accountId] || 0;
 }
 
-/** 'goal' | 'emergency' | 'operating' */
-export function resolveAccountBucket(account) {
-  if (account.goalId) return 'goal';
+/** Set of the ids of goals that are not archived. Pass it to the bucket resolvers. */
+export function activeGoalIds(state) {
+  return new Set((state?.goals || []).filter((g) => !g.archived).map((g) => g.id));
+}
+
+/** True when the item is linked to a goal that still earmarks money (any goal when no set is given). */
+function earmarked(goalId, activeGoals) {
+  return !!goalId && (!activeGoals || activeGoals.has(goalId));
+}
+
+/**
+ * 'goal' | 'emergency' | 'operating'. Pass activeGoalIds(state): a link to an archived (or unknown)
+ * goal no longer earmarks the money, so it falls back to its own bucket.
+ */
+export function resolveAccountBucket(account, activeGoals = null) {
+  if (earmarked(account.goalId, activeGoals)) return 'goal';
   if (account.isEmergencyFund) return 'emergency';
   return 'operating';
 }
 
-/** 'goal' | 'emergency' | 'long' */
-export function resolveHoldingBucket(holding) {
-  if (holding.goalId) return 'goal';
+/** 'goal' | 'emergency' | 'long'. Same activeGoals rule as resolveAccountBucket. */
+export function resolveHoldingBucket(holding, activeGoals = null) {
+  if (earmarked(holding.goalId, activeGoals)) return 'goal';
   if (holding.bucket === 'emergency') return 'emergency';
   return 'long';
 }
 
 /**
  * Price per unit (minor units, may be fractional) for valuing a holding.
- * Metal-linked holdings use settings.metalPrices; manual ones use the latest
- * price on or before asOf (price history), else holding.price. null when unknown.
+ * Metal-linked holdings use settings.metalPrices; manual ones use the latest dated quote on or
+ * before asOf, where the current price (holding.price on holding.priceDate) is one of the quotes,
+ * so a back-dated history entry never overrides a newer current price. Else holding.price.
+ * null when unknown.
  */
 export function resolveHoldingPrice(holding, settings, asOf = END_OF_TIME) {
   const metal = PRICE_SOURCES[holding.priceSource]?.metal;
@@ -84,20 +99,27 @@ export function resolveHoldingPrice(holding, settings, asOf = END_OF_TIME) {
     const p = settings?.metalPrices?.[metal];
     if (p > 0) return p;
   }
-  if (asOf !== END_OF_TIME && Array.isArray(holding.prices) && holding.prices.length) {
-    let best = null;
-    for (const p of holding.prices) {
-      if (p.date <= asOf && (!best || p.date >= best.date)) best = p;
+  if (asOf !== END_OF_TIME) {
+    let best = holding.priceDate && holding.priceDate <= asOf && holding.price > 0
+      ? { date: holding.priceDate, price: holding.price } : null;
+    for (const p of Array.isArray(holding.prices) ? holding.prices : []) {
+      if (p.date <= asOf && p.price > 0 && (!best || p.date > best.date)) best = p;
     }
-    if (best && best.price > 0) return best.price;
+    if (best) return best.price;
   }
   return holding.price > 0 ? holding.price : null;
 }
 
+// Same-day order used by the ledger validator (schema.ledgerViolations): buys, then income, then sells.
+const SAME_DAY_RANK = { buy: 0, profit: 1, sell: 2 };
+
 /**
  * Positions per holding using the average-cost method.
- * Position = { holdingId, quantity, costBasis, avgCost, realizedGain, income,
+ * Position = { holdingId, quantity, costBasis, avgCost, realizedGain, realizedGainGross, income,
  *   invested, proceeds, price, value, unrealizedGain, firstDate, lastDate, events }
+ * realizedGain is the net result of every sale; realizedGainGross adds up only the profitable
+ * sales (a later loss never reduces it), for purification.
+ * Trades of one day replay buys first, then income, then sells (like the ledger validator).
  * events: chronological cash flows for return math [{ date, amount }] (negative = money in).
  */
 export function holdingPositions(state, asOf = END_OF_TIME) {
@@ -110,10 +132,15 @@ export function holdingPositions(state, asOf = END_OF_TIME) {
       byHolding.get(tx.holdingId).push(tx);
     }
   }
+  // Stable sort: within one day and type the createdAt order is kept.
+  for (const list of byHolding.values()) {
+    list.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : SAME_DAY_RANK[a.type] - SAME_DAY_RANK[b.type]));
+  }
   for (const h of state.holdings || []) {
     let quantity = 0;
     let costBasis = 0;
     let realizedGain = 0;
+    let realizedGainGross = 0;
     let income = 0;
     let invested = 0;
     let proceeds = 0;
@@ -144,6 +171,7 @@ export function holdingPositions(state, asOf = END_OF_TIME) {
         else if (q >= quantity - 1e-9) costPortion = costBasis;
         else costPortion = roundMinor((costBasis * q) / quantity);
         realizedGain += tx.amount - costPortion;
+        realizedGainGross += Math.max(0, tx.amount - costPortion);
         costBasis -= costPortion;
         quantity = roundQty(Math.max(0, quantity - q));
         if (quantity === 0) costBasis = 0;
@@ -163,6 +191,7 @@ export function holdingPositions(state, asOf = END_OF_TIME) {
       costBasis,
       avgCost: quantity > 0 ? costBasis / quantity : 0,
       realizedGain,
+      realizedGainGross,
       income,
       invested,
       proceeds,
@@ -283,9 +312,14 @@ export function firstActivityDate(state) {
 /**
  * Average monthly spending (expenses + regular charity; zakat excluded because it is yearly)
  * over the last N complete months before asOf's month.
- * A month counts only if it has at least one expense, and the very first tracked month is
+ * Spending paid from goal money (the transaction carries a goalId, or its account is linked to a
+ * goal) is a planned purchase from money already set aside, not living cost: it is left out.
+ * A month counts only if it has at least one (regular) expense, and the very first tracked month is
  * skipped when tracking started after its 5th day (partial month).
  * When fewer than N months exist and an estimate is set, the larger of the two is used (safer).
+ * With no usable month and no estimate, the current month is scaled to a full month once at least
+ * 7 days of it have been tracked (counted from the first recorded activity); before that the
+ * average is unknown ('none').
  * Returns { amount, monthsUsed, source: 'history'|'estimate'|'partial'|'none', months: [keys] }.
  */
 export function averageMonthlyExpenses(state, asOf, months) {
@@ -293,13 +327,18 @@ export function averageMonthlyExpenses(state, asOf, months) {
   const estimate = state.settings?.estimatedMonthlyExpenses || 0;
   const curKey = monthKey(asOf);
   const first = firstActivityDate(state);
+  const goalAccounts = new Set((state.accounts || []).filter((a) => a.goalId).map((a) => a.id));
+  const regular = {
+    categories: state.categories,
+    transactions: (state.transactions || []).filter((tx) => !tx.goalId && !goalAccounts.has(tx.accountId)),
+  };
   const spend = (s) => s.expenses + s.charity;
   const used = [];
   let total = 0;
   for (let i = 1; i <= window; i += 1) {
     const key = addMonthKey(curKey, -i);
     if (first && key === monthKey(first) && Number(first.slice(8, 10)) > 5) continue;
-    const s = summarizeRange(state, monthStart(key), monthEnd(key));
+    const s = summarizeRange(regular, monthStart(key), monthEnd(key));
     if (s.expenses <= 0) continue;
     used.push(key);
     total += spend(s);
@@ -310,12 +349,12 @@ export function averageMonthlyExpenses(state, asOf, months) {
     return { amount, monthsUsed: used.length, source: 'history', months: used };
   }
   if (estimate > 0) return { amount: estimate, monthsUsed: 0, source: 'estimate', months: [] };
-  const cur = summarizeRange(state, monthStart(curKey), asOf);
-  if (cur.expenses > 0) {
-    const day = Number(asOf.slice(8, 10));
+  const cur = summarizeRange(regular, monthStart(curKey), asOf);
+  const start = first && first > monthStart(curKey) ? first : monthStart(curKey);
+  const tracked = diffDays(start, asOf) + 1;
+  if (cur.expenses > 0 && tracked >= 7) {
     const [y, m] = curKey.split('-').map(Number);
-    const scaled = day >= 7 ? roundMinor((spend(cur) * daysInMonth(y, m)) / day) : spend(cur);
-    return { amount: scaled, monthsUsed: 0, source: 'partial', months: [] };
+    return { amount: roundMinor((spend(cur) * daysInMonth(y, m)) / tracked), monthsUsed: 0, source: 'partial', months: [] };
   }
   return { amount: 0, monthsUsed: 0, source: 'none', months: [] };
 }

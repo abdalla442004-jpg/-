@@ -171,7 +171,7 @@ export function computeInsights(state, asOf, d) {
   for (const it of pf.noncompliant) {
     if (!(it.value > 0)) continue;
     add(`noncompliant:${it.holding.id}`, 'danger', '⛔', `${it.holding.name} غير متوافق مع الشريعة`,
-      `قيمته ${money(it.value)}. الأفضل تخرج منه، وتتخلص من العائد المحرّم وتحوّل الفلوس لبديل حلال`,
+      `قيمته ${money(it.value)}. لازم تخرج منه في أقرب فرصة، وتتخلص من عائده المحرّم وتحتفظ برأس مالك، وتحوّل الفلوس لبديل حلال`,
       { label: 'افتح الاستثمارات', route: 'investments', params: { holdingId: it.holding.id } }, 3);
   }
   const pur = ctx.purification();
@@ -179,6 +179,13 @@ export function computeInsights(state, asOf, d) {
     add('purification', 'info', '🧼', 'عندك مبلغ للتخلص منه',
       `${money(pur.remaining)} من فوائد أو عوائد غير مشروعة. وزّعها على وجوه الخير بنية التخلص مش الصدقة`,
       { label: 'افتح التطهير', route: 'zakat' }, 42);
+  }
+  const missingPct = pur.items.filter((it) => it.needsPct);
+  if (missingPct.length) {
+    const names = missingPct.slice(0, 2).map((it) => it.label).join(' و');
+    add('purification-pct-missing', 'info', '🧼', 'حدّد نسبة التطهير',
+      `سجّلت أرباح من ${names} ولسه ماحددتش نسبة التطهير. اعرفها من تقرير الفحص الشرعي أو الصندوق وأدخلها`,
+      { label: 'افتح الاستثمارات', route: 'investments', params: { holdingId: missingPct[0].holdingId } }, 43);
   }
 
   // --- debts ---------------------------------------------------------------------------------
@@ -237,7 +244,7 @@ export function computeInsights(state, asOf, d) {
   }
   if (toHijri(asOf).month === 9) {
     add('zakat-fitr', 'info', '🌙', 'زكاة الفطر',
-      'رمضان معانا. جهّز زكاة الفطر عن كل فرد في بيتك وأخرجها قبل صلاة العيد',
+      'رمضان معانا. جهّز زكاة الفطر عنك وعن كل من تلزمك نفقته، وأخرجها قبل صلاة العيد',
       { label: 'عن الزكاة', route: 'zakat' }, 48);
   }
   {

@@ -34,6 +34,22 @@ test('weekly with interval, yearly with leap day', () => {
   assert.equal(nextOccurrence('2026-05-10', y2), '2028-05-10');
 });
 
+test('moving nextDate moves the schedule: no extra occurrence days later', () => {
+  const f = fixture();
+  // rent from Jan 1, moved to the 25th: Nov 25, Dec 25, Jan 25 (not Nov 25, Dec 1, Jan 1)
+  const r = rule(f, { startDate: '2026-01-01', nextDate: '2026-11-25' });
+  assert.deepEqual(dueOccurrences(r, '2027-01-31'), ['2026-11-25', '2026-12-25', '2027-01-25']);
+  assert.deepEqual(upcomingRecurring(f.state, '2026-11-24', 40).map((x) => x.date), ['2026-11-25', '2026-12-25']);
+  // a month end clamped from the start day keeps the start day (31 -> 30 -> 31)
+  const e = rule(f, { startDate: '2026-01-31', nextDate: '2026-04-30' });
+  assert.deepEqual(dueOccurrences(e, '2026-07-31'), ['2026-04-30', '2026-05-31', '2026-06-30', '2026-07-31']);
+  // moved to a month end that is not clamped: that day is kept
+  const m = rule(f, { startDate: '2026-01-15', nextDate: '2026-11-30' });
+  assert.equal(nextOccurrence('2026-11-30', m), '2026-12-30');
+  const y = rule(f, { frequency: 'yearly', startDate: '2025-03-10', nextDate: '2026-03-20' });
+  assert.equal(nextOccurrence('2026-03-20', y), '2027-03-20');
+});
+
 test('dueOccurrences walks from nextDate to asOf inclusive', () => {
   const f = fixture();
   const r = rule(f, { startDate: '2026-10-15', nextDate: '2026-10-15' });

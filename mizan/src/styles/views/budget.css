@@ -5,7 +5,10 @@
 .budget-totals-top { display: flex; align-items: center; gap: var(--space-4); flex-wrap: wrap; }
 .budget-totals-main { display: grid; gap: 2px; min-width: 0; }
 .budget-remaining { font-size: 1.5rem; font-weight: 700; }
-.budget-stats { margin-block-start: var(--space-4); }
+.budget-stats { margin-block-start: var(--space-4); display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); }
+.budget-stat { padding: var(--space-3); background: var(--surface-2); border-radius: var(--radius); display: grid; gap: 2px; min-width: 0; }
+.budget-stat-value { font-weight: 700; font-size: 0.95rem; }
+.budget-stat-value .amount-cur { font-size: 0.75rem; }
 .budget-fx-note { margin: var(--space-3) 0 0; }
 .budget-list { list-style: none; margin: 0; padding: 0; display: grid; }
 .budget-row { padding: var(--space-3) var(--space-4); display: grid; gap: var(--space-2); border-block-end: 1px solid var(--border); }
@@ -14,7 +17,7 @@
 .budget-row-icon { font-size: 1.5rem; line-height: 1; flex: none; }
 .budget-row-title { flex: 1; min-width: 0; display: grid; gap: 2px; }
 .budget-row-name { font-weight: 600; overflow-wrap: anywhere; }
-.budget-row-nums { font-size: 0.875rem; color: var(--text-2); }
+.budget-row-nums { white-space: nowrap; font-size: 0.875rem; color: var(--text-2); }
 .budget-row-foot { display: flex; justify-content: space-between; gap: var(--space-2); }
 .budget-over { color: var(--danger); }
 .budget-good { color: var(--success); }
@@ -32,3 +35,7 @@
 .budget-sug-name { flex: 1; min-width: 0; }
 .budget-sug-old { text-decoration: line-through; font-size: 0.85rem; }
 .budget-sug-total { display: flex; justify-content: space-between; font-weight: 700; padding-block: var(--space-2); }
+@media (min-width: 900px) {
+  .budget-list { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--space-4); }
+  .budget-row:nth-last-child(2):nth-child(odd) { border-block-end: 0; }
+}

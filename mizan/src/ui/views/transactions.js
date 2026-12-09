@@ -149,7 +149,7 @@ export const view = {
       const m = month();
       const prev = iconButton('chevronRight', { label: 'الشهر اللي فات', variant: 'soft', disabled: vs.allTime, onClick: () => { vs.month = addMonthKey(m, -1); vs.limit = PAGE; paint(); } });
       const next = iconButton('chevronLeft', { label: 'الشهر الجاي', variant: 'soft', disabled: vs.allTime || m >= maxMonth, onClick: () => { vs.month = addMonthKey(m, 1); vs.limit = PAGE; paint(); } });
-      monthHost.replaceChildren(
+      monthHost.replaceChildren(...[
         prev,
         h('div.transactions-month-label', { attrs: { 'aria-live': 'polite' } },
           h('strong', vs.allTime ? 'كل الفترة' : monthLabel(m)),
@@ -158,7 +158,7 @@ export const view = {
         h('button.btn.btn-sm.transactions-alltime', {
           type: 'button', class: vs.allTime ? 'btn-soft is-on' : 'btn-secondary',           attrs: { 'aria-pressed': String(vs.allTime) },
           onClick: () => { vs.allTime = !vs.allTime; vs.limit = PAGE; paint(); },
-        }, 'كل الفترة'));
+        }, 'كل الفترة')].filter(Boolean));
     };
 
     const paintStats = () => {
@@ -169,7 +169,7 @@ export const view = {
       const net = earned - spent;
       const rate = earned > 0 ? Math.max(-999, Math.min(100, (net / earned) * 100)) : null;
       const inRange = state.transactions.some((t) => t.date >= from && t.date <= to && curOf(t.accountId) !== base);
-      statsHost.replaceChildren(
+      statsHost.replaceChildren(...[
         h('div.grid-stats.transactions-stats',
           statCard({ label: 'الدخل', value: amountText(earned, { tone: 'in', currency: base }), icon: 'arrowDown', tone: 'success' }),
           statCard({ label: 'المصروفات', value: amountText(spent, { tone: 'out', currency: base }), icon: 'arrowUp', tone: 'danger' }),
@@ -180,7 +180,7 @@ export const view = {
           })),
         multi && inRange
           ? h('p.transactions-note', icon('info', { size: 14 }), ` المبالغ ${inUse.filter((c) => c !== base).map((c) => `بال${currencyInfo(c).short}`).join(' و')} محسوبة ${`بال${currencyInfo(base).short}`} بسعر يومها`)
-          : null);
+          : null].filter(Boolean));
     };
 
     const dayHeader = (iso, items) => {
@@ -225,16 +225,17 @@ export const view = {
         const last = groups[groups.length - 1];
         if (last && last.date === t.date) last.items.push(t); else groups.push({ date: t.date, items: [t] });
       }
-      listHost.replaceChildren(
+      listHost.replaceChildren(...[
         h('div.transactions-count.muted.small', `${all.length === 1 ? 'معاملة واحدة' : `${all.length} معاملة`}${anyFilter() ? ' بعد الفلاتر' : ''}`),
         ...groups.map((g) => h('section.transactions-day', dayHeader(g.date, g.items),
           card({ cls: 'list-card', children: h('div.list', g.items.map(row)) }))),
         all.length > shown.length
           ? h('div.transactions-more', button(`عرض المزيد (${all.length - shown.length})`, { variant: 'secondary', onClick: () => { vs.limit += PAGE; paintList(); } }))
-          : null);
+          : null].filter(Boolean));
     };
 
     const paint = () => { paintMonth(); paintStats(); paintList(); };
+    const paintListAndFilters = () => { filterActions.hidden = !anyFilter(); paintList(); };
 
     // ----- filters ---------------------------------------------------------
     const searchC = input({
@@ -244,13 +245,13 @@ export const view = {
     let timer = null;
     searchC.addEventListener('input', () => {
       clearTimeout(timer);
-      timer = setTimeout(() => { vs.q = searchC.value; vs.limit = PAGE; paintList(); }, 180);
+      timer = setTimeout(() => { vs.q = searchC.value; vs.limit = PAGE; paintListAndFilters(); }, 180);
     });
-    const typeC = select({ name: 'type', value: vs.type, options: TYPE_FILTER_OPTIONS, onChange: (v) => { vs.type = v; vs.limit = PAGE; paintList(); } });
+    const typeC = select({ name: 'type', value: vs.type, options: TYPE_FILTER_OPTIONS, onChange: (v) => { vs.type = v; vs.limit = PAGE; paintListAndFilters(); } });
     const accC = select({
       name: 'accountId', value: vs.accountId, placeholder: 'كل الحسابات',
       options: state.accounts.map((a) => ({ value: a.id, label: a.archived ? `${a.name} (مؤرشف)` : a.name })),
-      onChange: (v) => { vs.accountId = v; vs.limit = PAGE; paintList(); },
+      onChange: (v) => { vs.accountId = v; vs.limit = PAGE; paintListAndFilters(); },
     });
     const catC = select({
       name: 'categoryId', value: vs.categoryId, placeholder: 'كل التصنيفات',
@@ -258,19 +259,19 @@ export const view = {
         ...state.categories.filter((c) => c.kind === 'expense').map((c) => ({ value: c.id, label: c.name, group: 'مصروفات' })),
         ...state.categories.filter((c) => c.kind === 'income').map((c) => ({ value: c.id, label: c.name, group: 'دخل' })),
       ],
-      onChange: (v) => { vs.categoryId = v; vs.limit = PAGE; paintList(); },
+      onChange: (v) => { vs.categoryId = v; vs.limit = PAGE; paintListAndFilters(); },
     });
     const curC = multi ? select({
       name: 'currency', value: vs.currency, placeholder: 'كل العملات',
       options: inUse.map((c) => ({ value: c, label: currencyInfo(c).name })),
-      onChange: (v) => { vs.currency = v; vs.limit = PAGE; paintList(); },
+      onChange: (v) => { vs.currency = v; vs.limit = PAGE; paintListAndFilters(); },
     }) : null;
 
     function clearFilters() {
       Object.assign(vs, { type: '', accountId: '', categoryId: '', currency: '', q: '', limit: PAGE });
       searchC.value = ''; typeC.value = ''; accC.value = ''; catC.value = '';
       if (curC) curC.value = '';
-      paintList();
+      paintListAndFilters();
     }
 
     const exportCsv = async () => {
@@ -283,14 +284,12 @@ export const view = {
       else ctx.toast((res && res.error) || 'مقدرناش نجهّز الملف، جرّب تاني', { type: 'danger' });
     };
 
+    const filterActions = h('div.transactions-filter-actions', { hidden: !anyFilter() },
+      h('button.btn.btn-ghost.btn-sm', { type: 'button', onClick: clearFilters }, icon('x', { size: 14 }), ' مسح الفلاتر'));
     const filters = h('div.transactions-filters',
       h('div.transactions-search', icon('search', { size: 18 }), searchC),
       h('div.transactions-selects', typeC, accC, catC, curC),
-      anyFilterRow());
-    function anyFilterRow() {
-      return h('div.transactions-filter-actions',
-        h('button.btn.btn-ghost.btn-sm', { type: 'button', onClick: clearFilters }, icon('x', { size: 14 }), ' مسح الفلاتر'));
-    }
+      filterActions);
 
     const root = h('div.page.transactions-page',
       pageHeader({
@@ -301,7 +300,7 @@ export const view = {
           button('معاملة جديدة', { variant: 'primary', icon: 'plus', onClick: () => openTxForm(ctx) }),
         ],
       }),
-      monthHost, statsHost, filters, listHost);
+      ...(state.transactions.length ? [monthHost, statsHost, filters] : []), listHost);
     paint();
     return root;
   },

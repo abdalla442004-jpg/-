@@ -307,7 +307,8 @@ test('computePortfolio: long-term drift uses only long-bucket holdings', () => {
   f.holding({ assetClass: 'sukuk', price: egp(100), openingQuantity: 20, openingCost: egp(2000), openingDate: '2026-01-01' });
   // emergency and goal money never counts toward the long-term allocation
   f.holding({ assetClass: 'money_market', price: egp(10), openingQuantity: 9000, openingCost: egp(90000), openingDate: '2026-01-01', bucket: 'emergency' });
-  f.holding({ assetClass: 'gold', price: egp(100), openingQuantity: 100, openingCost: egp(10000), openingDate: '2026-01-01', goalId: 'goal_x' });
+  const umra = f.goal({ name: 'عمرة' });
+  f.holding({ assetClass: 'gold', price: egp(100), openingQuantity: 100, openingCost: egp(10000), openingDate: '2026-01-01', goalId: umra.id });
 
   const { longTerm } = computePortfolio(f.state, f.today);
   assert.equal(longTerm.value, egp(10000));
@@ -328,6 +329,16 @@ test('computePortfolio: long-term drift uses only long-bucket holdings', () => {
   assert.equal(longTerm.drift.reduce((s, d) => s + d.diffAmount, 0), 0);
   near(longTerm.maxAbsDriftPct, 20);
   assert.equal(longTerm.needsRebalance, true);
+});
+
+test('computePortfolio: a holding linked to an archived goal is long-term money again', () => {
+  const f = fixture();
+  const done = f.goal({ name: 'عمرة', archived: true });
+  f.holding({ assetClass: 'gold', price: egp(6000), openingQuantity: 10, openingCost: egp(50000), openingDate: '2026-01-01', goalId: done.id });
+  const p = computePortfolio(f.state, f.today);
+  assert.equal(p.items[0].bucket, 'long');
+  assert.deepEqual(p.byBucket, { emergency: 0, goal: 0, long: egp(60000) });
+  assert.equal(p.longTerm.value, egp(60000));
 });
 
 test('computePortfolio: rebalance only when drift is strictly above 5 points', () => {

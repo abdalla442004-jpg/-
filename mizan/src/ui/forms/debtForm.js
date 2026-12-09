@@ -37,6 +37,20 @@ function accountOptions(ctx, currency) {
 
 const noAccountMessage = (currency) => `مفيش عندك حساب بعملة ${currency === 'SAR' ? 'الريال السعودي' : 'الجنيه المصري'}. ضيف حساب بنفس العملة من شاشة الحسابات الأول، أو حوّل فلوسك لحساب بنفس عملة الدين.`;
 
+/** Clears a field's error message as soon as the user edits it. */
+function clearErrorsOnInput(form) {
+  const clear = (e) => {
+    const f = e.target.closest && e.target.closest('.field.has-error');
+    if (!f) return;
+    f.classList.remove('has-error');
+    const err = f.querySelector('.field-error');
+    if (err) { err.textContent = ''; err.hidden = true; }
+    f.querySelectorAll('[aria-invalid]').forEach((c) => c.removeAttribute('aria-invalid'));
+  };
+  form.addEventListener('input', clear);
+  form.addEventListener('change', clear);
+}
+
 // ---------------------------------------------------------------------------
 // openDebtForm
 // ---------------------------------------------------------------------------
@@ -218,6 +232,7 @@ export function openDebtForm(ctx, { debt, direction } = {}) {
 
   paint();
   sumUp();
+  clearErrorsOnInput(form);
   const modal = openModal({ title: editing ? 'تعديل الدين' : 'دين جديد', body: form, size: 'md' });
   return modal;
 }
@@ -279,6 +294,7 @@ export function openRepayForm(ctx, debtArg) {
     ctx.toast(collecting ? 'اتسجّل التحصيل' : 'اتسجّل السداد', { type: 'success', action: { label: 'تراجع', onClick: () => ctx.store.undo() } });
   }
 
+  clearErrorsOnInput(form);
   const modal = openModal({ title, body: form, size: 'sm' });
   return modal;
 }

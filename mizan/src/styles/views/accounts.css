@@ -44,3 +44,7 @@
 .accounts-recon-current { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); padding: var(--space-3); border-radius: var(--radius-sm); background: var(--surface-2); }
 .accounts-recon-num { font-size: 1.125rem; }
 .accounts-diff:empty { display: none; }
+.accounts-actions .btn-sm { padding-inline: var(--space-2); gap: 4px; }
+.accounts-actions-end { display: flex; margin-inline-start: auto; flex: none; }
+.accounts-actions { gap: 2px; }
+.accounts-actions .icon-btn { flex: none; }

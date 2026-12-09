@@ -57,12 +57,19 @@ export function computeBudget(state, month, asOf) {
   };
 }
 
-/** Average of the last 3 complete months per expense category, rounded up to 50 EGP; zeros omitted. */
+/**
+ * Average of the last 3 complete months per expense category, rounded up to 50 EGP; zeros omitted.
+ * Months before tracking are left out, and so is the first tracked month when tracking started
+ * after its 5th day (a partial month), like averageMonthlyExpenses. {} until a full month exists.
+ */
 export function suggestBudget(state, asOf) {
   const first = firstActivityDate(state);
   if (!first) return {};
   const cur = monthKey(asOf);
-  const keys = [1, 2, 3].map((i) => addMonthKey(cur, -i)).filter((k) => k >= monthKey(first));
+  const firstKey = monthKey(first);
+  const skipFirst = Number(first.slice(8, 10)) > 5;
+  const keys = [1, 2, 3].map((i) => addMonthKey(cur, -i))
+    .filter((k) => k > firstKey || (k === firstKey && !skipFirst));
   if (!keys.length) return {};
   const totals = {};
   for (const k of keys) {

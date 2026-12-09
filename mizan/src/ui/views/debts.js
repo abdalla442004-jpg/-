@@ -215,7 +215,8 @@ export const view = {
       return root;
     }
 
-    root.append(upcomingCard(ctx, d.upcoming || []));
+    const up = upcomingCard(ctx, d.upcoming || []);
+    if (up) root.append(up);
 
     const list = tab === 'owed_to_me' ? d.owedToMe : d.iOwe;
     const t = d.totals;

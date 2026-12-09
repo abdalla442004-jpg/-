@@ -90,6 +90,19 @@ test('realized losses never reduce the purification of income', () => {
   assert.equal(it.amount, egp(4));
 });
 
+test('a later realized loss never cancels purification already owed on an earlier gain', () => {
+  const { f, bank } = base();
+  f.state.settings.purifyCapitalGains = true;
+  const stock = f.holding({ name: 'سهم', assetClass: 'stock', price: egp(500), purificationPct: 5 });
+  f.tx({ type: 'buy', amount: egp(200000), accountId: bank.id, holdingId: stock.id, quantity: 200, date: '2026-01-01' });
+  f.tx({ type: 'sell', amount: egp(140000), accountId: bank.id, holdingId: stock.id, quantity: 100, date: '2026-05-01' }); // +40,000
+  assert.equal(computePurification(f.state, '2026-06-01').total, egp(2000));
+  f.tx({ type: 'sell', amount: egp(60000), accountId: bank.id, holdingId: stock.id, quantity: 100, date: '2026-09-01' }); // -40,000
+  const [it] = computePurification(f.state, f.today).items;
+  assert.equal(it.gains, egp(40000));
+  assert.equal(it.amount, egp(2000), 'still owed: the loss came after the gain');
+});
+
 test('a non-compliant holding purifies all of its realized profit', () => {
   const { f, bank } = base();
   const bad = f.holding({ name: 'سهم بنك تقليدي', assetClass: 'stock', price: egp(12), shariaStatus: 'noncompliant' });
@@ -103,6 +116,41 @@ test('a non-compliant holding purifies all of its realized profit', () => {
   assert.equal(it.gains, egp(100), 'gains included even when purifyCapitalGains is off');
   assert.equal(it.amount, egp(180));
   assert.match(it.note, /غير متوافق/);
+});
+
+test('the non-compliant note says exiting is required, not just better', () => {
+  const { f, bank } = base();
+  const bad = f.holding({ name: 'شهادة بفائدة', assetClass: 'other', price: egp(100), shariaStatus: 'noncompliant' });
+  f.tx({ type: 'buy', amount: egp(1000), accountId: bank.id, holdingId: bad.id, quantity: 10, date: '2026-01-01' });
+  f.tx({ type: 'profit', amount: egp(90), accountId: bank.id, holdingId: bad.id, date: '2026-06-01' });
+  const [it] = computePurification(f.state, f.today).items;
+  assert.match(it.note, /يجب الخروج منه في أقرب فرصة/);
+  assert.match(it.note, /عوائده المحرّمة كاملة/);
+  assert.doesNotMatch(it.note, /الأحوط التخلص من كل أرباحه/);
+});
+
+test('profits with an unknown purification percentage ask for it instead of counting as clean', () => {
+  const { f, bank } = base();
+  const stock = f.holding({ name: 'سهم شركة أسمنت', assetClass: 'stock', price: egp(50) });
+  stock.purificationPct = null; // unknown (not a declared 0%)
+  f.tx({ type: 'buy', amount: egp(50000), accountId: bank.id, holdingId: stock.id, quantity: 1000, date: '2026-01-01' });
+  f.tx({ type: 'profit', amount: egp(3000), accountId: bank.id, holdingId: stock.id, date: '2026-06-01' });
+  const declared = f.holding({ name: 'صندوق بيطهّر بنفسه', assetClass: 'equity_fund', price: egp(10), purificationPct: 0 });
+  f.tx({ type: 'buy', amount: egp(1000), accountId: bank.id, holdingId: declared.id, quantity: 100, date: '2026-01-01' });
+  f.tx({ type: 'profit', amount: egp(100), accountId: bank.id, holdingId: declared.id, date: '2026-06-01' });
+  const r = computePurification(f.state, f.today);
+  assert.deepEqual(r.items, [{
+    kind: 'holding', holdingId: stock.id, label: 'سهم شركة أسمنت', base: egp(3000), pct: null, amount: 0,
+    income: egp(3000), gains: 0, needsPct: true, note: r.items[0].note,
+  }]);
+  assert.match(r.items[0].note, /لم تحدد نسبة التطهير/);
+  assert.equal(r.total, 0);
+  assert.equal(r.remaining, 0);
+  // no profit yet: nothing to ask
+  const g = base();
+  const quiet = g.f.holding({ name: 'سهم', assetClass: 'stock', price: egp(50), openingQuantity: 10, openingCost: egp(500), openingDate: '2026-01-01' });
+  quiet.purificationPct = null;
+  assert.deepEqual(computePurification(g.f.state, g.f.today).items, []);
 });
 
 test('holdings without a percentage or without profit add nothing; archived ones still count', () => {

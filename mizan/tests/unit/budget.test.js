@@ -112,6 +112,15 @@ test('suggestBudget: empty state and months before tracking are not averaged in'
   assert.equal(suggestBudget(f.state, f.today).exp_food, egp(300));
 });
 
+test('suggestBudget leaves out a first month that tracking started after its 5th day', () => {
+  const { f, spend } = base('2026-12-09');
+  for (let d = 24; d <= 30; d += 1) spend('exp_food', egp(250), `2026-11-${d}`);
+  for (let d = 1; d <= 31; d += 1) spend('exp_food', egp(250), `2026-12-${String(d).padStart(2, '0')}`);
+  assert.deepEqual(suggestBudget(f.state, f.today), {}, 'only 7 days of November: no full month yet');
+  // in January, December is the only full month (7,750); the partial November is not averaged in
+  assert.deepEqual(suggestBudget(f.state, '2027-01-09'), { exp_food: egp(7750) });
+});
+
 test('rule503020 sums exactly', () => {
   assert.deepEqual(rule503020(egp(10000)), { needs: egp(5000), wants: egp(3000), savings: egp(2000) });
   for (const income of [0, 1, 7, 99, 100001, egp(12345.67)]) {

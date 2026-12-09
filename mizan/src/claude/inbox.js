@@ -47,6 +47,7 @@ const SCAN_EVERY_MS = 60 * 1000;
 const RETRY_DELAY_MS = 3000;
 const MAX_RETRY_DELAY_MS = 5 * 60 * 1000;
 const SAME_ENTITY_SLACK_MS = 60 * 1000;
+const MAX_CLAIM_SETTLE_MS = 2000;
 const NOTE_MAX = 200;
 
 const MSG_BAD_ITEM = 'الطلب مش مكتمل: مفيش عملية صالحة جواه';
@@ -72,6 +73,7 @@ const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const listOf = (state, key) => (state && Array.isArray(state[key]) ? state[key] : []);
 const encoder = new TextEncoder();
 const randomId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 const isValidationError = (e) => e instanceof ValidationError || (!!e && e.name === 'ValidationError');
 
 function toMs(v) {
@@ -164,7 +166,8 @@ function buildRequest(data) {
   if (encoder.encode(json).length > INBOX_LIMITS.maxRequestBytes) return { error: MSG_TOO_BIG };
   const tooLong = limitError(raw);
   if (tooLong) return { error: tooLong };
-  const payload = raw.payload === undefined ? {} : raw.payload;
+  const copy = JSON.parse(json); // the state never shares (possibly frozen) objects with the db snapshot
+  const payload = copy.payload === undefined ? {} : copy.payload;
   if (!isObj(payload)) return { error: MSG_BAD_PAYLOAD };
   if (raw.type === 'settings/update') {
     if (Object.keys(payload).some((k) => k !== 'patch') || !isObj(payload.patch)) return { error: MSG_BAD_PAYLOAD };
@@ -289,9 +292,13 @@ export function createInboxProcessor({
     if (typeof wakeTimer?.unref === 'function') wakeTimer.unref();
   }
 
+  const holdsClaims = () => [...jobs.values()].some((j) => !j.persisted);
+
   function backoff() {
     failures += 1;
-    scheduleWake(Math.min(maxRetryDelayMs, retryDelayMs * 2 ** Math.min(failures - 1, 20)));
+    let delay = Math.min(maxRetryDelayMs, retryDelayMs * 2 ** Math.min(failures - 1, 20));
+    if (holdsClaims()) delay = Math.min(delay, claimTtlMs / 3); // come back in time to keep our claims alive
+    scheduleWake(delay);
   }
 
   // ----- db helpers ----------------------------------------------------------
@@ -314,37 +321,68 @@ export function createInboxProcessor({
     return { exists: true, data: dataOf(snap) || {} };
   }
 
-  /** May this processor work on the candidate? -> { kind: ok|gone|lost|busy|error, data, fp, takeover, until } */
+  /**
+   * May this processor work on the candidate now? -> { kind, data, fp, takeover, until }
+   * ok: pending, or claimed by this processor, or a claim we may take over | changed: our job's request was edited |
+   * gone: deleted or final | lost: our job is claimed by someone else | busy: another processor's live claim |
+   * error: no reliable answer right now.
+   */
   async function inspect(c) {
     const read = await readDoc(c.id);
     if (!read) return { kind: 'error' };
-    if (!read.exists) return { kind: c.job ? 'lost' : 'gone' };
+    if (!read.exists) return { kind: 'gone' };
     const { data } = read;
     const fp = fingerprint(data);
+    if (data.status !== 'pending' && data.status !== 'claimed') return { kind: 'gone' };
+    const ours = data.status === 'pending' || data.claimedBy === me;
     if (c.job) {
-      const mine = data.status === 'claimed' && data.claimedBy === me && data.claimToken === c.job.token && fp === c.job.fp;
-      return mine ? { kind: 'ok', data, fp } : { kind: 'lost' };
+      if (!ours) return { kind: 'lost' };
+      return fp === c.job.fp ? { kind: 'ok', data, fp } : { kind: 'changed', data, fp };
     }
     if (data.status === 'pending') return { kind: 'ok', data, fp, takeover: null };
-    if (data.status === 'claimed') {
-      const expires = toMs(data.claimedAt) + claimTtlMs;
-      if (data.claimedBy === me || !Number.isFinite(expires) || expires <= nowMs()) {
-        return { kind: 'ok', data, fp, takeover: { at: toMs(data.claimedAt) } };
-      }
-      return { kind: 'busy', until: expires };
+    const expires = toMs(data.claimedAt) + claimTtlMs;
+    if (ours || !Number.isFinite(expires) || expires <= nowMs()) {
+      return { kind: 'ok', data, fp, takeover: { at: toMs(data.claimedAt) } };
     }
-    return { kind: 'gone' };
+    return { kind: 'busy', until: expires };
   }
 
-  async function claim(id, token, fp) {
+  /**
+   * Writes our claim, then reads it back. -> { result: ok|gone|lost|changed|error, data }
+   * Without transactions two processors can claim at the same moment: we wait about two more round trips before
+   * reading back, so a competing claim sent before ours was visible has landed and both read the same last writer.
+   */
+  async function claim(job) {
+    const sentAt = Date.now();
     try {
-      await writeStatus(id, { status: 'claimed', claimedBy: me, claimToken: token, claimedAt: nowIso() });
-    } catch { return 'error'; }
-    const read = await readDoc(id);
-    if (!read) return 'error';
-    if (!read.exists) return 'gone';
+      await writeStatus(job.id, { status: 'claimed', claimedBy: me, claimToken: job.token, claimedAt: nowIso() });
+    } catch { return { result: 'error' }; }
+    await pause(Math.min(MAX_CLAIM_SETTLE_MS, 2 * (Date.now() - sentAt)));
+    const read = await readDoc(job.id);
+    if (!read) return { result: 'error' };
+    if (!read.exists) return { result: 'gone' };
     const d = read.data;
-    return d.status === 'claimed' && d.claimedBy === me && d.claimToken === token && fingerprint(d) === fp ? 'ok' : 'lost';
+    if (d.status !== 'pending' && d.status !== 'claimed') return { result: 'gone' };
+    if (d.status !== 'claimed' || d.claimedBy !== me || d.claimToken !== job.token) return { result: 'lost' };
+    if (fingerprint(d) !== job.fp) return { result: 'changed', data: d }; // edited while we claimed it
+    job.claimedAtMs = Date.now();
+    return { result: 'ok' };
+  }
+
+  /** Keeps the claims of changes that wait for a save alive, so no other device takes them over meanwhile. */
+  async function refreshClaims(active) {
+    if (!writable(statusOf())) return; // a stale or read-only store can never save them: let the claims expire
+    const due = [...jobs.values()].filter((j) => !j.persisted && Date.now() - j.claimedAtMs >= claimTtlMs / 3);
+    await Promise.all(due.map(async (job) => {
+      const read = await readDoc(job.id);
+      if (!active() || !read || !read.exists) return;
+      const d = read.data;
+      if (d.status !== 'claimed' || d.claimedBy !== me || d.claimToken !== job.token) return;
+      try {
+        await writeStatus(job.id, { claimedAt: nowIso() });
+        job.claimedAtMs = Date.now();
+      } catch { /* retried on the next pass */ }
+    }));
   }
 
   function finalPatch(outcome, fp) {
@@ -362,12 +400,17 @@ export function createInboxProcessor({
 
   /** store.flush(); true only when the state is saved and the store is clean (not stale, no error). */
   async function persist() {
-    let ok = true;
-    if (typeof store.flush === 'function') {
-      try { ok = (await store.flush()) !== false; } catch { ok = false; }
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      let ok = true;
+      if (typeof store.flush === 'function') {
+        try { ok = (await store.flush()) !== false; } catch { ok = false; }
+      }
+      const s = statusOf();
+      if (!writable(s) || s.error) return false;
+      if (ok) return true;
+      // no error: the user changed something while we saved; that change is saved by the next flush
     }
-    const s = statusOf();
-    return ok && writable(s) && !s.error;
+    return false;
   }
 
   /** Is the change of this request already in the state? -> { resultId } or null. */
@@ -475,6 +518,7 @@ export function createInboxProcessor({
     }
   }
 
+  /** Every request this processor could work on, oldest first. */
   function candidates() {
     const out = new Map();
     const add = (id, entry) => {
@@ -484,21 +528,33 @@ export function createInboxProcessor({
     for (const [id, entry] of pendingDocs) add(id, entry);
     for (const [id, entry] of takeovers) add(id, entry);
     for (const job of jobs.values()) if (!job.persisted) out.set(job.id, { id: job.id, data: job.data, fp: job.fp, job });
-    return [...out.values()].sort(compareRequests).slice(0, BATCH_MAX);
+    return [...out.values()].sort(compareRequests);
   }
 
-  function forget(c) {
-    if (c.job && jobs.get(c.id) === c.job) jobs.delete(c.id);
-    pendingDocs.delete(c.id);
-    takeovers.delete(c.id);
+  function dropJob(job) {
+    if (job && jobs.get(job.id) === job) jobs.delete(job.id);
   }
 
-  function takeJob(c, r, token, action) {
+  function forget(id) {
+    pendingDocs.delete(id);
+    takeovers.delete(id);
+  }
+
+  /** The request was edited after we took it: drop our job and look at the new version as a new request. */
+  function requeue(c, data) {
+    dropJob(c.job);
+    const entry = { data, fp: fingerprint(data) };
+    if (data.status === 'pending') pendingDocs.set(c.id, entry);
+    else takeovers.set(c.id, entry);
+  }
+
+  /** The job of a request we may own (registered before the claim is written, so a failed claim is retried). */
+  function takeJob(c, r, action) {
     if (c.job) return c.job;
     const job = {
-      id: c.id, data: r.data, fp: r.fp, token, action, marker: inboxMarker(c.id, r.data),
+      id: c.id, data: r.data, fp: r.fp, token: randomId(), action, marker: inboxMarker(c.id, r.data),
       takeover: r.takeover || null, dispatched: false, everDispatched: false, dispatchedIn: 0,
-      resultId: null, outcome: null, persisted: false,
+      resultId: null, outcome: null, persisted: false, claimedAtMs: 0,
     };
     jobs.set(job.id, job);
     takeovers.delete(job.id);
@@ -511,24 +567,29 @@ export function createInboxProcessor({
     const written = [];
     list.forEach((x, i) => {
       if (!results[i]) return;
+      dropJob(x.job);
       finished.set(x.id, x.fp);
-      pendingDocs.delete(x.id);
-      takeovers.delete(x.id);
+      forget(x.id);
       written.push({ ...entryOf(x.id, x.data, isObj(x.data.action) ? x.data.action.type : undefined, null), error: x.error });
     });
     return { written, ok: written.length === list.length };
   }
 
   function notify(payload) {
-    if (!payload.applied.length && !payload.rejected.length) return;
+    if (!payload.applied.length && !payload.rejected.length && !payload.recovered.length) return;
     try { onApplied?.(payload); } catch { /* UI errors must not stop the inbox */ }
   }
 
-  /** -> 'stopped' | 'waiting' (store not writable: onStatus wakes us) | 'blocked' (a failure: backoff) | 'idle' | 'progress' */
+  /**
+   * One batch. -> 'stopped' | 'waiting' (store not writable: its status event wakes us) | 'blocked' (something failed:
+   * retry with backoff) | 'more' (more requests are ready: run again now) | 'idle' | 'progress'
+   */
   async function runOnce(total, active) {
     let failed = !(await writeFinals(active));
     if (!active()) return 'stopped';
     if (needSubscribe) subscribe();
+    await refreshClaims(active);
+    if (!active()) return 'stopped';
 
     const s = statusOf();
     if (!writable(s)) return failed ? 'blocked' : 'waiting';
@@ -537,8 +598,10 @@ export function createInboxProcessor({
 
     await scanClaims(active);
     if (!active()) return 'stopped';
-    const list = candidates();
-    if (!list.length) return failed ? 'blocked' : 'idle';
+    const all = candidates();
+    if (!all.length) return failed ? 'blocked' : 'idle';
+    const list = all.slice(0, BATCH_MAX);
+    let more = all.length > list.length;
 
     // 1. the server's version of each request, in order; stop at the first one we cannot own now
     const inspected = await Promise.all(list.map(inspect));
@@ -548,36 +611,35 @@ export function createInboxProcessor({
     for (let i = 0; i < list.length; i += 1) {
       const c = list[i];
       const r = inspected[i];
-      if (r.kind === 'gone' || r.kind === 'lost') { forget(c); continue; }
-      if (r.kind === 'busy') { scheduleWake(r.until - nowMs() + 50); break; }
+      if (r.kind === 'gone') { dropJob(c.job); forget(c.id); continue; }
+      if (r.kind === 'lost') { dropJob(c.job); forget(c.id); continue; } // another processor owns it now
+      if (r.kind === 'changed') { requeue(c, r.data); more = true; break; }
+      if (r.kind === 'busy') { scheduleWake(r.until - nowMs() + 50); more = false; break; }
       if (r.kind === 'error') { failed = true; break; }
       const built = buildRequest(r.data);
-      if (built.error) refused.push({ id: c.id, data: r.data, fp: r.fp, error: built.error });
+      if (built.error) refused.push({ id: c.id, data: r.data, fp: r.fp, error: built.error, job: c.job });
       else ready.push({ c, r, action: built.action });
     }
 
-    // 2. claim and confirm; requests after the first one we could not claim wait for the next pass (order)
+    // 2. claim and confirm; requests after one we could not claim wait for the next pass (order)
     const [rejection, claims] = await Promise.all([
       writeRejections(refused),
       Promise.all(ready.map(async (x) => {
-        const token = x.c.job ? x.c.job.token : randomId();
-        return { x, token, result: await claim(x.c.id, token, x.r.fp) };
+        const job = takeJob(x.c, x.r, x.action);
+        return { x, job, res: await claim(job) };
       })),
     ]);
     if (!rejection.ok) failed = true;
     if (!active()) return 'stopped';
     const batch = [];
     let open = true;
-    for (const { x, token, result } of claims) {
-      if (result === 'ok') {
-        const job = takeJob(x.c, x.r, token, x.action);
-        if (open) batch.push(job);
-        continue;
-      }
-      if (result === 'gone') { forget(x.c); continue; }
-      if (result === 'lost') forget(x.c);
-      else failed = true;
+    for (const { x, job, res } of claims) {
+      if (res.result === 'ok') { if (open) batch.push(job); else more = true; continue; }
+      if (res.result === 'gone' || res.result === 'lost') { dropJob(job); forget(x.c.id); continue; }
+      if (res.result === 'changed') requeue({ id: job.id, job }, res.data);
+      else failed = true; // the job stays: the claim is written again on the next pass
       open = false;
+      more = true;
     }
 
     // 3. apply, save, then report and write the outcomes
@@ -620,7 +682,8 @@ export function createInboxProcessor({
     });
     if (!(await writeFinals(active))) failed = true;
     if (!active()) return 'stopped';
-    return failed ? 'blocked' : 'progress';
+    if (failed) return 'blocked';
+    return more ? 'more' : 'progress';
   }
 
   async function prune(active) {
@@ -657,17 +720,20 @@ export function createInboxProcessor({
       const total = { applied: 0, rejected: 0 };
       try {
         let passes = 0;
+        let blocked = false;
         do {
           rerun = false;
           if (!active()) break;
           const outcome = await runOnce(total, active);
           passes += 1;
-          if (outcome === 'blocked') { backoff(); break; }
-          if (outcome === 'idle' || outcome === 'progress') failures = 0;
+          if (outcome === 'blocked') { blocked = true; backoff(); break; }
+          if (outcome === 'more') rerun = true;
+          if (outcome === 'idle' || outcome === 'progress' || outcome === 'more') failures = 0;
           // prune only when idle; a request that arrives meanwhile sets `rerun` and gets its own pass
           if (!rerun && active()) await maybePrune(active);
         } while (rerun && active() && passes < MAX_PASSES);
-        if (rerun && active()) scheduleWake(0);
+        // the backoff timer of a blocked run picks up whatever arrived meanwhile
+        if (!blocked && rerun && active()) scheduleWake(retryDelayMs);
         return total;
       } finally {
         running = null;
@@ -713,10 +779,11 @@ export function createInboxProcessor({
     if (started && writable(s) && !s.error && hasWork()) processNow().catch(() => {});
   }
 
-  // A replaced or undone state may no longer hold a change that is not saved yet: look again before confirming it.
+  // A replaced state may no longer hold a change that is not saved yet: look for it again before confirming it.
+  // (An undo is the user's choice: the request still counts as applied, like an undo after the toast.)
   function onStoreChange(_state, action) {
     const t = action && action.type;
-    if (t !== 'state/undo' && t !== 'state/external' && t !== 'state/replace' && t !== 'state/reset' && t !== 'state/init') return;
+    if (t !== 'state/external' && t !== 'state/replace' && t !== 'state/reset' && t !== 'state/init') return;
     for (const job of jobs.values()) {
       if (job.dispatched && !job.persisted) { job.dispatched = false; job.outcome = null; }
     }

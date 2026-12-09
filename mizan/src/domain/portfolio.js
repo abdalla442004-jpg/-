@@ -4,7 +4,7 @@
 import { ASSET_CLASSES, RISK_PROFILES } from '../core/constants.js';
 import { roundMinor, percentOf } from '../core/money.js';
 import { diffDays, isValidISO } from '../core/dates.js';
-import { holdingPositions, resolveHoldingBucket } from './ledger.js';
+import { activeGoalIds, holdingPositions, resolveHoldingBucket } from './ledger.js';
 
 const DEFAULT_RISK_PROFILE = 'balanced';
 const MATURITY_WINDOW_DAYS = 60;
@@ -162,7 +162,7 @@ function annualizedPct(flows) {
 // Portfolio
 // ---------------------------------------------------------------------------
 
-function buildItem(holding, position, settings, asOf) {
+function buildItem(holding, position, settings, asOf, goals) {
   const assetClass = classKeyOf(holding.assetClass);
   const value = position.value;
   const costBasis = position.costBasis;
@@ -184,7 +184,7 @@ function buildItem(holding, position, settings, asOf) {
     xirrPct: annualizedPct(flowsWithTerminal(position.events, asOf, value)),
     expectedReturnPct,
     expectedAnnualIncome: percentOf(value, expectedReturnPct),
-    bucket: resolveHoldingBucket(holding),
+    bucket: resolveHoldingBucket(holding, goals),
     cls: ASSET_CLASSES[assetClass],
     weightPct: 0, // filled once the total is known
     daysToMaturity: isValidISO(holding.maturityDate) ? diffDays(asOf, holding.maturityDate) : null,
@@ -292,12 +292,13 @@ function computeMaturities(items) {
 export function computePortfolio(state, asOf) {
   const settings = state?.settings || {};
   const positions = holdingPositions(state, asOf);
+  const goals = activeGoalIds(state);
   const rows = [];
   (state?.holdings || []).forEach((holding, index) => {
     const position = positions[holding.id];
     if (!position) return;
     if (holding.archived && !(position.quantity > 0)) return;
-    rows.push({ item: buildItem(holding, position, settings, asOf), index });
+    rows.push({ item: buildItem(holding, position, settings, asOf, goals), index });
   });
   rows.sort((a, b) => b.item.value - a.item.value || a.index - b.index);
   const items = rows.map((r) => r.item);

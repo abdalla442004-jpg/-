@@ -1,1 +1,39 @@
-/* Styles for the zakat screen (and its forms). */
+/* Zakat screen and its forms (prefix: zk-). */
+.zk-page { gap: var(--space-5); }
+.zk-top { align-items: stretch; }
+@media (min-width: 900px) { .zk-top { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.zk-card { min-width: 0; }
+.zk-dates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+.zk-date { display: flex; flex-direction: column; gap: 2px; padding: var(--space-3); border-radius: var(--radius); background: var(--surface-2); min-width: 0; }
+.zk-hijri { color: var(--gold-fg); font-size: 0.8125rem; font-weight: 600; }
+.zk-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.zk-actions .btn { min-height: 44px; }
+.zk-groups { display: flex; flex-direction: column; gap: var(--space-4); }
+.zk-group-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding-block-end: 6px; border-block-end: 2px solid var(--border); }
+.zk-group-title { display: inline-flex; align-items: center; gap: 6px; font-weight: 800; }
+.zk-items { display: flex; flex-direction: column; }
+.zk-item { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); padding-block: 10px; border-block-end: 1px solid var(--border); }
+.zk-item:last-child { border-block-end: 0; }
+.zk-item-main { flex: 1; min-width: 0; }
+.zk-item-name { font-weight: 600; overflow-wrap: anywhere; }
+.zk-item-note { color: var(--muted); font-size: 0.75rem; line-height: 1.6; margin-block-start: 2px; }
+.zk-item-end { text-align: end; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex: none; max-width: 48%; }
+.zk-item-sub { color: var(--muted); font-size: 0.75rem; }
+.zk-summary { display: flex; flex-direction: column; padding-inline: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius); }
+.zk-due-box { display: flex; flex-direction: column; gap: var(--space-2); align-items: flex-start; padding: var(--space-4); border-radius: var(--radius-lg); background: var(--surface-2); }
+.zk-due-box.is-due { background: linear-gradient(160deg, var(--gold-soft), var(--surface-2) 80%); border: 1px solid color-mix(in srgb, var(--gold) 35%, var(--border)); }
+.zk-due-label { font-weight: 700; color: var(--text-2); }
+.zk-paid-row { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); font-size: 0.9375rem; }
+.zk-link { background: none; border: 0; padding: 0; min-height: 44px; color: var(--primary-fg); font-weight: 700; text-decoration: underline; cursor: pointer; font-size: inherit; }
+.zk-percur { display: flex; flex-direction: column; gap: 6px; padding: var(--space-3); border-radius: var(--radius); background: var(--surface-2); }
+.zk-method-list { margin: 0; padding-inline-start: 1.2em; display: flex; flex-direction: column; gap: 8px; line-height: 1.7; font-size: 0.9375rem; }
+.zk-record .list-trailing { align-items: flex-end; gap: 6px; }
+
+/* Forms */
+.zk-pay-summary { display: flex; flex-direction: column; padding: var(--space-3); border-radius: var(--radius); background: var(--surface-2); gap: 6px; }
+.zk-pay-row { display: flex; justify-content: space-between; gap: var(--space-3); font-size: 0.9375rem; }
+.zk-pay-remaining { font-weight: 800; color: var(--primary-fg); }
+.zk-pay-info { color: var(--muted); font-size: 0.875rem; font-weight: 600; min-height: 1.4em; }
+.zk-suggest { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); padding: var(--space-3); border-radius: var(--radius); background: var(--gold-soft); }
+.zk-due-line { font-size: 0.9375rem; padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--surface-2); }
+.zk-due-line:empty { display: none; }

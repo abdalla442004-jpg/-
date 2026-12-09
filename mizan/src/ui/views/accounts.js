@@ -2,7 +2,7 @@
 import { h } from '../dom.js';
 import { icon } from '../icons.js';
 import {
-  pageHeader, button, card, badge, amountText, emptyState, alertBox, details,
+  pageHeader, button, iconButton, card, badge, amountText, emptyState, alertBox, details,
 } from '../components/widgets.js';
 import { confirmDialog } from '../components/modal.js';
 import { money, pct, date as fmtDate, num } from '../format.js';
@@ -88,8 +88,9 @@ export const view = {
           button('تحويل', { variant: 'soft', size: 'sm', icon: 'transfer', onClick: () => openTxForm(ctx, { type: 'transfer', prefill: { type: 'transfer', accountId: a.id } }) }),
           button('تسوية الرصيد', { variant: 'ghost', size: 'sm', icon: 'scale', onClick: () => openReconcileForm(ctx, a) }),
           button('تعديل', { variant: 'ghost', size: 'sm', icon: 'edit', onClick: () => openAccountForm(ctx, { account: a }) }),
-          button('أرشفة', { variant: 'ghost', size: 'sm', icon: 'lock', onClick: () => archive(a, true) }),
-          button('حذف', { variant: 'ghost', size: 'sm', icon: 'trash', cls: 'accounts-del', onClick: () => remove(a) }),
+          h('span.accounts-actions-end',
+            iconButton('lock', { label: 'أرشفة', variant: 'ghost', size: 18, onClick: () => archive(a, true) }),
+            iconButton('trash', { label: 'حذف', variant: 'ghost', size: 18, cls: 'accounts-del', onClick: () => remove(a) })),
         ];
       return h('article.card.accounts-card', { dataset: { accountId: a.id }, style: a.color ? { '--accounts-color': a.color } : undefined, class: a.color ? 'has-color' : '' },
         h('div.accounts-card-head',
@@ -170,7 +171,7 @@ export const view = {
       return root;
     }
 
-    root.append(hero, currencyCard, hint, ...BUCKETS.map(bucketSection));
+    root.append(...[hero, currencyCard, hint, ...BUCKETS.map(bucketSection)].filter(Boolean));
     if (archived.length) {
       root.append(h('section.section.accounts-archived',
         details({ summary: `الحسابات المؤرشفة (${archived.length})`, children: h('div.grid.accounts-grid', archived.map(accountCard)) })));

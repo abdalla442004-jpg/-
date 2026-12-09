@@ -11,8 +11,12 @@
 //                        QuerySnapshot { docs, size, empty, docChanges(), metadata }.
 //   bodies               plain JSON objects, <= 256 KiB serialized, <= 32 levels deep, else reject { code: 'invalid_argument' }.
 //   errors               plain objects { code, message }.
-//   writes               ONE write at a time per document: an overlapping write to the same path rejects
-//                        (the real db does not queue them, so the adapter must await each).
+//   writes               ONE write at a time per document PER CLIENT: an overlapping write to the same path from the
+//                        same client rejects (the adapter must await each). Two clients (devices) may write the same
+//                        doc at the same moment: both succeed, the last one wins (as on the real backend).
+//   listeners            a write notifies every listener: the writer's own listeners first get a pending snapshot
+//                        (hasPendingWrites true), then every listener gets a confirmed one. A delivery carries the
+//                        content as of the write (later deliveries never rewrite history).
 // Everything is asynchronous (setTimeout 0), so tests catch missing awaits.
 //
 // createFakeDb(options) -> fake
@@ -23,11 +27,19 @@
 //                            in order. fake.clearWrites() empties it.
 //   fake.stats               { gets, queries, sets, updates, deletes, adds, snapshots (live listeners), snapshotDeliveries }.
 //   fake.setOffline(bool)    offline: reads and writes reject { code: 'unavailable' }.
-//   fake.setFromCache(bool)  every read reports metadata.fromCache true (a missing doc then proves nothing).
-//   fake.failNext(method, code, { times = 1, match }?)
+//   fake.setFromCache(bool)  every read reports metadata.fromCache true (a missing doc then proves nothing). Reads are
+//                            served from the captured cache (see captureCache) when there is one, else from current data.
+//   fake.captureCache()      remembers the current data as "this device's local cache" (served while fromCache is on).
+//   fake.setMetadata(mode)   'full' (default) | 'partial' (metadata without fromCache) | 'none' (no metadata at all).
+//   fake.setDeliveryDelay(ms) confirmed listener deliveries of THIS client arrive ms later (late echoes).
+//   fake.failNext(method, code, { times = 1, match, applied = false }?)
 //                            the next `times` calls of method ('get'|'query'|'set'|'update'|'delete'|'add'|'snapshot')
-//                            reject { code, message }; `match` restricts to paths containing that string.
-//   fake.hook(fn)            fn({ op, path }) is awaited before each operation applies (use to interleave other devices).
+//                            reject { code, message }; `match` restricts to paths containing that string. With
+//                            `applied: true` a write is applied first and only its acknowledgement fails (lost ack).
+//   fake.stall({ method, match }?) -> release()
+//                            matching operations (all when no method) wait until release() is called (a server that
+//                            stops answering). Nothing else is scheduled while they wait.
+//   fake.hook(fn)            fn({ op, path, client }) is awaited before each operation applies (use to interleave other devices).
 //   fake.dump(prefix = '')   { path: body } plain copy of every stored doc whose path starts with prefix.
 //   fake.exists(path)        boolean.
 //   fake.remoteSet(path, body) / fake.remoteDelete(path)
@@ -111,27 +123,35 @@ function matches(value, op, target) {
 export function createFakeDb(options = {}) {
   const docs = new Map(); // path -> body (plain, never handed out directly)
   const clients = new Set();
-  const control = { offline: false, fromCache: !!options.fromCache, latency: options.latency || 0 };
-  const failures = []; // { method, code, times, match }
-  const busy = new Set(); // paths with a write in flight
+  const control = {
+    offline: false, fromCache: !!options.fromCache, latency: options.latency || 0, metadata: 'full', cache: null,
+  };
+  const failures = []; // { method, code, times, match, applied }
+  const stalls = new Set(); // { method, match, promise, release }
   const hooks = new Set();
 
-  // ----- change notification ----------------------------------------------
+  // ----- snapshots ------------------------------------------------------------
 
-  function docSnapshot(client, path, { pending = false } = {}) {
-    const body = docs.get(path);
-    const exists = body !== undefined;
-    const data = exists ? deepFreeze(clone(body)) : undefined;
-    return Object.freeze({
-      id: idOf(path),
-      exists,
-      data: () => data,
-      metadata: Object.freeze({ fromCache: control.fromCache, hasPendingWrites: pending }),
-    });
+  function metadataOf(pending) {
+    if (control.metadata === 'none') return undefined;
+    if (control.metadata === 'partial') return Object.freeze({ hasPendingWrites: pending });
+    return Object.freeze({ fromCache: control.fromCache, hasPendingWrites: pending });
   }
 
-  function runQuery(spec) {
-    let list = [...docs.keys()].filter((p) => parentOf(p) === spec.path).map((p) => ({ path: p, body: docs.get(p) }));
+  /** What a read sees: the captured cache while in fromCache mode (when captured), else the current data. */
+  const readSource = () => (control.fromCache && control.cache ? control.cache : docs);
+
+  function docSnapshot(path, body, { pending = false } = {}) {
+    const exists = body !== undefined;
+    const data = exists ? deepFreeze(clone(body)) : undefined;
+    const snap = { id: idOf(path), exists, data: () => data };
+    const metadata = metadataOf(pending);
+    if (metadata !== undefined) snap.metadata = metadata;
+    return Object.freeze(snap);
+  }
+
+  function runQuery(spec, source) {
+    let list = [...source.keys()].filter((p) => parentOf(p) === spec.path).map((p) => ({ path: p, body: source.get(p) }));
     for (const w of spec.wheres) list = list.filter((d) => matches(getField(d.body, w.field), w.op, w.value));
     if (spec.orders.length) {
       for (const o of spec.orders) list = list.filter((d) => getField(d.body, o.field) !== undefined);
@@ -149,9 +169,8 @@ export function createFakeDb(options = {}) {
     return list;
   }
 
-  function querySnapshot(client, spec, prev, { pending = false } = {}) {
-    const list = runQuery(spec);
-    const snaps = list.map((d) => docSnapshot(client, d.path));
+  function querySnapshot(list, prev, { pending = false } = {}) {
+    const snaps = list.map((d) => docSnapshot(d.path, d.body));
     const now = new Map(list.map((d) => [d.path, JSON.stringify(d.body)]));
     const changes = [];
     snaps.forEach((s, newIndex) => {
@@ -162,23 +181,25 @@ export function createFakeDb(options = {}) {
     for (const [path] of prev) {
       if (!now.has(path)) changes.push({ type: 'removed', doc: Object.freeze({ id: idOf(path), exists: false, data: () => undefined }), newIndex: -1, oldIndex: 0 });
     }
-    const snapshot = Object.freeze({
+    const snapshot = {
       docs: Object.freeze(snaps),
       size: snaps.length,
       empty: snaps.length === 0,
       docChanges: () => changes,
-      metadata: Object.freeze({ fromCache: control.fromCache, hasPendingWrites: pending }),
-    });
-    return { snapshot, state: now };
+    };
+    const metadata = metadataOf(pending);
+    if (metadata !== undefined) snapshot.metadata = metadata;
+    return { snapshot: Object.freeze(snapshot), state: now };
   }
 
-  /** Called after a write applied. The writer's listeners see it as pending first, then confirmed. */
+  /** Called after a write applied. The writer's listeners see it as pending first, then every listener confirmed. */
   function notify(origin, path) {
     for (const c of clients) {
       for (const l of [...c.listeners]) {
         if (!l.affects(path)) continue;
-        if (c === origin) l.deliver(true);
-        setTimeout(() => l.deliver(false), 0);
+        const view = l.capture(); // the content as of this write
+        if (c === origin) l.deliver(true, view);
+        setTimeout(() => l.deliver(false, view), c.deliveryDelay);
       }
     }
   }
@@ -191,30 +212,41 @@ export function createFakeDb(options = {}) {
     const f = failures[i];
     f.times -= 1;
     if (f.times <= 0) failures.splice(i, 1);
-    return err(f.code, `injected ${f.code} on ${method}`);
+    return { error: err(f.code, `injected ${f.code} on ${method}`), applied: !!f.applied };
   }
 
+  async function waitStalls(method, path) {
+    for (const s of [...stalls]) {
+      if ((!s.method || s.method === method) && (!s.match || path.includes(s.match))) await s.promise;
+    }
+  }
+
+  /** -> null | { error, applied } (a failure to report after applying the write). */
   async function gate(client, method, path) {
     await tick(control.latency);
+    await waitStalls(method, path);
     for (const h of [...hooks]) await h({ op: method, path, client });
     if (control.offline) throw err('unavailable', 'offline');
     const failure = takeFailure(method, path);
-    if (failure) throw failure;
+    if (failure && !failure.applied) throw failure.error;
+    return failure;
   }
 
   function makeClient() {
     const client = {
       listeners: new Set(),
       writes: [],
+      busy: new Set(), // paths with a write of THIS client in flight
+      deliveryDelay: 0,
       stats: { gets: 0, queries: 0, sets: 0, updates: 0, deletes: 0, adds: 0, snapshots: 0, snapshotDeliveries: 0 },
     };
 
     async function write(op, path, body) {
       const plain = body === undefined ? undefined : validateBody(body);
-      if (busy.has(path)) throw err('invalid_argument', `overlapping write to ${path} (await each write)`);
-      busy.add(path);
+      if (client.busy.has(path)) throw err('invalid_argument', `overlapping write to ${path} (await each write)`);
+      client.busy.add(path);
       try {
-        await gate(client, op, path);
+        const late = await gate(client, op, path);
         if (op === 'update' && !docs.has(path)) throw err('not_found', `no document at ${path}`);
         if (op === 'delete') docs.delete(path);
         else docs.set(path, op === 'update' ? { ...docs.get(path), ...plain } : plain);
@@ -222,7 +254,8 @@ export function createFakeDb(options = {}) {
         client.writes.push({ op, path, bytes: plain === undefined ? 0 : new TextEncoder().encode(JSON.stringify(plain)).length });
         notify(client, path);
         await tick(0);
-      } finally { busy.delete(path); }
+        if (late) throw late.error; // the write landed, its acknowledgement did not
+      } finally { client.busy.delete(path); }
     }
 
     function listen(path, isQuery, spec, next, error) {
@@ -232,19 +265,19 @@ export function createFakeDb(options = {}) {
       let active = true;
       const listener = {
         affects: (changed) => (isQuery ? parentOf(changed) === spec.path : changed === path),
-        deliver(pending) {
+        capture: () => (isQuery ? runQuery(spec, readSource()) : readSource().get(path)),
+        deliver(pending, view) {
           if (!active || control.offline) return;
           client.stats.snapshotDeliveries += 1;
           if (isQuery) {
-            const { snapshot, state } = querySnapshot(client, spec, prev, { pending });
+            const { snapshot, state } = querySnapshot(view, prev, { pending });
             prev = state;
             next(snapshot);
           } else {
-            const body = docs.get(path);
-            const sig = `${body === undefined ? 'none' : JSON.stringify(body)}|${pending}`;
+            const sig = `${view === undefined ? 'none' : JSON.stringify(view)}|${pending}`;
             if (!pending && sig === lastSig) return; // nothing new to confirm
             lastSig = sig;
-            next(docSnapshot(client, path, { pending }));
+            next(docSnapshot(path, view, { pending }));
           }
         },
       };
@@ -257,7 +290,7 @@ export function createFakeDb(options = {}) {
           if (typeof error === 'function') error(e);
           return;
         }
-        listener.deliver(false);
+        listener.deliver(false, listener.capture());
       })();
       return () => {
         if (!active) return;
@@ -273,7 +306,7 @@ export function createFakeDb(options = {}) {
         async get() {
           client.stats.gets += 1;
           await gate(client, 'get', path);
-          return docSnapshot(client, path);
+          return docSnapshot(path, readSource().get(path));
         },
         set: (body) => write('set', path, body),
         update: (body) => write('update', path, body),
@@ -299,7 +332,7 @@ export function createFakeDb(options = {}) {
         async get() {
           client.stats.queries += 1;
           await gate(client, 'query', spec.path);
-          return querySnapshot(client, spec, new Map()).snapshot;
+          return querySnapshot(runQuery(spec, readSource()), new Map()).snapshot;
         },
         onSnapshot: (next, error) => listen(spec.path, true, spec, next, error),
       };
@@ -314,6 +347,7 @@ export function createFakeDb(options = {}) {
         path,
         doc(id) {
           const docId = id === undefined ? `auto${Math.random().toString(36).slice(2, 12)}` : id;
+          segmentsOf(`${path}/${docId}`, 'doc');
           return docRef(`${path}/${docId}`);
         },
         async add(body) {
@@ -342,7 +376,20 @@ export function createFakeDb(options = {}) {
       stats: client.stats,
       setOffline(v) { control.offline = !!v; },
       setFromCache(v) { control.fromCache = !!v; },
-      failNext(method, code, { times = 1, match } = {}) { failures.push({ method, code, times, match }); },
+      captureCache() { control.cache = new Map([...docs].map(([p, b]) => [p, clone(b)])); },
+      setMetadata(mode) {
+        if (!['full', 'partial', 'none'].includes(mode)) throw new TypeError(`setMetadata: unknown mode ${mode}`);
+        control.metadata = mode;
+      },
+      setDeliveryDelay(ms) { client.deliveryDelay = Math.max(0, Number(ms) || 0); },
+      failNext(method, code, { times = 1, match, applied = false } = {}) { failures.push({ method, code, times, match, applied }); },
+      stall({ method, match } = {}) {
+        let release;
+        const promise = new Promise((resolve) => { release = resolve; });
+        const entry = { method, match, promise };
+        stalls.add(entry);
+        return () => { stalls.delete(entry); release(); };
+      },
       hook(fn) { hooks.add(fn); return () => hooks.delete(fn); },
       dump(prefix = '') {
         const out = {};

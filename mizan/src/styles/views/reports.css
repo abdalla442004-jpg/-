@@ -26,7 +26,6 @@
 .reports-rate.is-warning .reports-rate-fill { background: var(--warning); }
 .reports-rate.is-danger .reports-rate-fill { background: var(--danger); }
 .reports-rate-target { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--text-2); opacity: 0.55; border-radius: 1px; transform: translateX(50%); }
-:root[dir="rtl"] .reports-rate-target, html[dir="rtl"] .reports-rate-target { transform: translateX(50%); }
 .reports-rate-value { text-align: end; font-weight: 700; font-variant-numeric: tabular-nums; }
 
 /* categories */
@@ -59,3 +58,5 @@
 .reports-giving-label { color: var(--text-2); }
 .reports-giving-total { display: flex; justify-content: space-between; align-items: baseline; font-weight: 800; padding-block-start: var(--space-1); }
 .reports-giving-total .amount-big { font-size: 1.5rem; }
+
+.reports-nw-chart { max-inline-size: 640px; margin-inline: auto; }
