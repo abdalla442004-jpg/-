@@ -57,6 +57,50 @@ Meaning of the fields you will use most:
 - Use the ids from this document (`accounts[].id`, `categories[].id`, `holdings[].id`, `debts[].id`, `goals[].id`) for
   every request. Never guess or invent an id.
 
+### 2.1 The `investing` section (optional)
+
+Present when Mizan could build its investment advice (SPEC 15.5); a summary written by an older version has no
+`investing`. It stays under 4 KB. Money is in minor units of `investing.currency` (the base currency); percentages have
+1 decimal.
+
+```
+investing: { currency,
+  profile:       { key: 'conservative'|'balanced'|'growth'|null, label, source: 'quiz'|'default'|'custom' },
+  target:        { [assetClass]: pct },                      // the user's target allocation
+  longTerm:      { value, maxAbsDriftPct, bandPct, withinBand },
+  readiness:     { ready, items: [{ id, status }] },
+  rebalance:     { status, buys: [{ assetClass, amount }], exits: [{ id, name, value }] },
+  contribution:  { amount, source: 'savings'|'target'|'none' },
+  concentration: [{ kind: 'holding'|'class', id, label, pct, limitPct }],
+  advice:        [{ id, tone, title, body, sourceIds? }],    // the top 5 items; body is at most 200 chars
+  sources:       [{ id, name, publisher, title, url }],      // verified sources cited by those items
+  basis: 'mizan_calculations_and_defaults' }
+```
+
+- `readiness.items[].id` is one of `liquidity`, `emergency`, `interest_debt`, `zakat_purification`, `soon_money` and
+  `risk_profile`. `ready` is true only when nothing blocks investing; when it is false, start with what blocks it.
+- `rebalance.status` is one of `empty`, `balanced`, `plan`, `partial`, `needs_sells` (reaching the target needs a sale
+  the user has not agreed to) and `needs_cash`. `exits` are non-compliant holdings to leave in full: only their capital
+  goes back into the plan, and the profit is purified.
+- Every number in this section is a Mizan calculation from the user's data or a Mizan default (`basis`). `sources` holds
+  verified sources only. An advice item lists in `sourceIds` the ones that back its principle; they do not back Mizan's
+  numbers. Name an outside body only when it is in `sources`, and give its `url`. Otherwise say the number is
+  "حساب أو افتراض من ميزان". Never recommend a specific stock, fund, bank or product. Returns are expected, never
+  guaranteed.
+- The assistant inside the page ("اسأل ميزان") has three more tools. They run in the page only; a chat cannot call them.
+  - `getInvestmentAdvice()` returns readiness with titles, every advice item with its `provenance` and `sourceIds`, the
+    concentration checks and the sources.
+  - `getRebalancePlan({ newMoney?, allowSells? })` returns the whole rebalancing plan: drift rows before and after,
+    exits, sells, buys, leftover and notes. `newMoney` is in base minor units, and sales are planned only with
+    `allowSells: true`.
+  - `screenStock({ business, interestDebt, interestDeposits, denominator, denominatorKind, impermissibleIncome,
+    totalRevenue })` screens one company with its own figures against Mizan's default ratios. Its note names a source,
+    with its link, only when a verified source states those exact ratios. Screening methods differ, and the result is
+    not a fatwa.
+
+  From a chat, use this section. For a plan with new money, or for a stock screen, send the user to the
+  "نصايح الاستثمار" screen in Mizan.
+
 ## 3. Read the raw documents for detail (only when the summary is not enough)
 
 Layout under `data/users/<uid>/` (SPEC 14.2). Read only; never write these.

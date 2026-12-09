@@ -853,12 +853,15 @@ Hidden when `sample` resolves null or a call rejects `not_granted`/`sampling_dis
 > domain and Claude code and their tests; the **content** agent writes the Arabic guidance; the **UI** agent (sonnet)
 > writes the screen, its components, the shared-file edits and the e2e journey. Do not implement another agent's part.
 >
-> **Sources status (read first).** The user asked for advice "وفقًا لمصدر موثوق" (based on a trusted source). In the
-> design run every source page was blocked by the network policy, so **no claim was verified**. The registry therefore
-> ships **empty**. Every number and tip in this release is labelled honestly as a calculation from the user's data, a
-> Mizan default or Mizan's own guidance. Nothing is attributed to an outside body. When the blocked hosts are allowed
-> (15.1 queue), a verification pass adds sources and claims, and tips gain links **without code changes**. This section
-> does not meet "based on a trusted source" until that pass is done. The UI says so (`SOURCES_PENDING_NOTE`).
+> **Sources status (read first).** The user asked for advice "وفقًا لمصدر موثوق" (based on a trusted source). The
+> design run could not open any source page, so the registry first shipped empty. A **verification pass on 2026-12-09**
+> opened the pages and copied each quote verbatim: `SOURCES` now holds **34 sources** and `CLAIMS` **44 claims** (FINRA,
+> Vanguard, Egypt's الهيئة العامة للرقابة المالية, Saudi Arabia's هيئة السوق المالية and وزارة المالية, AAOIFI Shari'ah
+> Standards 17, 21 and 35, IIFA resolutions 28, 63, 84, 121 and 178, six Dar al-Ifta fatwas, and the MSCI Islamic index
+> methodology). Five claims failed and stay out (15.1 queue). Guide tips (15.2) and advice items (`ADVICE_CLAIMS` in
+> `src/core/adviceSources.js`) now cite claims; an item is `provenance: 'source'` only when the quotes support all of it.
+> Mizan's own thresholds (rebalance band, concentration limits, horizons, review months, model portfolios) stay Mizan
+> defaults, because no opened source gives them. Some advice still has no source, and `SOURCES_PENDING_NOTE` says so.
 
 ### 15.0 Principles (all §15 code and copy)
 - **Provenance on every item.** Each advice item, guide tip, policy section and calculation result carries
@@ -900,16 +903,45 @@ Hidden when `sample` resolves null or a call rejects `not_granted`/`sampling_dis
     `desc`, all of which pass. It never copies the flagged fields into advice, policy, guide or summary text. Fixing
     those fields is out of scope (15.7).
 
-  These failed checks also have specific rules:
-  - The stock-screen thresholds 30/30/5 are labelled "نسب شائعة الاستخدام" (commonly cited ratios) and are Mizan
-    defaults. They are never presented as an AAOIFI ruling.
-  - The 10% single-company limit is a Mizan default, not a FINRA rule.
-  - The emergency fund uses `settings.emergencyMonths` (default 6). Never say "3 to 6 months" or attribute a range.
-  - Never state a position of Dar al-Ifta (or any body) on bank certificates.
-  - Never hard-code or mention Sah rates or products.
-  - Never say that sovereign sukuk are available to Egyptian retail investors.
-  - EGX33 and other indexes are not mentioned. If a later verified source adds an index, it is described as an index or
-    regulatory screen, never as a fatwa.
+  Rules from the checks (the 2026-12-09 pass verified some of them; its caveats stay binding):
+  - Stock screen: AAOIFI SS 21 (claim `sharia:aaoifi-ss21-screening-thresholds`) exempts a company whose interest-based
+    debt "does not exceed" 30% of its market capitalization, whose interest-bearing deposits do not exceed 30%, and whose
+    prohibited income does not exceed 5% of its total income. Copy may attribute these numbers to SS 21 only when it
+    cites that claim: a value equal to the limit passes, and the denominator is market capitalization. Where the
+    thresholds are explained, also say that IIFA Resolution 63 starts from the same prohibition with no tolerance (the
+    stricter view), that Dar al-Ifta fatwa 3397 sets no ratios, and that MSCI uses other denominators. The screen tool's
+    values stay Mizan defaults (`INVEST_DEFAULTS.screen`, provenance `mizan_default`), editable in the tool. The English
+    text was verified; the Arabic original was not reachable.
+  - The 10% single-company limit is a Mizan default. FINRA only reports that "some experts recommend" no more than 10%
+    in a single stock and says no single percentage suits all investors (`portfolio:finra-single-stock-10pct`). Never
+    call 10% a FINRA rule.
+  - The emergency fund uses `settings.emergencyMonths` (default 6). FINRA calls three to six months of savings "a good
+    goal" (`portfolio:finra-emergency-fund-months`). Mention that range only in copy that cites the claim, next to
+    Mizan's setting and how to change it. Never reproduce FINRA's interest-bearing account wording: give the principle
+    only (liquid, no investment risk).
+  - Never state a position of Dar al-Ifta (or any body) on bank certificates or bank interest: no such page was verified.
+  - Sah (Saudi savings sukuk): say only what the Ministry of Finance pages say (`local:sah-launch-gov-savings-sukuk`,
+    `local:sah-ijara-structure-2025`): a Sharia-compliant savings product for individuals, issued monthly in riyals by an
+    announced calendar, available through the digital channels of several financial institutions, and in the ijara
+    form from the March 2025 round. Never give a rate, term, minimum, maximum or eligibility rule. Say instead that the
+    return can change from one issue to the next.
+  - Never say that sovereign sukuk are available to Egyptian retail investors (no page verified).
+  - EGX33 is not mentioned (its check failed). An index methodology (MSCI) may be cited only as an index methodology,
+    never as a fatwa. A regulator's warning stays a warning, and a provider's view (Vanguard) stays a provider's view.
+  - The rebalance band is a Mizan default. No opened source gives a band for individual investors: FINRA gives no band
+    and suggests a yearly review, and Vanguard's threshold research is about target-date funds that are monitored daily.
+    Never attribute the band to either.
+  - No opened page requires a *written* investment plan. The policy card is Mizan's aid. Cite
+    `portfolio:finra-vanguard-written-plan` only for goals, allocation, costs and discipline.
+  - FINRA's interest examples (a credit-card rate, interest-bearing accounts) are never shown.
+  - Dar al-Ifta fatwas that differ from §11 are reported neutrally next to the rule Mizan keeps: fatwa 5075 (margin
+    financing contract), and 820, 4001 and 5018 (wrought gold on deferred payment or bought online). Copy names the view
+    Mizan applies and why, and tells the user to ask a scholar they trust.
+  - Purification: SS 21 3/4/6/4 computes the prohibited income per share times the shares held at the end of the
+    financial period, distributed or not. Mizan's calculator (dividends times a ratio) is a simpler method and is
+    labelled as such. SS 21 says nothing on capital gains, so `purifyCapitalGains` stays optional.
+  - Zakat on shares: AAOIFI SS 35 4/2/4 and IIFA 121 (zakatable assets per share) differ from Dar al-Ifta fatwa 8767
+    (profit only, for shares not held for trade). State both.
 - **Sharia (§11 applies in full).** Never recommend a non-compliant class (only compliant classes, as in
   `targetAllocation`). Returns are always "متوقع" (expected) and never "مضمون" (guaranteed). Advice is never a fatwa, and
   where scholars differ, both views are stated fairly ("فيه رأيين…"). Never recommend a specific company, fund, bank or
@@ -952,28 +984,25 @@ export function validateRegistry(sources = SOURCES, claims = CLAIMS) → string[
 - **Tests** (`tests/unit/sources.test.js`): `validateRegistry()` is `[]` for the shipped registry. A hand-made registry
   with one source and no claim returns exactly one error. A bad URL (`http://…`) and a duplicate id are each reported.
   `sourcesFor(['nope'])` is `[]` and `sourceIdsForClaims(['nope'])` is `[]`. `SOURCES` and `CLAIMS` are frozen.
-- **Verification queue.** This list lives here and in the design scratchpad only, never in code. Each claim was checked
-  and failed (host blocked). Re-run the check once the hosts are allowed, then fill the tip in the last column.
+- **Verification queue.** This list lives here and in the design scratchpad only, never in code. The pass of
+  2026-12-09 verified 44 claims (15.2 lists them). Every claim id of the earlier queue was replaced by a verified claim
+  with its own id, except the rows below, which still failed. Re-run a check when its page can be read.
 
-| claim id (failed) | would back | host(s) tried and blocked |
+| claim (failed or not reached) | would back | why it failed |
 |---|---|---|
-| `sharia:aaoifi-ss21-screens` | `sharia-stocks`, `INVEST_DEFAULTS.screen` | aaoifi.com |
-| `sharia:dar-alifta-bank-certificates`, `sharia:dar-alifta-suez-certificates-2874` | `sharia-certificates` | www.dar-alifta.org |
-| `portfolio:sec-aa-time-risk` | `before-soon-money`, `build-profile` | www.investor.gov, www.sec.gov |
-| `portfolio:sec-diversify` | `build-diversify` | www.investor.gov |
-| `portfolio:sec-rebalance-two-ways`, `portfolio:vanguard-rebalancing` | `manage-band`, `manage-new-money` | www.investor.gov (Vanguard: not tried) |
-| `portfolio:investor-debt-first` | `before-interest-debt` | www.investor.gov |
-| `portfolio:finra-emergency-3-6`, `portfolio:finra-fees`, `portfolio:finra-concentration-10pct` | `before-emergency`, `build-costs`, `manage-concentration` | www.finra.org |
-| `portfolio:fra-licensed-list-negative-list` | `build-licensed` (Egypt) | fra.gov.eg |
-| `portfolio:cma-licensed-list-warnings` | `build-licensed` (Saudi Arabia) | cma.org.sa |
-| `local:sa-sah-savings-sukuk`, `local:sa-sah-ijara` | `saudi-options` | www.mof.gov.sa, www.sama.gov.sa |
-| `local:eg-egx33-shariah-index` | `egypt-options` | www.egx.com.eg |
-| `local:eg-sovereign-sukuk-law-138` | `egypt-options` | not reached |
+| `local:egx33-shariah-index` (dropped) | `egypt-options` (as an index, never a fatwa) | www.egx.com.eg: empty reply on every URL form |
+| `local:sah-ndmc-minimum-maximum-unread` (dropped) | `saudi-options` (minimum, maximum, term, eligibility) | sukuk.ndmc.gov.sa refused (403); the Ministry of Finance releases do not give them |
+| `sharia:aaoifi-ss57-gold-spot`, `sharia:aaoifi-ss57-allocated-gold-funds` (dropped) | `sharia-prohibited` (gold), gold funds and gold certificates | aaoifi.com: both SS 57 PDFs return 404 |
+| `sharia:aaoifi-ss40-mudarabah-losses-expected-return` (dropped) | `build-expected` | PDF 404; the CIS page is members-only |
+| `sharia:dar-alifta-bank-certificates`, `sharia:dar-alifta-suez-certificates-2874` (not reached) | `sharia-certificates` | no fatwa page on bank certificates was opened |
+| SEC and investor.gov pages: asset allocation, rebalancing, fees, an investment plan (not reached) | `build-profile`, `manage-band`, `start-investing` | 403 on www.investor.gov and www.sec.gov |
+| Vanguard "Rational rebalancing" (not reached) | `manage-band` | the PDF moved (404 page) |
+| Egypt's sovereign sukuk law 138 of 2021, CBE pages, SAMA consumer pages, an S&P Islamic index methodology (not reached) | `egypt-options`, `saudi-options`, `sharia-stocks` | no readable page; request rejected; empty reply; 403 |
+| AAOIFI SS 13 (mudarabah) and the Arabic originals of SS 17, 21, 35 (not reached) | `build-expected`, `sharia-stocks` | 404; members-only |
 
-  When a claim is verified, the content agent adds the source and the claim, sets the tip's `claimIds` and `sourceIds`
-  (`sourceIdsForClaims`), and switches its `provenance` to `'source'` only if the claim supports the whole tip. A claim's
-  failure notes stay binding even after verification. For example, 30/30/5 may be cited as "a methodology used by …"
-  only if the quote says exactly that.
+  When a claim is verified, the content agent adds the source and the claim, sets the tip's `claimIds` (its
+  `sourceIds` always equal `sourceIdsForClaims(claimIds)`), and switches its `provenance` to `'source'` only if the
+  quotes support the whole tip. A claim's caveats stay binding after verification (15.0).
 
 ### 15.2 Guidance content: `src/core/investGuide.js` (content agent)
 ```js

@@ -145,7 +145,7 @@ function assertInvesting(inv, state) {
   // profile and target
   assert.ok(inv.profile.key === null || Object.hasOwn(RISK_PROFILES, inv.profile.key), String(inv.profile.key));
   assert.ok(['quiz', 'default', 'custom'].includes(inv.profile.source), inv.profile.source);
-  assert.equal(typeof inv.profile.label, 'string');
+  assert.equal(inv.profile.label, inv.profile.key === null ? null : RISK_PROFILES[inv.profile.key].label);
   assert.deepEqual(Object.keys(inv.target), Object.keys(a.rebalance.target));
   for (const [cls, pct] of Object.entries(inv.target)) {
     assert.ok(oneDp(pct) && Math.abs(pct - a.rebalance.target[cls]) <= 0.05, cls);

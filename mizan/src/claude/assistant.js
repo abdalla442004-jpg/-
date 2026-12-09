@@ -359,34 +359,45 @@ export function assistantTools({ getState, getDerived, today, onDraft } = {}) {
     },
     {
       name: 'getInvestmentAdvice',
-      description: 'Investment readiness and advice that Mizan computed from the user data: { currency, ready, readiness: [{ id, status, title }], advice: [{ id, tone, title, body, provenance, sourceIds? }], concentration, sources: [{ id, name, publisher, title, url }], note }. provenance: data (calculated from the user records), mizan_default (a Mizan threshold or default), mizan_rule (a Sharia rule Mizan follows) or mizan_guidance (general guidance). sources are verified; an item cites the ones that back its principle in sourceIds. Money fields are base-currency minor units.',
+      description: 'Investment readiness and advice that Mizan computed from the user data: { currency, ready, readiness: [{ id, status, title }], advice: [{ id, tone, title, body, provenance, sourceIds? }], concentration, sources: [{ id, name, publisher, title, url }], note }. provenance: data (calculated from the user records), mizan_default (a Mizan threshold or default), mizan_rule (a Sharia rule Mizan follows) or mizan_guidance (general guidance). sources are verified; an item cites the ones that back its principle in sourceIds. Money fields are base-currency minor units. A very long advice list is cut to its first items (adviceShown of adviceTotal).',
       inputSchema: { type: 'object', properties: {} },
       execute() {
         const a = getAdvice(state(), today);
         const cc = a.concentration;
         const known = new Set(a.sources.map((s) => s.id));
-        return fitResult({
-          currency: a.currency, ready: !!a.readiness.ready,
-          readiness: a.readiness.items.map((x) => ({ id: x.id, status: x.status, title: noBidi(x.title) })),
-          advice: a.items.map((x) => {
-            const o = { id: x.id, tone: x.tone, title: noBidi(x.title), body: noBidi(x.body), provenance: x.provenance };
-            const cited = (x.sourceIds || []).filter((id) => known.has(id));
-            if (cited.length) o.sourceIds = cited;
-            return o;
-          }),
-          concentration: {
-            total: int(cc.total),
-            items: cc.items.map((x) => ({ kind: x.kind, id: x.id, label: noBidi(x.label), value: int(x.value), pct: round1(x.pct), limitPct: x.limitPct, severity: x.severity })),
-            targetWarnings: cc.targetWarnings.map((w) => ({ assetClass: w.assetClass, label: w.label, targetPct: round1(w.targetPct) })),
-          },
-          sources: a.sources.map(sourceRow),
-          note: INVEST_NOTE,
+        const advice = a.items.map((x) => {
+          const o = { id: x.id, tone: x.tone, title: noBidi(x.title), body: noBidi(x.body), provenance: x.provenance };
+          const cited = (x.sourceIds || []).filter((id) => known.has(id));
+          if (cited.length) o.sourceIds = cited;
+          return o;
         });
+        // the first n advice items (in priority order) and only the sources they cite, so a cut never orphans a citation
+        const build = (n) => {
+          const shown = advice.slice(0, n);
+          const cited = new Set(shown.flatMap((x) => x.sourceIds || []));
+          return {
+            currency: a.currency, ready: !!a.readiness.ready,
+            readiness: a.readiness.items.map((x) => ({ id: x.id, status: x.status, title: noBidi(x.title) })),
+            advice: shown,
+            ...(n < advice.length ? { adviceShown: n, adviceTotal: advice.length } : {}),
+            concentration: {
+              total: int(cc.total),
+              items: cc.items.map((x) => ({ kind: x.kind, id: x.id, label: noBidi(x.label), value: int(x.value), pct: round1(x.pct), limitPct: x.limitPct, severity: x.severity })),
+              targetWarnings: cc.targetWarnings.map((w) => ({ assetClass: w.assetClass, label: w.label, targetPct: round1(w.targetPct) })),
+            },
+            sources: a.sources.filter((s) => cited.has(s.id)).map(sourceRow),
+            note: INVEST_NOTE,
+          };
+        };
+        let n = advice.length;
+        let out = build(n);
+        while (n > 1 && JSON.stringify(out).length > TOOL_SOFT_LIMIT) { n = Math.ceil(n / 2); out = build(n); }
+        return fitResult(out);
       },
     },
     {
       name: 'getRebalancePlan',
-      description: 'Mizan rebalancing plan for the long-term portfolio toward the user target allocation: { currency, status, bandPct, target, before, after, exits, sells, buys, cash, leftover, skipped, nonTarget, notes }. Only Sharia-compliant target classes are bought; non-compliant holdings are always listed as exits. newMoney: base-currency minor units to invest now (integer, default 0). allowSells: true only when the user agrees to sell (sales go back to the target only). Amounts are base-currency minor units; percentages have 1 decimal; the band and the minimum amount are Mizan defaults.',
+      description: 'Mizan rebalancing plan for the long-term portfolio toward the user target allocation: { currency, status, bandPct, target, before, after, exits, sells, buys, cash, leftover, skipped, nonTarget, notes }. Only Sharia-compliant target classes are bought; non-compliant holdings are always listed as exits. newMoney: base-currency minor units to invest now (integer, default 0). allowSells: true only when the user agrees to sell (sales go back to the target only). Amounts are base-currency minor units; percentages have 1 decimal; the band and the minimum amount are Mizan defaults. A very long exit list is cut to its first rows (exitsShown of exitsTotal).',
       inputSchema: {
         type: 'object',
         properties: {
@@ -405,15 +416,18 @@ export function assistantTools({ getState, getDerived, today, onDraft } = {}) {
         });
         const target = {};
         for (const cls of Object.keys(rb.target || {})) target[cls] = round1(rb.target[cls]);
-        return fitResult({
+        const exits = rb.exits.map((x) => ({
+          holdingId: x.holdingId, name: noBidi(x.name), assetClass: x.assetClass, value: int(x.value), capital: int(x.capital),
+          toPurify: int(x.toPurify), locked: !!x.locked, currency: x.currency, toPurifyNative: int(x.toPurifyNative),
+        }));
+        // a very long exit list is the only part cut here (to its first n rows): buys and sells stay whole
+        const build = (n) => ({
           currency: rb.currency, status: rb.status, newMoney: int(rb.cash.newMoney), allowSells: rb.allowSells,
           bandPct: rb.bandPct, minAction: int(rb.min), target,
           before: { maxAbsDriftPct: round1(rb.before.maxAbsDriftPct), outsideBand: [...rb.before.outsideBand], drift: rb.before.drift.map(row) },
           after: { maxAbsDriftPct: round1(rb.after.maxAbsDriftPct), withinBand: !!rb.after.withinBand, drift: rb.after.drift.map(row) },
-          exits: rb.exits.map((x) => ({
-            holdingId: x.holdingId, name: noBidi(x.name), assetClass: x.assetClass, value: int(x.value), capital: int(x.capital),
-            toPurify: int(x.toPurify), locked: !!x.locked, currency: x.currency, toPurifyNative: int(x.toPurifyNative),
-          })),
+          exits: exits.slice(0, n),
+          ...(n < exits.length ? { exitsShown: n, exitsTotal: exits.length } : {}),
           sells: rb.sells.map((s) => ({
             assetClass: s.assetClass, label: s.label, amount: int(s.amount), reason: noBidi(s.reason),
             holdings: s.holdings.map((x) => ({ holdingId: x.holdingId, name: noBidi(x.name), amount: int(x.amount), all: !!x.all, currency: x.currency, nativeAmount: int(x.nativeAmount) })),
@@ -423,10 +437,14 @@ export function assistantTools({ getState, getDerived, today, onDraft } = {}) {
           leftover: int(rb.leftover),
           skipped: rb.skipped.map((x) => ({ assetClass: x.assetClass, amount: int(x.amount), reason: x.reason })),
           nonTarget: rb.nonTarget.map((x) => ({ assetClass: x.assetClass, label: x.label, value: int(x.value), pct: round1(x.pct) })),
-          notes: rb.notes.map((n) => ({ code: n.code, message: noBidi(n.message) })),
+          notes: rb.notes.map((x) => ({ code: x.code, message: noBidi(x.message) })),
           provenance: rb.provenance,
           note: REBALANCE_NOTE,
         });
+        let n = exits.length;
+        let out = build(n);
+        while (n > 1 && JSON.stringify(out).length > TOOL_SOFT_LIMIT) { n = Math.ceil(n / 2); out = build(n); }
+        return fitResult(out);
       },
     },
     {

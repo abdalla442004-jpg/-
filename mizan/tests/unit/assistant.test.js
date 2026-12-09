@@ -6,6 +6,14 @@ import {
 import { buildDemoState } from '../../src/data/demo.js';
 import { getDerived } from '../../src/domain/derive.js';
 import { fixture } from './_helpers.js';
+import { SCREEN_NOTE, SCREEN_THRESHOLD_CLAIMS } from '../../src/claude/assistant.js';
+import { getAdvice } from '../../src/domain/advice.js';
+import { rebalancePlan } from '../../src/domain/rebalance.js';
+import { SOURCES, CLAIMS, claimById, sourceIdsForClaims } from '../../src/core/sources.js';
+import { INVEST_DEFAULTS, PROVENANCES } from '../../src/core/investDefaults.js';
+import { egp } from './_helpers.js';
+import { addF, addR, moneyHolding } from './_investFixtures.js';
+import { findUnverifiedTerms, hasUnnegatedGuarantee } from './_investTerms.js';
 
 const TODAY = '2026-12-09';
 const setup = (onDraft) => {
@@ -69,7 +77,7 @@ test('askAssistant: cache false, default tier, tools, streams text, returns text
   assert.equal(seen.opts.cache, false);
   assert.equal(seen.opts.modelTier, 'default');
   assert.deepEqual(streamed, ['اهلا']);
-  assert.deepEqual(seen.opts.tools.map((t) => t.name).sort(), ['draftTransaction', 'getCategoryBreakdown', 'getHolding', 'getLiquidityPlan', 'getMonthSummary', 'getTransactions', 'getZakatDetails']);
+  assert.deepEqual(seen.opts.tools.map((t) => t.name).sort(), ['draftTransaction', 'getCategoryBreakdown', 'getHolding', 'getInvestmentAdvice', 'getLiquidityPlan', 'getMonthSummary', 'getRebalancePlan', 'getTransactions', 'getZakatDetails', 'screenStock']);
   for (const t of seen.opts.tools) { assert.ok(t.description.length <= 1024 && /^[A-Za-z0-9_-]{1,128}$/.test(t.name)); assert.ok(size(t.inputSchema) <= 4096); }
 });
 
@@ -175,4 +183,227 @@ test('fitResult trims oversized lists', () => {
   assert.equal(r.truncated, true);
   assert.ok(size(r) <= 32 * 1024);
   assert.equal(fitResult({ a: 1 }).a, 1);
+});
+
+// ----- investing tools (SPEC 15.5) -----
+
+const DIRECTION_MARK = /[\u2066-\u2069\u200e\u200f\u202a-\u202e]/;
+const englishError = (e) => e instanceof Error && !/[؀-ۿ]/.test(e.message) && e.message.length < 80;
+const round1 = (n) => Math.round(n * 10) / 10;
+// SPEC 15.3.2 screen test 1: debt 30 % (the boundary passes), deposits 15 %, income 1.2333… %
+const SCREEN_CASE = { business: 'permissible', interestDebt: 900, interestDeposits: 450, denominator: 3000, impermissibleIncome: 37, totalRevenue: 3000 };
+
+/** A screenStock result cites a source only through a claim in CLAIMS, and its note names only the listed sources. */
+function assertScreenCitations(r) {
+  const claimIds = new Set(CLAIMS.map((c) => c.id));
+  const sourceIds = new Set(SOURCES.map((s) => s.id));
+  for (const id of r.claimIds) assert.ok(claimIds.has(id), id);
+  assert.deepEqual(r.sourceIds, sourceIdsForClaims(r.claimIds));
+  assert.deepEqual(r.sources.map((s) => s.id), r.sourceIds);
+  for (const s of r.sources) {
+    assert.ok(sourceIds.has(s.id), s.id);
+    assert.deepEqual(Object.keys(s), ['id', 'name', 'publisher', 'title', 'url']);
+    assert.ok(r.note.includes(s.url) && r.note.includes(s.publisher), `the note names ${s.id} with its link`);
+  }
+  if (!r.sources.length) assert.equal(r.note, SCREEN_NOTE);
+  assert.match(r.note, /Mizan default/);
+  assert.match(r.note, /not a fatwa/);
+  assert.deepEqual(findUnverifiedTerms(r.note, r.sources).map(String), [], 'the note names no unlisted body');
+}
+
+test('rules: the INVESTING block (SPEC 15.5)', () => {
+  const start = ASSISTANT_RULES.indexOf('\nINVESTING\n');
+  const end = ASSISTANT_RULES.indexOf('\nSAFETY', start);
+  assert.ok(start > 0 && end > start, 'INVESTING comes before SAFETY');
+  const block = ASSISTANT_RULES.slice(start, end);
+  for (const re of [/getInvestmentAdvice/, /getRebalancePlan/, /screenStock/, /"sources"/, /url/, /Mizan calculation or default/,
+    /حساب أو افتراض من ميزان/, /Never attribute a number or a ruling/, /specific stock, fund, bank or product/,
+    /scholars differ/, /both views/, /expected/, /never guaranteed/]) {
+    assert.match(block, re);
+  }
+  assert.deepEqual(findUnverifiedTerms(block, []).map(String), [], 'the block itself names no outside body');
+  assert.equal(hasUnnegatedGuarantee(block), false);
+});
+
+test('investing tools: small plain JSON (<= 32 KB) in base minor units; descriptions name no outside body', () => {
+  const { tools } = setup();
+  const calls = [
+    ['getInvestmentAdvice', {}], ['getInvestmentAdvice', undefined], ['getRebalancePlan', {}],
+    ['getRebalancePlan', { newMoney: 2000000, allowSells: true }], ['screenStock', SCREEN_CASE], ['screenStock', {}],
+  ];
+  for (const [name, input] of calls) {
+    const r = tools[name].execute(input, {});
+    assert.ok(size(r) <= 32 * 1024, name);
+    assert.deepEqual(JSON.parse(JSON.stringify(r)), r, `${name} is plain JSON`);
+    assert.equal(r.truncated, undefined, `${name} is not cut on the demo`);
+    assert.equal(DIRECTION_MARK.test(JSON.stringify(r)), false, `${name}: no direction marks`);
+  }
+  for (const name of ['getInvestmentAdvice', 'getRebalancePlan']) assert.equal(tools[name].execute({}, {}).currency, 'EGP');
+  for (const name of ['getInvestmentAdvice', 'getRebalancePlan', 'screenStock']) {
+    const t = tools[name];
+    assert.ok(t.description.length <= 1024 && size(t.inputSchema) <= 4096, name);
+    assert.deepEqual(findUnverifiedTerms(t.description + JSON.stringify(t.inputSchema), []).map(String), [], name);
+  }
+});
+
+test('getInvestmentAdvice: readiness, advice and concentration from getAdvice; verified sources only', () => {
+  const { s, tools } = setup();
+  const a = getAdvice(s, TODAY);
+  const r = tools.getInvestmentAdvice.execute({}, {});
+  assert.deepEqual(Object.keys(r), ['currency', 'ready', 'readiness', 'advice', 'concentration', 'sources', 'note']);
+  assert.equal(r.currency, a.currency);
+  assert.equal(r.ready, a.readiness.ready);
+  assert.deepEqual(r.readiness.map((x) => [x.id, x.status]), a.readiness.items.map((x) => [x.id, x.status]));
+  assert.ok(r.readiness.every((x) => typeof x.title === 'string' && x.title.length > 0));
+  assert.deepEqual(r.advice.map((x) => x.id), a.items.map((x) => x.id));
+  const claimIds = new Set(CLAIMS.map((c) => c.id));
+  const listed = new Set(r.sources.map((x) => x.id));
+  for (const row of r.advice) {
+    const it = a.items.find((x) => x.id === row.id);
+    assert.ok(Object.keys(row).every((k) => ['id', 'tone', 'title', 'body', 'provenance', 'sourceIds'].includes(k)), row.id);
+    assert.equal(row.tone, it.tone);
+    assert.ok(PROVENANCES.includes(row.provenance), row.provenance);
+    assert.ok(row.title.length > 0 && row.body.length > 0, row.id);
+    for (const id of it.claimIds) assert.ok(claimIds.has(id), id);
+    assert.deepEqual(it.sourceIds, sourceIdsForClaims(it.claimIds), it.id);
+    assert.deepEqual(row.sourceIds || [], it.sourceIds, row.id);
+    for (const id of row.sourceIds || []) assert.ok(listed.has(id), `${row.id}: ${id} is listed`);
+    for (const text of [row.title, row.body]) {
+      assert.deepEqual(findUnverifiedTerms(text, SOURCES).map(String), [], text);
+      assert.equal(hasUnnegatedGuarantee(text), false, text);
+    }
+  }
+  const sourceIds = new Set(SOURCES.map((x) => x.id));
+  assert.deepEqual(r.sources, a.sources.map((x) => ({ id: x.id, name: x.name, publisher: x.publisher, title: x.title, url: x.url })));
+  for (const src of r.sources) assert.ok(sourceIds.has(src.id) && typeof src.url === 'string' && src.url.length > 0, src.id);
+  assert.equal(r.concentration.total, a.concentration.total);
+  assert.ok(Number.isInteger(r.concentration.total));
+  assert.deepEqual(r.concentration.items.map((x) => [x.kind, x.id]), a.concentration.items.map((x) => [x.kind, x.id]));
+  assert.ok(r.concentration.items.every((x) => Number.isInteger(x.value) && x.pct === round1(x.pct)));
+  assert.deepEqual(findUnverifiedTerms(r.note, []).map(String), [], 'the note names no outside body');
+  assert.equal(hasUnnegatedGuarantee(r.note), false);
+  assert.deepEqual(findUnverifiedTerms(JSON.stringify(r), SOURCES).map(String), []);
+});
+
+test('getRebalancePlan: the compact rebalancePlan with 1 dp drift rows (fixture R)', () => {
+  const f = fixture({ today: TODAY });
+  addF(f);
+  addR(f);
+  const tools = Object.fromEntries(assistantTools({ getState: () => f.state, today: TODAY }).map((t) => [t.name, t]));
+  const inputs = [{}, { newMoney: egp(20000) }, { newMoney: egp(20000), allowSells: true }, { newMoney: String(egp(20000)), allowSells: 'true' }];
+  for (const input of inputs) {
+    const newMoney = Number(input.newMoney || 0);
+    const allowSells = input.allowSells === true || input.allowSells === 'true';
+    const p = rebalancePlan(f.state, TODAY, { newMoney, allowSells });
+    const r = tools.getRebalancePlan.execute(input, {});
+    const label = JSON.stringify(input);
+    assert.equal(r.status, p.status, label);
+    assert.equal(r.currency, 'EGP');
+    assert.deepEqual([r.newMoney, r.allowSells, r.bandPct], [newMoney, allowSells, p.bandPct], label);
+    assert.deepEqual(r.target, Object.fromEntries(Object.entries(p.target).map(([k, v]) => [k, round1(v)])));
+    assert.deepEqual(r.buys.map((b) => [b.assetClass, b.amount]), p.buys.map((b) => [b.assetClass, b.amount]), label);
+    assert.deepEqual(r.sells.map((x) => [x.assetClass, x.amount]), p.sells.map((x) => [x.assetClass, x.amount]), label);
+    assert.deepEqual(r.exits.map((x) => [x.holdingId, x.value]), p.exits.map((x) => [x.holdingId, x.value]), label);
+    assert.deepEqual(r.cash, p.cash);
+    assert.equal(r.leftover, p.leftover);
+    assert.equal(r.before.maxAbsDriftPct, round1(p.before.maxAbsDriftPct));
+    assert.equal(r.after.maxAbsDriftPct, round1(p.after.maxAbsDriftPct));
+    assert.equal(r.after.withinBand, p.after.withinBand);
+    assert.equal(r.before.drift.length, p.before.drift.length);
+    for (const row of [...r.before.drift, ...r.after.drift]) {
+      assert.ok(Number.isInteger(row.value), row.assetClass);
+      for (const k of ['currentPct', 'targetPct', 'diffPct']) assert.equal(row[k], round1(row[k]), `${row.assetClass}.${k}`);
+    }
+    for (const x of [...r.buys, ...r.sells]) assert.ok(Number.isInteger(x.amount) && x.amount > 0);
+    assert.ok(r.notes.every((n) => typeof n.code === 'string' && typeof n.message === 'string'));
+    assert.ok(size(r) <= 32 * 1024);
+  }
+  const plan = tools.getRebalancePlan.execute({ newMoney: egp(20000), allowSells: true }, {});
+  assert.equal(plan.status, 'plan');
+  assert.equal(plan.after.withinBand, true);
+  assert.ok(plan.sells.length > 0 && plan.buys.length > 0);
+  assert.equal(tools.getRebalancePlan.execute({}, {}).status, 'needs_sells', 'no sale without consent');
+});
+
+test('investing tools: very long lists are cut by whole items; citations and the plan stay consistent', () => {
+  const f = fixture({ today: TODAY });
+  addF(f);
+  addR(f);
+  for (let i = 0; i < 150; i += 1) {
+    moneyHolding(f, 'stock', 1000 + i, { name: `سهم شركة باسم طويل جدًا رقم ${i} `.repeat(4), shariaStatus: 'noncompliant' });
+  }
+  const tools = Object.fromEntries(assistantTools({ getState: () => f.state, today: TODAY }).map((t) => [t.name, t]));
+  const a = getAdvice(f.state, TODAY);
+  const r = tools.getInvestmentAdvice.execute({}, {});
+  assert.ok(size(r) <= 32 * 1024, String(size(r)));
+  assert.equal(r.truncated, undefined);
+  assert.equal(r.adviceTotal, a.items.length);
+  assert.ok(r.advice.length === r.adviceShown && r.adviceShown < r.adviceTotal);
+  assert.deepEqual(r.advice.map((x) => x.id), a.items.slice(0, r.adviceShown).map((x) => x.id));
+  const cited = new Set(r.advice.flatMap((x) => x.sourceIds || []));
+  assert.deepEqual(r.sources.map((x) => x.id).sort(), [...cited].sort(), 'exactly the sources the shown items cite');
+  const input = { newMoney: egp(20000), allowSells: true };
+  const p = rebalancePlan(f.state, TODAY, input);
+  const plan = tools.getRebalancePlan.execute(input, {});
+  assert.ok(size(plan) <= 32 * 1024, String(size(plan)));
+  assert.equal(plan.truncated, undefined);
+  assert.equal(plan.status, p.status);
+  assert.equal(plan.exitsTotal, 150);
+  assert.ok(plan.exits.length === plan.exitsShown && plan.exitsShown < 150);
+  assert.deepEqual(plan.exits.map((x) => x.holdingId), p.exits.slice(0, plan.exitsShown).map((x) => x.holdingId));
+  assert.deepEqual(plan.buys.map((b) => [b.assetClass, b.amount]), p.buys.map((b) => [b.assetClass, b.amount]), 'buys are never cut');
+  assert.deepEqual(plan.sells.map((x) => [x.assetClass, x.amount]), p.sells.map((x) => [x.assetClass, x.amount]));
+});
+
+test('screenStock: SPEC case 1 with Mizan default ratios; a source is named only when a claim backs those ratios', () => {
+  const { tools } = setup();
+  const r = tools.screenStock.execute(SCREEN_CASE, {});
+  assert.equal(r.ok, true);
+  assert.equal(r.verdict, 'pass');
+  assert.deepEqual(r.failed, []);
+  assert.equal(r.purificationPct, 1.24);
+  assert.deepEqual(r.checks.map((c) => [c.id, c.pass]), [['business', true], ['debt', true], ['deposits', true], ['income', true]]);
+  assert.equal(r.checks[1].valuePct, 30);
+  assert.deepEqual(r.thresholds, INVEST_DEFAULTS.screen);
+  assert.equal(r.denominatorKind, 'marketCap');
+  assert.equal(r.provenance, 'mizan_default');
+  const backing = SCREEN_THRESHOLD_CLAIMS.filter((b) => b.denominatorKind === 'marketCap' && claimById(b.claimId)
+    && ['debtPct', 'depositsPct', 'impermissiblePct'].every((k) => b[k] === r.thresholds[k])).map((b) => b.claimId);
+  assert.deepEqual(r.claimIds, backing);
+  assertScreenCitations(r);
+  // total assets are not the denominator of the cited ratios: the generic note
+  const t = tools.screenStock.execute({ ...SCREEN_CASE, denominatorKind: 'totalAssets' }, {});
+  assert.deepEqual([t.claimIds, t.sourceIds, t.sources, t.note], [[], [], [], SCREEN_NOTE]);
+  assertScreenCitations(t);
+  // the thresholds are Mizan defaults: an override in the input is ignored
+  const o = tools.screenStock.execute({ ...SCREEN_CASE, interestDebt: 990, thresholds: { debtPct: 33 } }, {});
+  assert.deepEqual([o.verdict, o.failed, o.thresholds.debtPct], ['fail', ['debt'], INVEST_DEFAULTS.screen.debtPct]);
+  // numeric strings are accepted; a fail has no purification ratio; nothing given is incomplete
+  const d = tools.screenStock.execute({ ...SCREEN_CASE, interestDeposits: '1000', denominator: '3000' }, {});
+  assert.deepEqual([d.verdict, d.failed, d.purificationPct], ['fail', ['deposits'], null]);
+  const none = tools.screenStock.execute({}, {});
+  assert.equal(none.verdict, 'incomplete');
+  assertScreenCitations(none);
+});
+
+test('investing tools validate their input with short English errors', () => {
+  const { tools } = setup();
+  const bad = [
+    ['getRebalancePlan', { newMoney: -1 }], ['getRebalancePlan', { newMoney: 1.5 }], ['getRebalancePlan', { newMoney: 'abc' }],
+    ['getRebalancePlan', { newMoney: 1e20 }], ['getRebalancePlan', { newMoney: {} }], ['getRebalancePlan', { allowSells: 'yes' }],
+    ['getRebalancePlan', { allowSells: 1 }], ['getRebalancePlan', []], ['getRebalancePlan', 'x'],
+    ['screenStock', []], ['screenStock', 'x'], ['screenStock', 5], ['screenStock', { interestDebt: -1 }],
+    ['screenStock', { interestDebt: 'abc' }], ['screenStock', { denominator: {} }], ['screenStock', { totalRevenue: Infinity }],
+    ['screenStock', { impermissibleIncome: NaN }], ['screenStock', { interestDeposits: true }], ['screenStock', { business: 'halal' }],
+    ['screenStock', { business: 1 }], ['screenStock', { denominatorKind: 'bookValue' }],
+  ];
+  for (const [name, input] of bad) {
+    assert.throws(() => tools[name].execute(input, {}), englishError, `${name} ${JSON.stringify(input)}`);
+  }
+  assert.equal(tools.getRebalancePlan.execute({ newMoney: '2000000' }, {}).newMoney, 2000000);
+  assert.equal(tools.getRebalancePlan.execute(null, {}).newMoney, 0);
+  assert.equal(tools.getRebalancePlan.execute({ allowSells: false }, {}).allowSells, false);
+  assert.doesNotThrow(() => tools.getInvestmentAdvice.execute({ junk: 1 }, {}));
+  assert.doesNotThrow(() => tools.screenStock.execute(undefined, {}));
+  assert.equal(tools.screenStock.execute({ interestDebt: '12.5', denominator: '100' }, {}).checks[1].valuePct, 12.5);
 });

@@ -259,8 +259,8 @@ export const INVEST_GUIDE = Object.freeze([
         provenance: 'mizan_rule',
         claimIds: [
           'sharia:aaoifi-ss21-margin-short-sale-derivatives', 'sharia:iifa-63-default-prohibition-and-trading-bans',
-          'sharia:iifa-84-gold-possession', 'sharia:ifta-5075-margin', 'sharia:ifta-4001-gold-installments',
-          'sharia:ifta-5018-gold-online',
+          'sharia:iifa-84-gold-possession', 'sharia:ifta-5075-margin', 'local:dar-alifta-gold-fatwa-820',
+          'sharia:ifta-4001-gold-installments', 'sharia:ifta-5018-gold-online',
         ],
         action: LEARN_PROHIBITED,
       }),
