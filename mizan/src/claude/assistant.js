@@ -12,7 +12,8 @@ import { categoryBreakdown } from '../domain/reports.js';
 import { getDerived as deriveFor } from '../domain/derive.js';
 import { buildClaudeSummary } from './summary.js';
 import { parseEntryDrafts } from './smartEntry.js';
-import { claimById, sourceIdsForClaims, sourcesFor } from '../core/sources.js';
+import { sourcesFor } from '../core/sources.js';
+import { screenCitations } from '../core/adviceSources.js';
 import { getAdvice } from '../domain/advice.js';
 import { rebalancePlan } from '../domain/rebalance.js';
 import { screenStock } from '../domain/screening.js';
@@ -130,21 +131,10 @@ export const SCREEN_NOTE = 'commonly cited ratios used as Mizan defaults; screen
 const INVEST_NOTE = 'Every number is a Mizan calculation from the user data or a Mizan default (see provenance). A source in "sources" is verified and backs only the principle of the items that cite it in sourceIds; give its url when you name it. Returns are expected, never guaranteed.';
 const REBALANCE_NOTE = 'Mizan calculation: the target comes from the user settings, the band and the minimum amount are Mizan defaults. Amounts are base-currency minor units except exits[].toPurifyNative and sells[].holdings[].nativeAmount (in their currency). Expected returns are expected, never guaranteed.';
 
-/**
- * Verified claims (src/core/sources.js) whose quote states the stock screen's ratios. A claim backs a screenStock
- * result only when the result used exactly these thresholds and this denominator, and only while it is in CLAIMS;
- * otherwise the tool says the ratios are Mizan defaults (SCREEN_NOTE).
- */
-export const SCREEN_THRESHOLD_CLAIMS = Object.freeze([
-  Object.freeze({ claimId: 'sharia:aaoifi-ss21-screening-thresholds', denominatorKind: 'marketCap', debtPct: 30, depositsPct: 30, impermissiblePct: 5 }),
-]);
-
 /** { claimIds, sourceIds, sources, note } for a screenStock result. */
-function screenCitations(r) {
+function screenCitationNote(r) {
   const t = r.thresholds || {};
-  const claimIds = SCREEN_THRESHOLD_CLAIMS.filter((b) => b.denominatorKind === r.denominatorKind && b.debtPct === t.debtPct
-    && b.depositsPct === t.depositsPct && b.impermissiblePct === t.impermissiblePct && claimById(b.claimId)).map((b) => b.claimId);
-  const sourceIds = sourceIdsForClaims(claimIds);
+  const { claimIds, sourceIds } = screenCitations(r);
   const sources = sourcesFor(sourceIds).map(sourceRow);
   if (!sources.length) return { claimIds: [], sourceIds: [], sources: [], note: SCREEN_NOTE };
   const cited = sources.map((s) => `${s.publisher}, ${s.title} (${s.url})`).join('; ');
@@ -470,7 +460,7 @@ export function assistantTools({ getState, getDerived, today, onDraft } = {}) {
         };
         for (const f of SCREEN_FIGURES) figures[f] = figureArg(args[f], f);
         const r = screenStock(figures);
-        const cite = screenCitations(r);
+        const cite = screenCitationNote(r);
         return fitResult({
           ok: r.ok, errors: r.errors, verdict: r.verdict, failed: r.failed, purificationPct: r.purificationPct,
           checks: r.checks.map((c) => ({ id: c.id, label: c.label, valuePct: c.valuePct, limitPct: c.limitPct, pass: c.pass })),

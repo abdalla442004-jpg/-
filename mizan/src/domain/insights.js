@@ -46,7 +46,8 @@ export function computeInsights(state, asOf, d) {
   const digits = settings.digits === 'arab' ? 'arab' : 'latn';
   // Whole pounds in messages: piasters are noise in a one-line hint.
   const base = baseCurrency(settings);
-  const money = (minor, currency = base) => formatMoney(Math.round((Number(minor) || 0) / 100) * 100, { digits, currency });
+  // Native rows (a holding, a debt) pass their own currency; totals are in the base currency.
+  const money = (minor, currency) => formatMoney(Math.round((Number(minor) || 0) / 100) * 100, { digits, currency: currency || base });
   const num = (n, decimals = 0) => formatNumber(n, { digits, decimals });
   const ctx = makeCtx(state, asOf, d);
   const out = [];
@@ -182,7 +183,7 @@ export function computeInsights(state, asOf, d) {
     if (m.daysLeft > 14 || !(m.value > 0)) continue;
     const when = m.daysLeft < 0 ? `استحق ${relativeDays(m.maturityDate, asOf, { digits })}` : `بيستحق ${relativeDays(m.maturityDate, asOf, { digits })}`;
     add(`maturity:${m.holding.id}`, m.daysLeft <= 3 ? 'warning' : 'info', '⏳', `${m.holding.name} على الاستحقاق`,
-      `${when} (${money(m.value)}). قرّر تجدد ولا تسحب وتوزّع الفلوس`,
+      `${when} (${money(m.value, m.currency)}). قرّر تجدد ولا تسحب وتوزّع الفلوس`,
       { label: 'افتح الاستثمارات', route: 'investments', params: { holdingId: m.holding.id } }, 38);
   }
   if (pf.longTerm.needsRebalance) {
@@ -196,7 +197,7 @@ export function computeInsights(state, asOf, d) {
   for (const it of pf.noncompliant) {
     if (!(it.value > 0)) continue;
     add(`noncompliant:${it.holding.id}`, 'danger', '⛔', `${it.holding.name} غير متوافق مع الشريعة`,
-      `قيمته ${money(it.value)}. لازم تخرج منه في أقرب فرصة، وتتخلص من عائده المحرّم وتحتفظ برأس مالك، وتحوّل الفلوس لبديل حلال`,
+      `قيمته ${money(it.value, it.currency)}. لازم تخرج منه في أقرب فرصة، وتتخلص من عائده المحرّم وتحتفظ برأس مالك، وتحوّل الفلوس لبديل حلال`,
       { label: 'افتح الاستثمارات', route: 'investments', params: { holdingId: it.holding.id } }, 3);
   }
   const pur = ctx.purification();
@@ -223,8 +224,8 @@ export function computeInsights(state, asOf, d) {
     add(`debt-overdue:${it.debt.id}`, mine ? 'danger' : 'warning', mine ? '❗' : '📬',
       mine ? `قسط متأخر لـ ${it.debt.person}` : `${it.debt.person} متأخر في السداد`,
       mine
-        ? `متأخر عليك ${money(it.overdueAmount)}. سدّده بأسرع وقت عشان الأمانة ماتتأخرش`
-        : `متأخر عندك ${money(it.overdueAmount)}. افتكره بلطف أو اتفق على موعد جديد`,
+        ? `متأخر عليك ${money(it.overdueAmount, it.currency)}. سدّده بأسرع وقت عشان الأمانة ماتتأخرش`
+        : `متأخر عندك ${money(it.overdueAmount, it.currency)}. افتكره بلطف أو اتفق على موعد جديد`,
       { label: 'افتح الديون', route: 'debts', params: { debtId: it.debt.id } }, mine ? 4 : 18);
   }
   const dueSeen = new Set();
@@ -237,8 +238,8 @@ export function computeInsights(state, asOf, d) {
     add(`debt-due:${u.debt.id}`, mine && left <= 3 ? 'warning' : 'info', mine ? '🗓️' : '📥',
       mine ? `قسط ${u.debt.person} قرّب` : `${u.debt.person} هيسدّد قريب`,
       mine
-        ? `${money(u.amount)} مستحقة ${relativeDays(u.date, asOf, { digits })}. جهّز المبلغ`
-        : `${money(u.amount)} معاد سدادها ${relativeDays(u.date, asOf, { digits })}. تابع معاه`,
+        ? `${money(u.amount, u.currency)} مستحقة ${relativeDays(u.date, asOf, { digits })}. جهّز المبلغ`
+        : `${money(u.amount, u.currency)} معاد سدادها ${relativeDays(u.date, asOf, { digits })}. تابع معاه`,
       { label: 'افتح الديون', route: 'debts', params: { debtId: u.debt.id } }, mine ? 28 : 65);
   }
 

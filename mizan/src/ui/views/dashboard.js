@@ -16,6 +16,7 @@ import {
   baseCurrency, convert, rateFor, currenciesInUse, fxStatus,
 } from '../../core/fx.js';
 import { netWorthSeries } from '../../domain/reports.js';
+import { getAdvice, pickDashboardAdvice } from '../../domain/advice.js';
 import { openAccountForm } from '../forms/accountForm.js';
 import { openTxForm } from '../forms/txForm.js';
 import { openMetalPricesForm } from '../forms/investTxForm.js';
@@ -293,6 +294,19 @@ function insightsCard(ctx, showIdle) {
   });
 }
 
+function investAdviceCard(ctx) {
+  const item = pickDashboardAdvice(getAdvice(ctx.state, ctx.today), ctx.d.insights || []);
+  if (!item) return null;
+  return card({
+    cls: 'dashboard-advice', title: 'نصيحة استثمار', icon: 'scale',
+    children: h('div.stack-sm', { dataset: { advice: item.id } },
+      h('strong', item.title), h('p.small', item.body),
+      h('div.row',
+        item.action ? button(item.action.label || 'افتح', { variant: 'soft', size: 'sm', onClick: () => ctx.navigate(item.action.route, item.action.params) }) : null,
+        button('كل النصايح', { variant: 'ghost', size: 'sm', onClick: () => ctx.navigate('advice') }))),
+  });
+}
+
 function upcomingCard(ctx) {
   const { state, d } = ctx;
   const base = baseOf(ctx);
@@ -505,6 +519,8 @@ export const view = {
 
     const insights = insightsCard(ctx, showIdle);
     if (insights) root.append(insights);
+    const adviceCard = investAdviceCard(ctx);
+    if (adviceCard) root.append(adviceCard);
     root.append(upcomingCard(ctx));
     root.append(h('div.dashboard-grid.dashboard-grid-2', goalsCard(ctx), zakatCard(ctx)));
     const cur = currencyCard(ctx);

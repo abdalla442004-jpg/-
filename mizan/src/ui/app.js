@@ -18,6 +18,7 @@ import { view as dashboard } from './views/dashboard.js';
 import { view as transactions } from './views/transactions.js';
 import { view as plan } from './views/plan.js';
 import { view as investments } from './views/investments.js';
+import { view as advice } from './views/advice.js';
 import { view as accounts } from './views/accounts.js';
 import { view as budget } from './views/budget.js';
 import { view as zakat } from './views/zakat.js';
@@ -30,7 +31,7 @@ import { view as settings } from './views/settings.js';
 import { view as onboarding } from './views/onboarding.js';
 
 // Order of the sidebar and the more sheet. `assistant` only exists inside Claude (see routesFor).
-const BASE_VIEWS = [dashboard, transactions, plan, investments, accounts, budget, zakat, goals, debts, reports, learn, settings];
+const BASE_VIEWS = [dashboard, transactions, plan, investments, advice, accounts, budget, zakat, goals, debts, reports, learn, settings];
 const ALL_VIEWS = { onboarding, assistant };
 for (const v of BASE_VIEWS) ALL_VIEWS[v.id] = v;
 

@@ -73,7 +73,7 @@ const SHOTS_DIR = process.env.SHOTS_DIR || path.join(os.tmpdir(), 'mizan-shots')
 const SHOT_DIR = SHOTS_DIR;
 
 /** Every real route of the app (onboarding excluded: it only shows before onboarding is done). */
-const ROUTES = ['dashboard', 'transactions', 'plan', 'investments', 'accounts', 'budget', 'zakat', 'goals', 'debts', 'reports', 'learn', 'settings'];
+const ROUTES = ['dashboard', 'transactions', 'plan', 'investments', 'advice', 'accounts', 'budget', 'zakat', 'goals', 'debts', 'reports', 'learn', 'settings'];
 /** Routes in Claude mode (the assistant only exists there). */
 const CLAUDE_ROUTES = [...ROUTES.slice(0, 3), 'assistant', ...ROUTES.slice(3)];
 const FAKE_CLAUDE = path.join(__dirname, 'fakeClaude.js');

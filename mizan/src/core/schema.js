@@ -6,7 +6,7 @@ import {
   ASSET_CLASSES, UNITS, PRICE_SOURCES, SHARIA_STATUS, DEBT_DIRECTIONS, DEBT_KINDS,
   RECURRING_FREQUENCIES, LIQUIDITY_LEVELS, RISK_PROFILES,
 } from './constants.js';
-import { FX_PIVOT, isCurrencyCode } from './currencies.js';
+import { CURRENCY_CODES, FX_PIVOT, isCurrencyCode } from './currencies.js';
 import { itemCurrency, isValidRateEntry, cleanRates } from './fx.js';
 import { isValidISO, isValidMonthKey } from './dates.js';
 
@@ -263,6 +263,17 @@ export function makeRecurring(data = {}, env) {
   };
 }
 
+/** A zakat record's dueByCurrency: { [catalog code]: native minor units > 0 } (anything else dropped). */
+function cleanDueByCurrency(v) {
+  const out = {};
+  for (const code of CURRENCY_CODES) if (Number.isSafeInteger(v[code]) && v[code] > 0) out[code] = v[code];
+  return out;
+}
+
+/**
+ * dueByCurrency (what is owed per currency, native) and valuationDate (the day the wealth was valued on) are kept
+ * only when given: records saved before them owe their whole due in `currency`, valued on hawlEnd.
+ */
 export function makeZakatRecord(data = {}, env) {
   const e = envDefaults(env);
   return {
@@ -277,6 +288,8 @@ export function makeZakatRecord(data = {}, env) {
     deductions: intOr(data.deductions, 0),
     net: intOr(data.net, 0),
     due: Math.max(0, intOr(data.due, 0)),
+    ...(isObj(data.dueByCurrency) ? { dueByCurrency: cleanDueByCurrency(data.dueByCurrency) } : {}),
+    ...(isValidISO(data.valuationDate) ? { valuationDate: data.valuationDate } : {}),
     breakdown: Array.isArray(data.breakdown) ? clone(data.breakdown) : [],
     note: str(data.note),
   };
@@ -728,6 +741,19 @@ export function validateState(state) {
       if (!isInt(z[k]) || z[k] < 0 || z[k] > MAX_MINOR) err(`${p}.${k}`, 'مبلغ غير صحيح في سجل الزكاة');
     }
     if (!inRange(z.rate, 0, 100)) err(`${p}.rate`, 'نسبة الزكاة غير صحيحة');
+    // both optional (older records have neither); zakat falls back to `due` in `currency`, valued on hawlEnd
+    if (z.dueByCurrency !== undefined && z.dueByCurrency !== null) {
+      if (!isObj(z.dueByCurrency)) warn(`${p}.dueByCurrency`, 'تقسيم الزكاة على العملات غير صحيح');
+      else {
+        for (const [code, v] of Object.entries(z.dueByCurrency)) {
+          if (!isCurrencyCode(code) || !isInt(v) || v < 0 || v > MAX_MINOR) warn(`${p}.dueByCurrency.${code}`, 'مبلغ غير صحيح في تقسيم الزكاة على العملات');
+        }
+      }
+    }
+    if (z.valuationDate !== undefined && z.valuationDate !== null
+      && (!isValidISO(z.valuationDate) || (isValidISO(z.hawlEnd) && z.valuationDate > z.hawlEnd))) {
+      warn(`${p}.valuationDate`, 'تاريخ تقييم الزكاة غير صحيح');
+    }
   });
 
   state.snapshots.forEach((s, i) => {

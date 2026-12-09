@@ -6,7 +6,8 @@ import {
 import { buildDemoState } from '../../src/data/demo.js';
 import { getDerived } from '../../src/domain/derive.js';
 import { fixture } from './_helpers.js';
-import { SCREEN_NOTE, SCREEN_THRESHOLD_CLAIMS } from '../../src/claude/assistant.js';
+import { SCREEN_NOTE } from '../../src/claude/assistant.js';
+import { SCREEN_THRESHOLD_CLAIMS } from '../../src/core/adviceSources.js';
 import { getAdvice } from '../../src/domain/advice.js';
 import { rebalancePlan } from '../../src/domain/rebalance.js';
 import { SOURCES, CLAIMS, claimById, sourceIdsForClaims } from '../../src/core/sources.js';

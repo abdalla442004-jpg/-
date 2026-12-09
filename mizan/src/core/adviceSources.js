@@ -2,7 +2,7 @@
 // Keys are the advice rule ids without their ':<id>' suffix: 'concentration:holding:h1' → 'concentration',
 // 'exit-noncompliant:h1' → 'exit-noncompliant', 'soon-money:h1' → 'soon-money'.
 // A listed claim supports the item's principle; the item's provenance still says where its numbers come from.
-import { sourceIdsForClaims } from './sources.js';
+import { claimById, sourceIdsForClaims } from './sources.js';
 
 // Rules with no entry (zakat-first, liquidity-first, estimate-expenses) have no verified claim for their principle.
 // Mizan's numbers (rebalance band, concentration limits, soonMoneyMaxRisk, review months) are never from these sources.
@@ -41,5 +41,22 @@ export function claimsForAdvice(adviceId) {
 /** { claimIds, sourceIds } for an advice item id. */
 export function adviceCitations(adviceId) {
   const claimIds = claimsForAdvice(adviceId);
+  return { claimIds, sourceIds: sourceIdsForClaims(claimIds) };
+}
+
+/**
+ * Verified claims whose quote states the stock screen's ratios. A claim backs a screening result only when the
+ * result used exactly these thresholds and this denominator, and only while it is in CLAIMS.
+ */
+export const SCREEN_THRESHOLD_CLAIMS = Object.freeze([
+  Object.freeze({ claimId: 'sharia:aaoifi-ss21-screening-thresholds', denominatorKind: 'marketCap', debtPct: 30, depositsPct: 30, impermissiblePct: 5 }),
+]);
+
+/** { claimIds, sourceIds } for a screenStock result (empty unless it used exactly a listed claim's ratios). */
+export function screenCitations(result) {
+  const r = result || {};
+  const t = r.thresholds || {};
+  const claimIds = SCREEN_THRESHOLD_CLAIMS.filter((b) => b.denominatorKind === r.denominatorKind && b.debtPct === t.debtPct
+    && b.depositsPct === t.depositsPct && b.impermissiblePct === t.impermissiblePct && claimById(b.claimId)).map((b) => b.claimId);
   return { claimIds, sourceIds: sourceIdsForClaims(claimIds) };
 }

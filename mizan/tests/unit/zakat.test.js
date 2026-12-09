@@ -978,7 +978,11 @@ test('a payment made in SAR toward an EGP-base hawl is converted at the payment 
   f.tx({ type: 'zakat', amount: sar(100), accountId: rajhi.id, hawlKey: '2026-01-01', date: '2026-11-15' }); // x 14.2 = 1,420
   assert.equal(zakatPaidFor(f.state, '2026-01-01', f.today), egp(8420));
   let z = computeZakat(f.state, f.today);
-  assert.deepEqual(z.records, [{ record: old, paid: egp(8420), remaining: egp(1580), currency: 'EGP', remainingBase: egp(1580) }]);
+  assert.deepEqual(z.records, [{
+    record: old, paid: egp(8420), remaining: egp(1580), currency: 'EGP', remainingBase: egp(1580),
+    // a record saved before dueByCurrency owes its whole due in its own currency
+    byCurrency: { EGP: { due: egp(10000), paid: egp(8420), remaining: egp(1580), remainingBase: egp(1580) } },
+  }]);
   assert.equal(z.unpaidRecordsTotal, egp(1580));
   assert.deepEqual(pick(byId(z, old.id)), [egp(1580), 'EGP', egp(1580), -egp(1580)]);
 
@@ -1015,7 +1019,10 @@ test('a saved hawl in riyals keeps its currency: EGP payments convert into riyal
   assert.equal(zakatPaidFor(f.state, '2026-11-01', f.today), sar(500), 'in the record currency');
   const z = computeZakat(f.state, f.today);
   // still owed: 500 riyals, worth 7,165 EGP at the asOf rate (14.33)
-  assert.deepEqual(z.records, [{ record: rec, paid: sar(500), remaining: sar(500), currency: 'SAR', remainingBase: egp(7165) }]);
+  assert.deepEqual(z.records, [{
+    record: rec, paid: sar(500), remaining: sar(500), currency: 'SAR', remainingBase: egp(7165),
+    byCurrency: { SAR: { due: sar(1000), paid: sar(500), remaining: sar(500), remainingBase: egp(7165) } },
+  }]);
   assert.equal(z.unpaidRecordsTotal, egp(7165));
   assert.deepEqual(pick(byId(z, rec.id)), [sar(500), 'SAR', egp(7165), -egp(7165)]);
 });
@@ -1034,7 +1041,7 @@ test('paidCurrent is in the base currency even when the current hawl was saved i
   assert.equal(z.records[0].remaining, sar(600));
   assert.equal(z.records[0].remainingBase, egp(600 * 14.33));
   assert.equal(z.unpaidRecordsTotal, egp(600 * 14.33));
-  assert.equal(z.paidCurrent, egp(300 * 14.33) + egp(1433), 'each payment in EGP at its own date');
+  assert.equal(z.paidCurrent, egp(300 * 14.33) + egp(1433), 'the 400 riyals settled, in EGP at the hawl date rate');
   assert.equal(z.remainingCurrent, 0, 'the saved record tracks what is owed');
 });
 

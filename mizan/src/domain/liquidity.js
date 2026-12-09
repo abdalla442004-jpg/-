@@ -130,35 +130,56 @@ function debtObligations(ctx, debts, limit) {
 }
 
 /**
- * The current hawl's remaining zakat when the hawl is due or falls due within the window (assessed in the base
- * currency), plus what is still unpaid on every closed (saved) hawl (in the currency the record was made in).
+ * What is still owed of one hawl's zakat, [{ currency, amount (native) }], base currency first: zakat is owed per
+ * currency (SPEC §13.4), so computeZakat reports it per currency (byCurrency[code].remaining). A result without
+ * byCurrency falls back to its single amount in its own currency.
+ */
+function zakatOwed(byCurrency, base, fallbackAmount, fallbackCurrency) {
+  if (byCurrency && typeof byCurrency === 'object') {
+    return [base, ...CURRENCY_CODES.filter((c) => c !== base)]
+      .filter((code) => Number.isFinite(byCurrency[code]?.remaining) && byCurrency[code].remaining > 0)
+      .map((code) => ({ currency: code, amount: byCurrency[code].remaining }));
+  }
+  return fallbackAmount > 0 ? [{ currency: fallbackCurrency, amount: fallbackAmount }] : [];
+}
+
+/**
+ * The current hawl's remaining zakat when the hawl is due or falls due within the window, plus what is still unpaid
+ * on every closed (saved) hawl: one item per currency the zakat is owed in (native amount and its currency).
  */
 function zakatObligations(ctx, limit) {
   const z = computeZakat(ctx.state, ctx.asOf);
   const items = [];
   if (z.hawl.dueDate && z.hawl.dueDate <= limit && z.remainingCurrent > 0) {
-    items.push(obligation(ctx, {
-      kind: 'zakat',
-      label: z.hawl.status === 'due' ? 'زكاة الحول الحالي (حلّ موعدها)' : 'زكاة الحول الحالي',
-      amount: z.remainingCurrent,
-      currency: isCurrencyCode(z.currency) ? z.currency : ctx.base,
-      dueDate: z.hawl.dueDate,
-      refId: z.currentHawlKey,
-      overdue: z.hawl.dueDate < ctx.asOf,
-    }));
+    const currency = isCurrencyCode(z.currency) ? z.currency : ctx.base;
+    for (const owed of zakatOwed(z.currentByCurrency, ctx.base, z.remainingCurrent, currency)) {
+      items.push(obligation(ctx, {
+        kind: 'zakat',
+        label: z.hawl.status === 'due' ? 'زكاة الحول الحالي (حلّ موعدها)' : 'زكاة الحول الحالي',
+        amount: owed.amount,
+        currency: owed.currency,
+        dueDate: z.hawl.dueDate,
+        refId: z.currentHawlKey,
+        overdue: z.hawl.dueDate < ctx.asOf,
+      }));
+    }
   }
-  for (const { record, remaining } of z.records) {
-    if (!(remaining > 0)) continue;
+  const seen = new Set(); // two records of one hawl share its payments (computeZakat): protected once
+  for (const { record, remaining, byCurrency } of z.records) {
     const end = isValidISO(record.hawlEnd) ? record.hawlEnd : null;
-    items.push(obligation(ctx, {
-      kind: 'zakat',
-      label: end ? `باقي زكاة الحول المنتهي في ${formatHijri(end, { digits: digitsOf(ctx.settings) })}` : 'باقي زكاة حول سابق',
-      amount: remaining,
-      currency: itemCurrency(record, ctx.settings),
-      dueDate: end,
-      refId: record.id,
-      overdue: !!end && end < ctx.asOf,
-    }));
+    if (end && seen.has(end)) continue;
+    if (end) seen.add(end);
+    for (const owed of zakatOwed(byCurrency, ctx.base, remaining, itemCurrency(record, ctx.settings))) {
+      items.push(obligation(ctx, {
+        kind: 'zakat',
+        label: end ? `باقي زكاة الحول المنتهي في ${formatHijri(end, { digits: digitsOf(ctx.settings) })}` : 'باقي زكاة حول سابق',
+        amount: owed.amount,
+        currency: owed.currency,
+        dueDate: end,
+        refId: record.id,
+        overdue: !!end && end < ctx.asOf,
+      }));
+    }
   }
   return items;
 }

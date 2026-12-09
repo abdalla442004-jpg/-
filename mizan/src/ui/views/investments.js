@@ -17,6 +17,7 @@ import { isCurrencyCode } from '../../core/currencies.js';
 import { baseCurrency } from '../../core/fx.js';
 import { diffDays, isValidISO } from '../../core/dates.js';
 import { getDerived } from '../../domain/derive.js';
+import { getAdvice } from '../../domain/advice.js';
 import { openHoldingForm, shariaBadge } from '../forms/holdingForm.js';
 import {
   openInvestTxForm, openPriceForm, openMetalPricesForm, isMoneyUnit, currencyOf, unitLabel,
@@ -291,10 +292,20 @@ function driftCard(ctx, p, base) {
       lt.needsRebalance ? alertBox({
         tone: 'warning', title: 'توزيعك محتاج إعادة ضبط',
         message: `أكبر فرق عن المستهدف ${pct(lt.maxAbsDriftPct, 0)}. الأحسن توجّه الفلوس الجديدة للأنواع الناقصة بدل ما تبيع.`,
-        action: { label: 'شوف خطة التوزيع', onClick: () => ctx.navigate('plan') },
+        action: { label: 'شوف خطة التوازن', onClick: () => ctx.navigate('advice', { tab: 'balance' }) },
       }) : h('p.small.muted', 'توزيعك قريب من المستهدف. كمّل كده.'),
       h('div.stack', rows),
       h('p.small.muted', 'العلامة الرأسية هي النسبة المستهدفة.')),
+  });
+}
+
+function adviceTeaser(ctx) {
+  const r = getAdvice(ctx.state, ctx.today).readiness;
+  const subtitle = r.ready ? 'جاهز تستثمر للمدى الطويل'
+    : `فاضل ${num(r.blockingCount, 0)} ${r.blockingCount === 1 ? 'خطوة' : r.blockingCount === 2 ? 'خطوتين' : 'خطوات'} قبل ما تستثمر`;
+  return card({
+    title: 'نصايح وإدارة المحفظة', subtitle, icon: 'sparkles', cls: 'inv-card',
+    children: h('div', button('افتح النصايح', { variant: 'soft', onClick: () => ctx.navigate('advice') })),
   });
 }
 
@@ -420,6 +431,7 @@ export const view = {
         h('div.card.card-flush.inv-list', { dataset: { list: 'holdings' } }, list),
         moreBtn),
       h('div.grid-2.inv-analytics', allocationCard(p, base), bucketsCard(p, base)),
-      h('div.grid-2.inv-analytics', driftCard(ctx, p, base), metalCard(ctx)));
+      h('div.grid-2.inv-analytics', driftCard(ctx, p, base), metalCard(ctx)),
+      adviceTeaser(ctx));
   },
 };

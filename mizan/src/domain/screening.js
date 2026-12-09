@@ -7,6 +7,7 @@
 // money was earned in, SPEC §13.4).
 import { INVEST_DEFAULTS } from '../core/investDefaults.js';
 import { percentOf } from '../core/money.js';
+import { screenCitations } from '../core/adviceSources.js';
 
 const EPS = 1e-9;
 const INVALID_NUMBER = 'رقم غير صحيح';
@@ -116,7 +117,7 @@ export function screenStock(input) {
   // The impermissible-income ratio rounded UP to 2 decimals: purifying a little more is the cautious side.
   const purificationPct = verdict === 'fail' || incomePct === null ? null : Math.ceil(incomePct * 100 - EPS) / 100;
 
-  return {
+  const result = {
     ok: errors.length === 0,
     errors,
     thresholds,
@@ -130,6 +131,11 @@ export function screenStock(input) {
     sourceIds: [],
     claimIds: [],
   };
+  // The ratios stay Mizan's defaults (provenance); a verified claim is attached only when they match it exactly.
+  const cited = screenCitations(result);
+  result.claimIds = cited.claimIds;
+  result.sourceIds = cited.sourceIds;
+  return result;
 }
 
 /**

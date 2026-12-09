@@ -272,7 +272,7 @@ function chooseHolding(ctx, action, holdings, onPick, onNew) {
 }
 
 /** The whole guided flow: one transfer / purchase per source account, each step re-reading fresh state. */
-function executeAction(ctx, action) {
+export function executePlanAction(ctx, action) {
   const steps = stepsOf(ctx, action);
   const cls = ASSET_CLASSES[action.assetClass];
   const vs = ctx.viewState;
@@ -375,7 +375,7 @@ function actionCard(ctx, action, index) {
     button(`نفّذ: ${verb} ${money(action.amount, { currency: base })}`, {
       variant: 'primary', icon: cls.asAccount ? 'transfer' : 'plus', cls: 'plan-exec',
       ariaLabel: `نفّذ ${action.label}`,
-      onClick: () => executeAction(ctx, action),
+      onClick: () => executePlanAction(ctx, action),
     }),
     from.length > 1 ? h('span.muted.small', `هتتنفّذ على ${digitize(String(from.length))} خطوات، واحدة لكل حساب.`) : null));
 }
@@ -444,6 +444,16 @@ export const view = {
   icon: 'sparkles',
   render(ctx) {
     const vs = ctx.viewState || {};
+    // Params from the advice screen ({ mode: 'manual', amount }), applied once per navigation.
+    const paramsToken = `${ctx.params.mode || ''}|${ctx.params.amount || ''}|${location.hash}`;
+    if (vs.paramsToken !== paramsToken) {
+      vs.paramsToken = paramsToken;
+      if (ctx.params.mode === 'manual') {
+        vs.mode = 'manual';
+        const amount = Number(ctx.params.amount);
+        if (Number.isSafeInteger(amount) && amount > 0) { vs.manualAmount = amount; vs.manualDraft = null; }
+      }
+    }
     const mode = vs.mode === 'manual' ? 'manual' : 'idle';
     const { state } = ctx;
     const liq = ctx.d.liquidity;
