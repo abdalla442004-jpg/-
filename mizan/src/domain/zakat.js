@@ -7,19 +7,26 @@
 // the rate of the valuation date (the hawl date; asOf before it). Breakdown items keep the native amount (`value`,
 // `currency`) and add its base value (`valueBase`); `zakatable`, the totals and the amount due are in the base
 // currency. The nisab converts the metal price from settings.metalPricesCurrency into the base currency on the same
-// date. A saved hawl (zakat record) stays in the currency it was made in (record.currency); payments toward a hawl
-// are converted into that currency at the rate of each payment's own date (flow rule).
+// date. The base currency only combines the currencies to judge the nisab and to total the zakat: what is owed is
+// owed per currency (`dueByCurrency`: each currency's share of the net zakatable wealth, in that currency at the
+// valuation date's rate), so changing the base currency never changes how many riyals or pounds are owed. A zakat
+// payment settles the zakat owed in its own currency first; any excess converts into the other currencies' zakat at
+// the rate of the later of its date and the hawl's valuation date (zakat paid early is added back to the wealth at
+// its value on that date, so it is credited at the same value). A saved hawl (zakat record) keeps the currency it
+// was made in (record.currency) and its per-currency dues (record.dueByCurrency; older records owe their whole due
+// in record.currency).
 import {
   ASSET_CLASSES, NISAB_GOLD_GRAMS, NISAB_SILVER_GRAMS, ZAKAT_RATE_HIJRI, ZAKAT_RATE_GREGORIAN,
   ZAKAT_JEWELRY_OPTIONS,
 } from '../core/constants.js';
-import { CURRENCIES, CURRENCY_CODES } from '../core/currencies.js';
+import { CURRENCIES, CURRENCY_CODES, FX_PIVOT, FX_STALE_DAYS } from '../core/currencies.js';
 import {
   baseCurrency, convert, convertPrice, itemCurrency, metalPricesCurrency, rateFor, toBase,
 } from '../core/fx.js';
-import { roundMinor, percentOf } from '../core/money.js';
+import { allocateProportional, roundMinor, percentOf } from '../core/money.js';
 import {
-  addDays, addZakatYear, diffDays, formatHijri, isValidISO, isValidMonthKey, minISO, monthStart, relativeDays,
+  addDays, addZakatYear, diffDays, formatDate, formatHijri, isValidISO, isValidMonthKey, minISO, monthStart,
+  relativeDays,
 } from '../core/dates.js';
 import { makeZakatRecord } from '../core/schema.js';
 import {
@@ -131,11 +138,86 @@ function openHawl(state) {
   return { start: settings.hawlStartDate, key: addZakatYear(settings.hawlStartDate, calendar) };
 }
 
+/** The base currency first, then the other catalog currencies: the order an excess payment settles other dues in. */
+const settleOrder = (base) => [base, ...CURRENCY_CODES.filter((c) => c !== base)];
+
+/** The date a saved hawl's wealth was valued on: record.valuationDate (records saved before it existed: hawlEnd). */
+function recordValuationDate(record) {
+  return isValidISO(record.valuationDate) && record.valuationDate <= record.hawlEnd ? record.valuationDate : record.hawlEnd;
+}
+
 /**
- * Which hawl each zakat payment dated <= cutoff pays: Map hawlKey -> [{ accountId, date, amount, native, currency }].
- * `native` is the part of the payment in its account currency (`currency`); `amount` is the same part in the hawl
- * currency (a saved hawl: its record.currency; any other hawl: the base currency), converted at the rate of the
- * payment's own date (flow rule), so what was paid toward a hawl never moves with later rates.
+ * What a saved hawl owes, per currency: Map code -> native minor units. record.dueByCurrency when the record has
+ * one; a record saved before zakat was tracked per currency owes its whole due in its own currency.
+ */
+function recordDues(record, settings) {
+  const due = Math.max(0, Number(record?.due) || 0);
+  const out = new Map();
+  const by = record?.dueByCurrency;
+  if (by && typeof by === 'object' && !Array.isArray(by)) {
+    for (const code of CURRENCY_CODES) {
+      if (Number.isSafeInteger(by[code]) && by[code] > 0) out.set(code, by[code]);
+    }
+    if (out.size > 0 || due === 0) return out;
+  }
+  if (due > 0) out.set(itemCurrency(record, settings), due);
+  return out;
+}
+
+/** True while a hawl still owes something in some currency. */
+const owesAny = (left) => [...left.values()].some((v) => v > 0);
+
+/**
+ * Settles `amount` (native minor units of `own`) against `left` (Map currency -> native still owed, updated in
+ * place): the zakat owed in its own currency first, then the excess converted at the rate of `date` into the other
+ * currencies' zakat, in `order`. Paying exactly what is left of a currency (converted) settles it completely, so no
+ * rounding remainder stays owed. Returns { used (native minor units of `own` consumed), settled: Map currency ->
+ * native minor units of that currency settled }.
+ */
+function settle(amount, own, left, order, settings, date) {
+  const settled = new Map();
+  const total = Math.max(0, Number(amount) || 0);
+  let rest = total;
+  const ownLeft = left.get(own) || 0;
+  if (rest > 0 && ownLeft > 0) {
+    const part = Math.min(rest, ownLeft);
+    settled.set(own, part);
+    left.set(own, ownLeft - part);
+    rest -= part;
+  }
+  for (const code of order) {
+    if (!(rest > 0)) break;
+    const owed = left.get(code) || 0;
+    if (code === own || !(owed > 0)) continue;
+    const owedHere = convert(owed, code, own, settings, date); // what that currency still owes, in the payment's
+    if (rest >= owedHere) {
+      settled.set(code, owed);
+      left.set(code, 0);
+      rest -= owedHere;
+    } else {
+      const part = Math.min(owed, convert(rest, own, code, settings, date));
+      if (part > 0) settled.set(code, part);
+      left.set(code, owed - part);
+      rest = 0;
+    }
+  }
+  return { used: total - rest, settled };
+}
+
+/** The date a payment toward hawl `h` is credited at: the later of its own date and the hawl's valuation date. */
+const creditDate = (h, date) => (h.valuationDate && h.valuationDate > date ? h.valuationDate : date);
+
+/**
+ * Which hawl each zakat payment dated <= cutoff pays: Map hawlKey -> hawl
+ * { key, saved, currency, valuationDate, start, dues, left, parts }.
+ * - A saved hawl (zakat record; `currency` = record.currency) owes `dues` per currency (see recordDues) and is
+ *   settled payment by payment (`left` = what it still owes per currency).
+ * - The open hawl (settings.hawlStartDate, not saved yet) and any other hawl key only collect their payments: their
+ *   parts have `settled: null` until settleCollected settles them against assessed dues.
+ * Each part is { accountId, date, native, currency, settled, over }: `native` is the share of the payment (in its
+ * account currency, `currency`) this hawl received, `settled` the zakat it paid per currency (Map, native minor units
+ * of each), `over` what it paid beyond every due (kept by the hawl as an overpayment, in the payment's currency).
+ * A payment settles its own currency's zakat first; any excess converts at creditDate (see settle).
  * - A payment tagged with a hawl (tx.hawlKey) pays that hawl.
  * - An untagged payment (a recurring zakat rule, a quick entry) pays, oldest first, the saved hawls
  *   that still have zakat left and had started before it was paid (a saved hawl without a start date:
@@ -146,27 +228,39 @@ function openHawl(state) {
 function allocateZakatPayments(state, cutoff = END_OF_TIME) {
   const settings = state?.settings || {};
   const base = baseCurrency(settings);
+  const order = settleOrder(base);
   const currencies = accountCurrencies(state);
   const records = (state?.zakatRecords || [])
     .filter((r) => isValidISO(r.hawlEnd))
     .sort((a, b) => (a.hawlEnd < b.hawlEnd ? -1 : a.hawlEnd > b.hawlEnd ? 1 : 0));
-  const hawlCurrency = new Map(); // saved hawl -> the currency of its record (the first one when two share a hawl)
-  for (const r of records) if (!hawlCurrency.has(r.hawlEnd)) hawlCurrency.set(r.hawlEnd, itemCurrency(r, settings));
-  const currencyOf = (key) => hawlCurrency.get(key) || base;
-  // Flow rule: a payment converts into the hawl currency at the rate of its own date.
-  const inHawl = (native, currency, key, date) => convert(native, currency, currencyOf(key), settings, date);
-  const out = new Map();
-  const add = (key, tx, native, currency, amount) => {
-    if (!out.has(key)) out.set(key, []);
-    out.get(key).push({ accountId: tx.accountId, date: tx.date, amount, native, currency });
-  };
-  const left = new Map(); // saved hawl -> zakat not paid yet, in the hawl currency
+  const hawls = new Map();
   for (const r of records) {
-    const due = Math.max(0, Number(r.due) || 0);
-    // Two records of one hawl in different currencies (the app never makes them): at the hawl date's rate.
-    const dueHere = convert(due, itemCurrency(r, settings), currencyOf(r.hawlEnd), settings, r.hawlEnd);
-    left.set(r.hawlEnd, (left.get(r.hawlEnd) || 0) + dueHere);
+    let h = hawls.get(r.hawlEnd);
+    if (!h) {
+      h = {
+        key: r.hawlEnd,
+        saved: true,
+        currency: itemCurrency(r, settings), // two records of one hawl (the app never makes them): the first one's
+        valuationDate: recordValuationDate(r),
+        start: isValidISO(r.hawlStart) ? r.hawlStart : addDays(r.hawlEnd, -PAYMENT_LOOKBACK_DAYS),
+        dues: new Map(),
+        left: null,
+        parts: [],
+      };
+      hawls.set(r.hawlEnd, h);
+    }
+    for (const [code, amount] of recordDues(r, settings)) h.dues.set(code, (h.dues.get(code) || 0) + amount);
   }
+  const saved = [...hawls.values()];
+  for (const h of saved) h.left = new Map(h.dues);
+  const open = openHawl(state);
+  const openKey = open && !hawls.has(open.key) ? open.key : null;
+  const hawlOf = (key) => {
+    if (!hawls.has(key)) {
+      hawls.set(key, { key, saved: false, currency: base, valuationDate: null, start: null, dues: null, left: null, parts: [] });
+    }
+    return hawls.get(key);
+  };
   const payments = sortTransactions((state?.transactions || []).filter((tx) => tx.type === 'zakat' && tx.date <= cutoff));
   const untagged = [];
   for (const tx of payments) {
@@ -174,62 +268,121 @@ function allocateZakatPayments(state, cutoff = END_OF_TIME) {
       untagged.push(tx);
       continue;
     }
+    const h = hawlOf(tx.hawlKey);
     const native = Number(tx.amount) || 0;
     const currency = txCurrency(state, tx, currencies);
-    const amount = inHawl(native, currency, tx.hawlKey, tx.date);
-    add(tx.hawlKey, tx, native, currency, amount);
-    if (left.has(tx.hawlKey)) left.set(tx.hawlKey, left.get(tx.hawlKey) - amount);
+    const part = { accountId: tx.accountId, date: tx.date, native, currency, settled: null, over: 0 };
+    if (h.left) {
+      const { used, settled } = settle(native, currency, h.left, order, settings, creditDate(h, tx.date));
+      part.settled = settled;
+      part.over = native - used;
+    }
+    h.parts.push(part);
   }
-  const open = openHawl(state);
-  const openKey = open && !left.has(open.key) ? open.key : null;
   for (const tx of untagged) {
     const currency = txCurrency(state, tx, currencies);
     let rest = Number(tx.amount) || 0; // in the payment's currency
     let last = null;
-    for (const r of records) {
+    for (const h of saved) {
       if (rest <= 0) break;
-      const start = isValidISO(r.hawlStart) ? r.hawlStart : addDays(r.hawlEnd, -PAYMENT_LOOKBACK_DAYS);
-      const due = left.get(r.hawlEnd);
-      if (!(due > 0) || tx.date <= start) continue;
-      const dueHere = convert(due, currencyOf(r.hawlEnd), currency, settings, tx.date); // flow rule
-      const part = Math.min(rest, dueHere);
-      // Settling all that is left pays it exactly: no rounding remainder stays on the hawl.
-      const amount = part === dueHere ? due : Math.min(due, inHawl(part, currency, r.hawlEnd, tx.date));
-      add(r.hawlEnd, tx, part, currency, amount);
-      left.set(r.hawlEnd, due - amount);
-      rest -= part;
-      last = r.hawlEnd;
+      if (!owesAny(h.left) || tx.date <= h.start) continue;
+      const { used, settled } = settle(rest, currency, h.left, order, settings, creditDate(h, tx.date));
+      h.parts.push({ accountId: tx.accountId, date: tx.date, native: used, currency, settled, over: 0 });
+      rest -= used;
+      last = h;
     }
-    let key = null;
-    if (rest > 0 && openKey && tx.date > open.start) key = openKey;
-    else if (rest > 0 && last) key = last;
-    if (key) add(key, tx, rest, currency, inHawl(rest, currency, key, tx.date));
+    if (!(rest > 0)) continue;
+    const target = openKey && tx.date > open.start ? hawlOf(openKey) : last;
+    if (!target) continue;
+    // a saved hawl keeps what is left over as an overpayment; the open hawl settles it once its dues are assessed
+    target.parts.push({
+      accountId: tx.accountId, date: tx.date, native: rest, currency,
+      settled: target.left ? new Map() : null, over: target.left ? rest : 0,
+    });
+  }
+  return hawls;
+}
+
+/**
+ * A copy of a collecting hawl (the open hawl, or any hawl key without a record) settled against `dues` ({ code:
+ * native } or Map), with its payments credited at the later of their date and `valuationDate` (null: their own date),
+ * oldest first. With no dues every payment is an overpayment. A missing hawl is treated as one without payments.
+ */
+function settleCollected(h, key, dues, valuationDate, settings) {
+  const base = baseCurrency(settings);
+  const order = settleOrder(base);
+  const duesMap = dues instanceof Map ? new Map(dues) : new Map(Object.entries(dues || {}));
+  const out = {
+    key, saved: false, currency: base, valuationDate: valuationDate || null, start: null,
+    dues: duesMap, left: new Map(duesMap), parts: [],
+  };
+  const parts = [...(h?.parts || [])].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  for (const p of parts) {
+    const { used, settled } = settle(p.native, p.currency, out.left, order, settings, creditDate(out, p.date));
+    out.parts.push({ ...p, settled, over: p.native - used });
   }
   return out;
 }
 
-/** Sum of the allocated payments of a hawl, in the hawl currency. */
-const paidFrom = (allocation, hawlKey) => (allocation.get(hawlKey) || []).reduce((s, p) => s + p.amount, 0);
-
 /**
- * Zakat paid toward a hawl in the base currency. A hawl in the base currency already has its payments in it; a
- * saved hawl in another currency converts each payment into the base currency at the rate of its own date (flow
- * rule).
+ * Where a settled hawl stands: { paid, remaining } in `into`, remainingBase (base currency) and byCurrency
+ * { [code]: { due, paid, remaining, remainingBase } } (native minor units; base currency first).
+ * paid and remaining value the settled and the still-owed zakat of each currency at the rate of the hawl's
+ * valuation date, like its due, so due = paid + remaining (an overpayment counts at the rate it was credited at).
+ * remainingBase values what is still owed at the rate of asOf (stock rule): what paying the rest takes today.
  */
-function paidInBase(allocation, hawlKey, hawlCurrency, settings) {
+function hawlFigures(h, into, settings, asOf) {
   const base = baseCurrency(settings);
-  if (hawlCurrency === base) return paidFrom(allocation, hawlKey);
-  return (allocation.get(hawlKey) || []).reduce((s, p) => s + convert(p.native, p.currency, base, settings, p.date), 0);
+  const date = h.valuationDate || h.key;
+  const settled = new Map();
+  const over = new Map();
+  let paid = 0;
+  for (const p of h.parts) {
+    if (p.settled) for (const [code, amount] of p.settled) settled.set(code, (settled.get(code) || 0) + amount);
+    if (p.over > 0) {
+      over.set(p.currency, (over.get(p.currency) || 0) + p.over);
+      paid += convert(p.over, p.currency, into, settings, creditDate(h, p.date));
+    }
+  }
+  const byCurrency = {};
+  let remaining = 0;
+  let remainingBase = 0;
+  for (const code of settleOrder(base)) {
+    const due = h.dues?.get(code) || 0;
+    const got = settled.get(code) || 0;
+    const extra = over.get(code) || 0;
+    if (!(due > 0 || got > 0 || extra > 0)) continue;
+    const left = Math.max(0, h.left?.get(code) || 0);
+    // Stock rule: zakat still owed is valued in the base currency at the rate of asOf.
+    const leftBase = toBase(left, code, settings, asOf);
+    byCurrency[code] = { due, paid: got + extra, remaining: left, remainingBase: leftBase };
+    paid += convert(got, code, into, settings, date);
+    remaining += convert(left, code, into, settings, date);
+    remainingBase += leftBase;
+  }
+  return { paid, remaining, remainingBase, byCurrency };
 }
 
 /**
  * Zakat paid for a hawl (its key = its end date), counting payments dated <= asOf: payments tagged
  * with that hawl plus the share of untagged payments it receives (see allocateZakatPayments). In the hawl
- * currency: the record currency for a saved hawl, else the base currency; each payment converted at its own date.
+ * currency (the record currency for a saved hawl, else the base currency), valued like hawlFigures' `paid`. The open
+ * hawl is settled against the dues assessed on its valuation date (min(asOf, its end)).
  */
 export function zakatPaidFor(state, hawlKey, asOf = END_OF_TIME) {
   if (!hawlKey) return 0;
-  return paidFrom(allocateZakatPayments(state, asOf), hawlKey);
+  const settings = state?.settings || {};
+  const h = allocateZakatPayments(state, asOf).get(hawlKey);
+  if (!h) return 0;
+  if (h.saved) return hawlFigures(h, h.currency, settings, asOf).paid;
+  const open = openHawl(state);
+  if (open && open.key === hawlKey) {
+    const valuationDate = minISO(asOf, hawlKey);
+    const { dueByCurrency } = assess(state, valuationDate, hawlKey);
+    return hawlFigures(settleCollected(h, hawlKey, dueByCurrency, valuationDate, settings), baseCurrency(settings), settings, asOf).paid;
+  }
+  // a hawl key with no record: nothing known is owed, so every payment toward it counts as paid at its own date
+  return hawlFigures(settleCollected(h, hawlKey, null, null, settings), baseCurrency(settings), settings, asOf).paid;
 }
 
 // ---------------------------------------------------------------------------
