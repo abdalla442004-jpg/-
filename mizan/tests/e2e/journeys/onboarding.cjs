@@ -1,0 +1,237 @@
+// Onboarding journey: the six-step wizard on a fresh state (validation, back/next keeps the draft, skip, the risk quiz,
+// zakat, the summary and the final dispatches), the demo shortcut, the Saudi riyal flow (needs SPEC 13 domain) and the
+// same wizard inside fake Claude.
+const noJunk = (assert, text, where) => assert.ok(!/(^|[^\p{L}\p{N}_])(undefined|NaN|null)([^\p{L}\p{N}_]|$)/u.test(text), `${where}: found undefined/NaN/null in "${text.slice(0, 200)}"`);
+
+const sel = (name) => `[data-name="${name}"] input`;
+
+async function type(page, h, selector, value) {
+  const el = page.locator(selector).first();
+  await el.fill(String(value));
+  await h.settle(40);
+}
+
+async function onbText(page) { return page.locator('.onboarding').innerText(); }
+
+async function expectOnb(page, text) {
+  await page.waitForFunction((t) => (document.querySelector('.onboarding') || {}).innerText && document.querySelector('.onboarding').innerText.includes(t), text, { timeout: 8000 });
+}
+
+async function next(h, label = 'التالي') { await h.click(label); await h.settle(60); }
+
+async function answerQuiz(page, h, picks) {
+  for (const t of picks) { await h.click(t); await h.settle(30); }
+}
+
+const GROWTH = ['أقل من 30 سنة', 'بعد أكثر من 10 سنين', 'ثابت ومعاه مصادر إضافية', 'أشتري أكتر لأن السعر رخص', 'كبيرة'];
+
+async function freshEgpFlow({ page, h, assert, shotsDir }) {
+  // Welcome
+  assert.equal(await page.locator('h1').first().innerText(), 'أهلًا بيك في ميزان');
+  const welcome = await onbText(page);
+  for (const t of ['سجّل كل جنيه', 'خلّي عندك سيولة تكفيك', 'وزّع الفلوس المركونة على استثمارات حلال', 'بياناتك بتفضل على جهازك']) assert.ok(welcome.includes(t), `welcome has "${t}"`);
+  assert.ok(!welcome.includes('Claude'), 'outside Claude: no Claude copy');
+  assert.equal(await page.locator('.bottom-nav, .app-sidebar').count(), 0, 'onboarding is bare (no nav)');
+  noJunk(assert, welcome, 'welcome');
+  await h.shot('onboarding-1-welcome.png');
+
+  // Step 2: income, validation, draft survives a re-render and back/next
+  await h.click('ابدأ');
+  await expectOnb(page, 'دخلك ومصاريفك');
+  await type(page, h, sel('income'), '١٥٠٠٠');
+  await type(page, h, sel('expenses'), '9000');
+  await type(page, h, sel('payday'), '40');
+  await next(h);
+  await expectOnb(page, 'يوم الراتب لازم يكون بين 1 و31');
+  assert.ok((await onbText(page)).includes('دخلك ومصاريفك'), 'still on step 2 after the error');
+  await type(page, h, sel('payday'), '28');
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await h.settle(120);
+  assert.equal(await page.locator(sel('income')).inputValue(), '15000', 'income survives a re-render');
+  assert.equal(await page.locator(sel('payday')).inputValue(), '28');
+  await h.shot('onboarding-2-income.png', { fullPage: true });
+  await next(h);
+  await expectOnb(page, 'حساباتك');
+
+  // Step 3: accounts (validation, presets, emergency fund, custom)
+  assert.ok((await onbText(page)).includes('لسه مضفتش حساب'), 'empty accounts hint');
+  await h.click('حساب تاني');
+  await next(h);
+  await expectOnb(page, 'اكتب اسم الحساب');
+  await page.locator('input[name^="acc-name-"]').first().fill('جمعية الشغل');
+  await type(page, h, '[data-name^="acc-balance-"] input', '2500');
+  await h.click('كاش');
+  await type(page, h, '[data-account] >> nth=0 >> [data-name^="acc-balance-"] input', '1500');
+  await h.click('حساب توفير إسلامي');
+  await type(page, h, '[data-account] >> nth=1 >> [data-name^="acc-balance-"] input', '50000');
+  const emergencyOn = await page.locator('[data-account] >> nth=1 >> .toggle input').isChecked();
+  assert.equal(emergencyOn, true, 'the savings account is the emergency fund by default');
+  // only one emergency account at a time
+  await page.locator('[data-account] >> nth=0 >> .toggle').click();
+  await h.settle(80);
+  assert.equal(await page.locator('[data-account] >> nth=1 >> .toggle input').isChecked(), false, 'only one emergency account');
+  assert.equal(await page.locator('[data-account] >> nth=0 >> .toggle input').isChecked(), true);
+  await expectOnb(page, '54,000');
+  await h.shot('onboarding-3-accounts.png', { fullPage: true });
+  // removing a custom account
+  await page.locator('[data-account] >> nth=2 >> button[aria-label^="إزالة"]').click();
+  await h.settle(60);
+  assert.equal(await page.locator('[data-account]').count(), 2);
+  await next(h);
+  await expectOnb(page, 'ملفك الاستثماري');
+
+  // Step 4: the risk quiz
+  await next(h, 'السؤال اللي بعده');
+  await h.expectToast('اختار إجابة الأول');
+  await answerQuiz(page, h, GROWTH.slice(0, 2));
+  await expectOnb(page, 'سؤال 3 من 5');
+  await h.click('رجوع');
+  await expectOnb(page, 'سؤال 2 من 5');
+  await next(h, 'السؤال اللي بعده');
+  await answerQuiz(page, h, GROWTH.slice(2));
+  await expectOnb(page, 'نمو');
+  assert.equal(await page.locator('.onboarding .chart-donut svg').count(), 1, 'allocation donut');
+  await h.shot('onboarding-4-risk.png', { fullPage: true });
+  await h.click('متوازن');
+  await expectOnb(page, 'توازن بين الأمان والنمو');
+  await next(h);
+  await expectOnb(page, 'الزكاة');
+
+  // Step 5: zakat
+  await h.click('تاريخ معين');
+  await next(h);
+  await expectOnb(page, 'اختار تاريخ بداية الحول');
+  await h.click('النهارده');
+  await expectOnb(page, 'الحول بيخلص تقريبًا');
+  await h.click('الفضة (595 جرام)');
+  await type(page, h, sel('price'), '78');
+  await h.shot('onboarding-5-zakat.png', { fullPage: true });
+  await next(h);
+
+  // Step 6: summary + final dispatches
+  await expectOnb(page, 'جاهز تبدأ');
+  const summary = await onbText(page);
+  for (const t of ['15,000', '9,000', 'متوازن', 'كاش', 'حساب توفير إسلامي', 'نصاب الفضة']) assert.ok(summary.includes(t), `summary has "${t}"`);
+  noJunk(assert, summary, 'summary');
+  await h.shot('onboarding-6-ready.png', { fullPage: true });
+  assert.equal((await h.state()).meta.onboarded, false, 'nothing is saved before the end');
+  await h.click('شوف لوحة التحكم');
+  await h.waitView('dashboard');
+  const st = await h.state();
+  assert.equal(st.meta.onboarded, true);
+  assert.equal(st.settings.estimatedMonthlyIncome, 1500000);
+  assert.equal(st.settings.estimatedMonthlyExpenses, 900000);
+  assert.equal(st.settings.payday, 28);
+  assert.equal(st.settings.riskProfile, 'balanced');
+  assert.deepEqual(st.settings.riskAnswers, { age: 0, horizon: 3, income: 3, drawdown: 3, experience: 3 });
+  assert.equal(st.settings.nisabBasis, 'silver');
+  assert.equal(st.settings.metalPrices.silver, 7800);
+  assert.ok(/^\d{4}-\d{2}-\d{2}$/.test(st.settings.hawlStartDate), 'hawl starts today');
+  assert.deepEqual(st.accounts.map((a) => [a.name, a.openingBalance, a.isEmergencyFund]), [['كاش', 150000, true], ['حساب توفير إسلامي', 5000000, false]]);
+  await h.expectToast('جاهز');
+}
+
+async function skipFlow({ page, h, assert }) {
+  await h.reset();
+  await page.waitForSelector('.onboarding');
+  await h.click('تخطّي');
+  await expectOnb(page, 'جاهز تبدأ');
+  const text = await onbText(page);
+  assert.ok(text.includes('لسه: تقدر تضبطه من الإعدادات'), 'skipped income shows as todo');
+  noJunk(assert, text, 'skipped summary');
+  await h.click('رجوع');
+  await expectOnb(page, 'الزكاة');
+  await h.click('تخطّي');
+  await h.click('رجوع');
+  await h.click('رجوع');
+  await expectOnb(page, 'ملفك الاستثماري');
+  await h.click('تخطّي');
+  await h.click('تخطّي');
+  await expectOnb(page, 'جاهز تبدأ');
+  await h.click('وزّع فلوسك');
+  await h.waitView('plan');
+  const st = await h.state();
+  assert.equal(st.meta.onboarded, true);
+  assert.equal(st.accounts.length, 0, 'zero accounts is fine');
+  assert.equal(st.settings.estimatedMonthlyIncome, 0);
+}
+
+async function demoFlow({ page, h, assert }) {
+  await h.reset();
+  await page.waitForSelector('.onboarding');
+  await h.click('جرّب ببيانات تجريبية');
+  await h.waitView('dashboard');
+  const st = await h.state();
+  assert.equal(st.meta.onboarded, true);
+  assert.equal(st.meta.demo, true);
+  assert.ok(st.transactions.length > 100, 'demo transactions loaded');
+}
+
+// needs SPEC 13 domain: settings/setBaseCurrency, fx/setRate and the account currency field
+async function sarFlow({ page, h, assert }) {
+  await h.reset();
+  await page.waitForSelector('.onboarding');
+  await h.click('ابدأ');
+  await type(page, h, sel('income'), '20000');
+  // the riyal question appears with an indicative, clearly labelled rate
+  await h.click('عندك فلوس بالريال السعودي كمان؟');
+  await expectOnb(page, '1 ريال = … جنيه');
+  await expectOnb(page, 'تقريبي');
+  assert.equal(await page.locator(sel('rate')).inputValue(), '14.33');
+  await type(page, h, sel('rate'), '0');
+  await next(h);
+  await expectOnb(page, 'اكتب سعر صحيح للريال بالجنيه');
+  await type(page, h, sel('rate'), '14.4');
+  await next(h);
+  await expectOnb(page, 'حساباتك');
+  await h.click('حساب الراجحي (ريال)');
+  assert.equal(await page.locator('[data-account] .currency-switch [aria-checked="true"]').innerText(), 'ر.س');
+  await type(page, h, '[data-account] [data-name^="acc-balance-"] input', '5000');
+  await h.click('كاش');
+  await type(page, h, '[data-account] >> nth=0 >> [data-name^="acc-balance-"] input', '1000');
+  // base equivalent: 5,000 SAR x 14.4 + 1,000 EGP = 73,000
+  await expectOnb(page, '73,000');
+  await h.shot('onboarding-sar-accounts.png', { fullPage: true });
+  await next(h);
+  await h.click('تخطّي');
+  await h.click('تخطّي');
+  await expectOnb(page, 'جاهز تبدأ');
+  assert.ok((await onbText(page)).includes('1 ريال = 14.4 جنيه'));
+  await h.click('شوف لوحة التحكم');
+  await h.waitView('dashboard');
+  const st = await h.state();
+  assert.equal(st.settings.currency, 'EGP');
+  assert.ok(st.settings.fxRates.some((r) => r.currency === 'SAR' && r.rate === 14.4), 'rate saved');
+  const sar = st.accounts.find((a) => a.name === 'حساب الراجحي (ريال)');
+  assert.equal(sar.currency, 'SAR');
+  assert.equal(sar.openingBalance, 500000);
+  await h.goto('accounts');
+  await h.expectText('ر.س');
+}
+
+async function claudeFlow({ openApp, assert }) {
+  const app = await openApp({ claude: true });
+  const { page, h } = app;
+  await page.waitForSelector('.onboarding');
+  const text = await onbText(page);
+  assert.ok(text.includes('محفوظة في حسابك على Claude'), 'storage copy inside Claude');
+  assert.ok(text.includes('أي محادثة'), 'mentions recording from any chat');
+  assert.ok(!text.includes('بتفضل على جهازك'));
+  await h.click('ابدأ');
+  for (let i = 0; i < 4; i++) await h.click('تخطّي');
+  await expectOnb(page, 'جاهز تبدأ');
+  await h.click('شوف لوحة التحكم');
+  await h.waitView('dashboard');
+  assert.equal((await h.state()).meta.onboarded, true);
+}
+
+module.exports = {
+  name: 'onboarding',
+  async run(ctx) {
+    await freshEgpFlow(ctx);
+    await skipFlow(ctx);
+    await demoFlow(ctx);
+    await claudeFlow(ctx);
+    await sarFlow(ctx); // needs SPEC 13 domain
+  },
+};

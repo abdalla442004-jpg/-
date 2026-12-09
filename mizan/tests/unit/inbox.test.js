@@ -1,272 +1,590 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createInboxProcessor, INBOX_ACTIONS } from '../../src/claude/inbox.js';
+import {
+  createInboxProcessor, inboxMarker, INBOX_ACTIONS, INBOX_SETTINGS_KEYS, INBOX_LIMITS, INBOX_CLAIM_TTL_MS,
+} from '../../src/claude/inbox.js';
 import { createStore } from '../../src/state/store.js';
 import { createMemoryStorage } from '../../src/data/storage.js';
 import { createEmptyState, makeAccount } from '../../src/core/schema.js';
 import { makeSeqUid } from '../../src/core/ids.js';
+import { createFakeDb } from './_fakedb.js';
 
 const TODAY = '2026-12-09';
-const NOW = `${TODAY}T10:00:00.000Z`;
+const T0 = Date.parse(`${TODAY}T10:00:00.000Z`);
 const UID = 'u1';
-const PATH = `data/users/${UID}/lists/inbox`;
-const flush = () => new Promise((r) => setTimeout(r, 0));
+const INBOX = `data/users/${UID}/lists/inbox`;
+const ARABIC = /[؀-ۿ]/;
+const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
-// ---- minimal in-memory db: collection where/get/onSnapshot, doc update/delete ----
-function makeDb(initial = []) {
-  const docs = new Map(initial.map((d) => [d.id, structuredClone(d)]));
-  const listeners = new Set();
-  const db = {
-    updates: [], failUpdates: 0, deletes: [],
-    docs,
-    collection(path) {
-      assert.equal(path, PATH);
-      const filter = [];
-      const query = {
-        where(f, op, v) { assert.equal(op, '=='); filter.push([f, v]); return query; },
-        run() {
-          return [...docs.values()].filter((d) => filter.every(([f, v]) => d[f] === v))
-            .map((d) => snapDoc(d));
-        },
-        async get() { return Object.freeze({ docs: query.run(), empty: false }); },
-        onSnapshot(cb) {
-          const l = { cb, run: query.run };
-          listeners.add(l);
-          cb(Object.freeze({ docs: l.run(), metadata: { fromCache: false, hasPendingWrites: false } }));
-          return () => listeners.delete(l);
-        },
-      };
-      return query;
-    },
-    doc(path) {
-      const id = path.slice(PATH.length + 1);
-      return {
-        async update(patch) {
-          if (db.failUpdates > 0) { db.failUpdates -= 1; throw new Error('boom'); }
-          db.updates.push({ id, patch });
-          docs.set(id, { ...docs.get(id), ...structuredClone(patch) });
-          db.emit();
-        },
-        async delete() { db.deletes.push(id); docs.delete(id); },
-      };
-    },
-    emit() { for (const l of listeners) l.cb(Object.freeze({ docs: l.run(), metadata: { fromCache: false, hasPendingWrites: false } })); },
-    add(d) { docs.set(d.id, structuredClone(d)); db.emit(); },
-  };
-  return db;
+async function waitFor(pred, what, ms = 3000) {
+  const end = Date.now() + ms;
+  while (!pred()) {
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await sleep(3);
+  }
 }
-const snapDoc = (d) => Object.freeze({ id: d.id, exists: true, data: () => structuredClone(d), metadata: { fromCache: false, hasPendingWrites: false } });
 
-const pending = (id, createdAt, action, note = '') => ({ id, createdAt, source: 'claude', note, status: 'pending', action });
-const addTx = (amount = 5000) => ({ type: 'tx/add', payload: { tx: { type: 'expense', amount, accountId: 'acc_cash', categoryId: 'exp_food', date: TODAY } } });
+/** One clock for the store and the processors of a "device"; advance() lets claims expire without waiting. */
+function makeClock(start = T0) {
+  const clock = { t: start, now: () => new Date(clock.t).toISOString(), advance(ms) { clock.t += ms; } };
+  return clock;
+}
 
-async function makeStore({ readOnly = false } = {}) {
-  const env = { uid: makeSeqUid('s'), now: () => NOW, today: () => TODAY };
-  const seed = createEmptyState({ uid: makeSeqUid('seed'), now: NOW, today: TODAY });
-  seed.accounts.push(makeAccount({ id: 'acc_cash', name: 'كاش', type: 'cash', openingBalance: 100000, openingDate: '2026-01-01' }, env));
-  const storage = createMemoryStorage(seed, { now: () => NOW });
-  if (readOnly) storage.degraded = true;
-  const store = createStore({ storage, env, saveDelayMs: 10 });
+function seedState() {
+  const at = new Date(T0).toISOString();
+  const env = { uid: makeSeqUid('seed'), now: () => at, today: () => TODAY };
+  const s = createEmptyState({ uid: makeSeqUid('seed0'), now: at, today: TODAY });
+  s.accounts.push(makeAccount({ id: 'acc_cash', name: 'كاش', type: 'cash', openingBalance: 100000, openingDate: '2026-01-01' }, env));
+  return s;
+}
+
+const memStorage = (clock = makeClock()) => createMemoryStorage(seedState(), { now: clock.now });
+
+/** Saves fail while `ctl.failing` is true (quota, network...). Turn it on after the store's first save (init). */
+function failingSaves(storage, ctl) {
+  const realSave = storage.save.bind(storage);
+  storage.save = async (state) => {
+    if (ctl.failing) throw new Error('المساحة المتاحة خلصت');
+    return realSave(state);
+  };
+  return storage;
+}
+
+let storeSeq = 0;
+async function openStore(t, storage, clock = makeClock()) {
+  storeSeq += 1;
+  const env = { uid: makeSeqUid(`s${storeSeq}_`), now: clock.now, today: () => TODAY };
+  const store = createStore({ storage, env, saveDelayMs: 5 });
   await store.init();
+  await store.flush(); // start from a saved state (init may schedule a first save)
+  t.after(() => store.dispose());
   return store;
 }
 
-function setup(store, items, opts = {}) {
-  const db = makeDb(items);
+function startProcessor(t, db, store, opts = {}) {
   const batches = [];
-  const proc = createInboxProcessor({ db, uid: UID, store, onApplied: (b) => batches.push(b), now: () => NOW, retryDelayMs: 20, ...opts });
-  return { db, proc, batches };
+  const proc = createInboxProcessor({ db, uid: UID, store, onApplied: (b) => batches.push(b), retryDelayMs: 10, ...opts });
+  proc.start();
+  t.after(() => proc.stop());
+  return { proc, batches };
 }
 
-test('applies a valid tx/add, marks it applied with resultId', async () => {
-  const store = await makeStore();
-  const { db, proc, batches } = setup(store, [pending('p1', '2026-12-09T09:00:00Z', addTx(), 'قهوة')]);
-  proc.start();
-  const r = await proc.processNow();
-  assert.deepEqual(r, { applied: 1, rejected: 0 });
-  assert.equal(store.getState().transactions.length, 1);
-  const txId = store.getState().transactions[0].id;
-  const upd = db.updates.find((u) => u.id === 'p1');
-  assert.equal(upd.patch.status, 'applied');
-  assert.equal(upd.patch.resultId, txId);
-  assert.equal(upd.patch.error, null);
-  assert.equal(upd.patch.appliedAt, NOW);
+const pendingDoc = (createdAt, action, note = '') => ({ createdAt, source: 'claude', note, status: 'pending', action });
+const expense = (amount, extra = {}) => ({ type: 'expense', amount, accountId: 'acc_cash', categoryId: 'exp_food', date: TODAY, ...extra });
+const addTx = (amount, extra) => ({ type: 'tx/add', payload: { tx: expense(amount, extra) } });
+const at = (sec) => `${TODAY}T09:00:${String(sec).padStart(2, '0')}Z`;
+const docOf = (fake, id) => fake.dump(INBOX)[`${INBOX}/${id}`];
+const amounts = (store) => store.getState().transactions.map((x) => x.amount).sort((a, b) => a - b);
+const hashOf = (id, data) => inboxMarker(id, data).slice(`claude:${id}:`.length);
+
+// ---------------------------------------------------------------------------
+// The happy path
+// ---------------------------------------------------------------------------
+
+test('applies a request, saves it, and only then marks it applied (resultId, marker tag, undoable batch)', async (t) => {
+  const fake = createFakeDb();
+  const req = pendingDoc(at(0), addTx(2500), 'قهوة');
+  fake.seed(`${INBOX}/r1`, req);
+  const storage = memStorage();
+  const store = await openStore(t, storage);
+  const seen = [];
+  const { proc, batches } = startProcessor(t, fake.db, store, {
+    onApplied: (b) => { batches.push(b); seen.push({ status: docOf(fake, 'r1').status, saved: storage.load() }); },
+  });
+  await waitFor(() => docOf(fake, 'r1').status === 'applied', 'applied');
+
+  const [tx] = store.getState().transactions;
+  assert.equal(tx.amount, 2500);
+  assert.ok(tx.tags.includes(inboxMarker('r1', req)), 'the tx carries the request marker');
+  const doc = docOf(fake, 'r1');
+  assert.equal(doc.resultId, tx.id);
+  assert.equal(doc.error, null);
+  assert.equal(doc.appliedHash, hashOf('r1', req));
+  assert.ok(doc.appliedBy && doc.appliedAt);
+  // when the batch is reported the state is already saved and the doc is not final yet
+  assert.equal(seen[0].status, 'claimed');
+  assert.equal((await seen[0].saved).transactions.length, 1);
   assert.equal(batches.length, 1);
-  assert.deepEqual(batches[0].applied, [{ id: 'p1', note: 'قهوة', action: 'tx/add', resultId: txId }]);
+  assert.deepEqual(batches[0].applied, [{ id: 'r1', note: 'قهوة', action: 'tx/add', resultId: tx.id }]);
+  assert.deepEqual(batches[0].recovered, []);
   assert.equal(batches[0].dispatched, 1);
-  proc.stop();
+  assert.equal(batches[0].undoable, true);
+  assert.deepEqual(proc.handled(), ['r1']);
+  await proc.processNow(); // joins the run in progress, if any
+  assert.deepEqual(await proc.processNow(), { applied: 0, rejected: 0 });
+  assert.equal(store.getState().transactions.length, 1);
 });
 
-test('rejects an invalid payload with the Arabic validation error', async () => {
-  const store = await makeStore();
-  const bad = { type: 'tx/add', payload: { tx: { type: 'expense', amount: -5, accountId: 'acc_cash', date: TODAY } } };
-  const { db, proc, batches } = setup(store, [pending('p1', '2026-12-09T09:00:00Z', bad)]);
-  proc.start();
-  const r = await proc.processNow();
-  assert.deepEqual(r, { applied: 0, rejected: 1 });
+test('exports the whitelist, the settings keys and the limits', () => {
+  assert.ok(INBOX_ACTIONS.includes('tx/add') && INBOX_ACTIONS.includes('fx/setRate'));
+  for (const type of ['state/replace', 'state/reset', 'account/delete', 'category/delete']) assert.ok(!INBOX_ACTIONS.includes(type), type);
+  assert.deepEqual(INBOX_SETTINGS_KEYS, ['metalPrices', 'metalPricesUpdatedAt']);
+  assert.deepEqual({ ...INBOX_LIMITS }, { maxRequestBytes: 16384, maxTextLength: 500, maxListLength: 120 });
+  assert.equal(INBOX_CLAIM_TTL_MS, 120000);
+  assert.match(inboxMarker('r1', pendingDoc(at(0), addTx(1))), /^claude:r1:[0-9a-z]+$/);
+});
+
+// ---------------------------------------------------------------------------
+// Critical: applied means saved; never applied twice across sessions
+// ---------------------------------------------------------------------------
+
+test('never marks a request applied while the save fails; confirms it once the save works', async (t) => {
+  const fake = createFakeDb();
+  fake.seed(`${INBOX}/r1`, pendingDoc(at(0), addTx(7500), 'بنزين'));
+  const ctl = { failing: false };
+  const storage = failingSaves(memStorage(), ctl);
+  const store = await openStore(t, storage);
+  ctl.failing = true;
+  const { batches } = startProcessor(t, fake.db, store);
+  await waitFor(() => store.getState().transactions.length === 1, 'dispatch');
+  await sleep(60); // several retries, all failing
+  assert.equal(docOf(fake, 'r1').status, 'claimed');
+  assert.equal(batches.length, 0, 'nothing is reported while unsaved');
+  assert.ok(store.status().error);
+
+  ctl.failing = false;
+  await waitFor(() => docOf(fake, 'r1').status === 'applied', 'applied after the save');
+  assert.deepEqual((await storage.load()).transactions.map((x) => x.amount), [7500]);
+  assert.deepEqual(amounts(store), [7500]);
+  assert.equal(batches.length, 1);
+  assert.deepEqual(batches[0].recovered.map((e) => e.id), ['r1']); // dispatched by an earlier batch: no undo offered
+  assert.equal(batches[0].dispatched, 0);
+});
+
+test('the next session confirms a saved request whose status was never written, without applying it again', async (t) => {
+  const clock = makeClock();
+  const fake = createFakeDb();
+  const req = pendingDoc(at(0), addTx(12000), 'كهربا');
+  fake.seed(`${INBOX}/r1`, req);
+  const storage = memStorage(clock);
+
+  // session 1: saved, then the page closes before the status write
+  const store1 = await openStore(t, storage, clock);
+  let saved1 = false;
+  const p1 = createInboxProcessor({ db: fake.db, uid: UID, store: store1, now: clock.now, onApplied: () => { saved1 = true; p1.stop(); } });
+  p1.start();
+  t.after(() => p1.stop());
+  await waitFor(() => saved1, 'session 1 saved');
+  await sleep(20);
+  assert.equal(docOf(fake, 'r1').status, 'claimed');
+  store1.dispose();
+
+  // session 2 (another page), after the old claim expired
+  clock.advance(INBOX_CLAIM_TTL_MS + 1000);
+  const store2 = await openStore(t, storage, clock);
+  assert.deepEqual(amounts(store2), [12000]);
+  const { batches } = startProcessor(t, fake.connect().db, store2, { now: clock.now });
+  await waitFor(() => docOf(fake, 'r1').status === 'applied', 'applied by session 2');
+  assert.deepEqual(amounts(store2), [12000], 'not applied twice');
+  assert.equal(docOf(fake, 'r1').resultId, store2.getState().transactions[0].id);
+  assert.deepEqual(batches[0].applied, []);
+  assert.deepEqual(batches[0].recovered.map((e) => e.id), ['r1']);
+});
+
+test('the next session applies a claimed request whose change was never saved, exactly once', async (t) => {
+  const clock = makeClock();
+  const fake = createFakeDb();
+  fake.seed(`${INBOX}/r1`, pendingDoc(at(0), addTx(5000)));
+  const ctl = { failing: false };
+  const storage = failingSaves(memStorage(clock), ctl);
+  const store1 = await openStore(t, storage, clock);
+  ctl.failing = true;
+  const s1 = startProcessor(t, fake.db, store1, { now: clock.now });
+  await waitFor(() => store1.getState().transactions.length === 1, 'session 1 dispatch');
+  await sleep(20);
+  s1.proc.stop();
+  store1.dispose(); // closed with the change unsaved
+  assert.equal(docOf(fake, 'r1').status, 'claimed');
+
+  ctl.failing = false;
+  clock.advance(INBOX_CLAIM_TTL_MS + 1000);
+  const store2 = await openStore(t, storage, clock);
+  assert.deepEqual(amounts(store2), []);
+  const { batches } = startProcessor(t, fake.connect().db, store2, { now: clock.now });
+  await waitFor(() => docOf(fake, 'r1').status === 'applied', 'applied by session 2');
+  assert.deepEqual(amounts(store2), [5000]);
+  assert.deepEqual((await storage.load()).transactions.map((x) => x.amount), [5000]);
+  assert.equal(batches[0].applied.length, 1);
+});
+
+test('a taken-over add without a marker is recognized by its fields (no duplicate account)', async (t) => {
+  const clock = makeClock();
+  const fake = createFakeDb();
+  const req = pendingDoc(at(0), { type: 'account/add', payload: { account: { name: 'بنك مصر', type: 'bank', openingBalance: 250000, openingDate: '2026-01-01' } } });
+  fake.seed(`${INBOX}/a1`, req);
+  const storage = memStorage(clock);
+  const store1 = await openStore(t, storage, clock);
+  let saved1 = false;
+  const p1 = createInboxProcessor({ db: fake.db, uid: UID, store: store1, now: clock.now, onApplied: () => { saved1 = true; p1.stop(); } });
+  p1.start();
+  t.after(() => p1.stop());
+  await waitFor(() => saved1, 'session 1 saved');
+  store1.dispose();
+
+  clock.advance(INBOX_CLAIM_TTL_MS + 1000);
+  const store2 = await openStore(t, storage, clock);
+  startProcessor(t, fake.connect().db, store2, { now: clock.now });
+  await waitFor(() => docOf(fake, 'a1').status === 'applied', 'applied by session 2');
+  const banks = store2.getState().accounts.filter((a) => a.name === 'بنك مصر');
+  assert.equal(banks.length, 1);
+  assert.equal(docOf(fake, 'a1').resultId, banks[0].id);
+});
+
+// ---------------------------------------------------------------------------
+// Major: claims between devices
+// ---------------------------------------------------------------------------
+
+test("another device's live claim is left alone until it expires, then taken over", async (t) => {
+  const fake = createFakeDb();
+  fake.seed(`${INBOX}/r1`, {
+    ...pendingDoc(at(0), addTx(3000)), status: 'claimed', claimedBy: 'phone:x', claimToken: 'tok', claimedAt: new Date().toISOString(),
+  });
+  const store = await openStore(t, memStorage());
+  const { batches } = startProcessor(t, fake.db, store, { claimTtlMs: 150 });
+  await sleep(60);
   assert.equal(store.getState().transactions.length, 0);
-  const patch = db.updates[0].patch;
-  assert.equal(patch.status, 'rejected');
-  assert.ok(/[؀-ۿ]/.test(patch.error));
-  assert.equal(patch.resultId, null);
-  assert.equal(batches[0].rejected[0].id, 'p1');
-  proc.stop();
+  assert.equal(docOf(fake, 'r1').claimedBy, 'phone:x');
+  await waitFor(() => docOf(fake, 'r1').status === 'applied', 'takeover after expiry');
+  assert.deepEqual(amounts(store), [3000]);
+  assert.equal(batches[0].applied.length, 1);
 });
 
-test('rejects non-whitelisted types and settings/update with other keys without dispatching', async () => {
-  const store = await makeStore();
+test('two devices racing for the same requests apply each of them exactly once', async (t) => {
+  const fake = createFakeDb();
+  fake.latency = 4;
+  const phone = fake.connect();
+  const claude = fake.connect();
+  const laptopStore = await openStore(t, memStorage());
+  const phoneStore = await openStore(t, memStorage());
+  startProcessor(t, fake.db, laptopStore, { deviceId: 'laptop' });
+  startProcessor(t, phone.db, phoneStore, { deviceId: 'phone' });
+  await sleep(40);
+  const delays = [0, 2, 4, 6, 9, 14];
+  for (const [i, delay] of delays.entries()) {
+    phone.setDeliveryDelay(delay);
+    await claude.db.doc(`${INBOX}/r${i}`).set(pendingDoc(at(i), addTx(1000 + i)));
+    await waitFor(() => docOf(fake, `r${i}`).status === 'applied', `r${i} applied`);
+    await sleep(40); // a second (wrong) apply would land meanwhile
+  }
+  assert.deepEqual([...amounts(laptopStore), ...amounts(phoneStore)].sort((a, b) => a - b), delays.map((_, i) => 1000 + i));
+});
+
+test('claims of changes waiting for a save stay alive, so another device does not take them over', async (t) => {
+  const fake = createFakeDb();
+  const phone = fake.connect();
+  fake.seed(`${INBOX}/r1`, pendingDoc(at(0), addTx(1500)));
+  const ctl = { failing: false };
+  const laptopStore = await openStore(t, failingSaves(memStorage(), ctl));
+  ctl.failing = true;
+  startProcessor(t, fake.db, laptopStore, { claimTtlMs: 400 });
+  await waitFor(() => laptopStore.getState().transactions.length === 1, 'laptop dispatch');
+  const phoneStore = await openStore(t, memStorage());
+  startProcessor(t, phone.db, phoneStore, { claimTtlMs: 400 });
+  await sleep(1000); // two and a half claim lifetimes
+  assert.equal(phoneStore.getState().transactions.length, 0, 'the phone did not take over');
+  assert.equal(docOf(fake, 'r1').status, 'claimed');
+  ctl.failing = false;
+  await waitFor(() => docOf(fake, 'r1').status === 'applied', 'applied by the laptop');
+  assert.deepEqual(amounts(laptopStore), [1500]);
+  assert.deepEqual(amounts(phoneStore), []);
+});
+
+// ---------------------------------------------------------------------------
+// Major: cached data, size limits, batches and undo
+// ---------------------------------------------------------------------------
+
+test('cached snapshots and cached reads never lead to an apply', async (t) => {
+  const fake = createFakeDb();
+  fake.seed(`${INBOX}/r1`, pendingDoc(at(0), addTx(4000)));
+  fake.captureCache();
+  fake.setFromCache(true);
+  const store = await openStore(t, memStorage());
+  const { proc } = startProcessor(t, fake.db, store);
+  await sleep(40);
+  await proc.processNow();
+  assert.equal(store.getState().transactions.length, 0);
+  assert.equal(docOf(fake, 'r1').status, 'pending');
+
+  fake.setFromCache(false); // the server answers again
+  fake.remoteSet(`${INBOX}/r2`, pendingDoc(at(1), addTx(4100)));
+  await waitFor(() => docOf(fake, 'r1').status === 'applied' && docOf(fake, 'r2').status === 'applied', 'both applied');
+  assert.deepEqual(amounts(store), [4000, 4100]);
+});
+
+test('oversized requests are rejected with a clear Arabic reason and never dispatched', async (t) => {
+  const fake = createFakeDb();
+  const prices = Array.from({ length: INBOX_LIMITS.maxListLength + 1 }, (_, i) => ({ date: TODAY, price: i + 1 }));
+  fake.seed(`${INBOX}/long`, pendingDoc(at(1), addTx(100, { note: 'ن'.repeat(INBOX_LIMITS.maxTextLength + 1) })));
+  fake.seed(`${INBOX}/list`, pendingDoc(at(2), { type: 'holding/add', payload: { holding: { name: 'ذهب', assetClass: 'gold', price: 1, prices } } }));
+  const junk = Array.from({ length: 100 }, () => 'x'.repeat(200));
+  fake.seed(`${INBOX}/huge`, pendingDoc(at(3), { type: 'budget/set', payload: { month: 'default', categoryId: 'exp_food', amount: 1, junk } }));
+  const store = await openStore(t, memStorage());
   let dispatched = 0;
-  const spy = { ...store, dispatch: (a) => { dispatched += 1; return store.dispatch(a); }, status: store.status, getState: store.getState };
-  const items = [
-    pending('a', '2026-12-09T09:00:01Z', { type: 'state/reset', payload: {} }),
-    pending('b', '2026-12-09T09:00:02Z', { type: 'settings/update', payload: { patch: { theme: 'dark' } } }),
-    pending('c', '2026-12-09T09:00:03Z', { type: 'settings/update', payload: { patch: { metalPrices: { gold24: 1 }, zakatJewelry: true } } }),
-    pending('d', '2026-12-09T09:00:04Z', { type: 'tx/add' }),
-    pending('e', '2026-12-09T09:00:05Z', null),
-    pending('f', '2026-12-09T09:00:06Z', { type: 'category/delete', payload: { id: 'x' } }),
-  ];
-  const { db, proc } = setup(spy, items);
-  proc.start();
-  const r = await proc.processNow();
-  assert.deepEqual(r, { applied: 0, rejected: 6 });
-  assert.equal(dispatched, 1); // only 'd' (tx/add without payload) reaches dispatch and is rejected by the reducer
-  assert.ok(db.updates.every((u) => u.patch.status === 'rejected' && /[؀-ۿ]/.test(u.patch.error)));
-  assert.ok(!INBOX_ACTIONS.includes('state/replace'));
-  proc.stop();
+  const spy = { ...store, dispatch: (a) => { dispatched += 1; return store.dispatch(a); } };
+  startProcessor(t, fake.db, spy);
+  await waitFor(() => ['long', 'list', 'huge'].every((id) => docOf(fake, id).status === 'rejected'), 'rejections');
+  assert.equal(dispatched, 0);
+  assert.match(docOf(fake, 'long').error, /500/);
+  assert.match(docOf(fake, 'list').error, /120/);
+  assert.match(docOf(fake, 'huge').error, /16/);
+  for (const id of ['long', 'list', 'huge']) assert.match(docOf(fake, id).error, ARABIC);
 });
 
-test('settings/update with metal prices only is applied', async () => {
-  const store = await makeStore();
-  const patch = { metalPrices: { gold24: 400000 } };
-  const { db, proc } = setup(store, [pending('m', '2026-12-09T09:00:00Z', { type: 'settings/update', payload: { patch } })]);
-  proc.start();
-  assert.deepEqual(await proc.processNow(), { applied: 1, rejected: 0 });
-  assert.equal(store.getState().settings.metalPrices.gold24, 400000);
-  assert.equal(db.updates[0].patch.status, 'applied');
-  proc.stop();
+test('a batch is dispatched in one piece: undo() removes exactly it, and refuses once the user acted', async (t) => {
+  const fake = createFakeDb();
+  fake.latency = 3;
+  fake.seed(`${INBOX}/r1`, pendingDoc(at(1), addTx(1111)));
+  fake.seed(`${INBOX}/r2`, pendingDoc(at(2), addTx(2222)));
+  const store = await openStore(t, memStorage());
+  let typed = false; // the user adds an expense while the requests are being claimed
+  fake.hook(({ op, path }) => {
+    if (!typed && op === 'update' && path.includes('/inbox/')) {
+      typed = true;
+      store.dispatch({ type: 'tx/add', tx: expense(9999, { note: 'user' }) });
+    }
+  });
+  const { batches } = startProcessor(t, fake.db, store);
+  await waitFor(() => batches.length === 1, 'first batch');
+  assert.equal(batches[0].dispatched, 2);
+  assert.deepEqual(amounts(store), [1111, 2222, 9999]);
+  assert.equal(batches[0].undoable, true);
+  assert.equal(batches[0].undo(), true);
+  assert.deepEqual(amounts(store), [9999]);
+
+  fake.remoteSet(`${INBOX}/r3`, pendingDoc(at(3), addTx(3333)));
+  await waitFor(() => batches.length === 2, 'second batch');
+  store.dispatch({ type: 'tx/add', tx: expense(4444) }); // a user action before the toast's undo
+  assert.equal(batches[1].undoable, false);
+  assert.equal(batches[1].undo(), false);
+  assert.deepEqual(amounts(store), [3333, 4444, 9999]);
 });
 
-test('processes in createdAt order', async () => {
-  const store = await makeStore();
-  const items = [
-    pending('z', '2026-12-09T09:00:03Z', addTx(300)),
-    pending('x', '2026-12-09T09:00:01Z', addTx(100)),
-    pending('y', '2026-12-09T09:00:02Z', addTx(200)),
-  ];
-  const { db, proc } = setup(store, items);
-  proc.start();
-  await proc.processNow();
-  assert.deepEqual(db.updates.map((u) => u.id), ['x', 'y', 'z']);
-  assert.deepEqual(store.getState().transactions.map((t) => t.amount).sort(), [100, 200, 300]);
-  proc.stop();
+test('processes in createdAt order; requests without a valid date go last', async (t) => {
+  const fake = createFakeDb();
+  fake.seed(`${INBOX}/z`, pendingDoc(at(3), addTx(300)));
+  fake.seed(`${INBOX}/a0`, { ...pendingDoc(null, addTx(900)), createdAt: null });
+  fake.seed(`${INBOX}/x`, pendingDoc(at(1), addTx(100)));
+  fake.seed(`${INBOX}/m`, pendingDoc('not a date', addTx(800)));
+  fake.seed(`${INBOX}/y`, pendingDoc(at(2), addTx(200)));
+  const store = await openStore(t, memStorage());
+  const order = [];
+  const spy = { ...store, dispatch: (a) => { order.push(a.tx.amount); return store.dispatch(a); } };
+  startProcessor(t, fake.db, spy);
+  await waitFor(() => order.length === 5, 'all dispatched');
+  assert.deepEqual(order, [100, 200, 300, 900, 800]); // undated ones by id: a0 then m
 });
 
-test('waits while the store is read-only or stale and processes afterwards', async () => {
-  const store = await makeStore();
-  const fake = { ...store };
-  let st = { kind: 'saved', readOnly: true, stale: false };
-  fake.status = () => st;
-  fake.dispatch = (a) => store.dispatch(a);
-  const { db, proc } = setup(fake, [pending('p1', '2026-12-09T09:00:00Z', addTx())]);
-  proc.start();
-  assert.deepEqual(await proc.processNow(), { applied: 0, rejected: 0 });
+// ---------------------------------------------------------------------------
+// Validation
+// ---------------------------------------------------------------------------
+
+test('refuses actions outside the whitelist and settings other than metal prices; reducer errors come back in Arabic', async (t) => {
+  const fake = createFakeDb();
+  const items = {
+    a: { type: 'state/reset', payload: {} },
+    b: { type: 'settings/update', payload: { patch: { theme: 'dark' } } },
+    c: { type: 'settings/update', payload: { patch: { metalPrices: { gold24: 1 }, zakatJewelry: true } } },
+    d: { type: 'tx/add' },
+    e: null,
+    f: { type: 'category/delete', payload: { id: 'x' } },
+    g: { type: 'tx/add', payload: { tx: expense(-5) } },
+    h: { type: 'settings/update', payload: { patch: { metalPrices: { gold24: 1 } }, state: {} } },
+  };
+  Object.entries(items).forEach(([id, action], i) => fake.seed(`${INBOX}/${id}`, pendingDoc(at(i), action)));
+  const store = await openStore(t, memStorage());
+  const tried = [];
+  const spy = { ...store, dispatch: (a) => { tried.push(a.type); return store.dispatch(a); } };
+  const { batches } = startProcessor(t, fake.db, spy);
+  await waitFor(() => Object.keys(items).every((id) => docOf(fake, id).status === 'rejected'), 'all rejected');
+  assert.deepEqual(tried, ['tx/add', 'tx/add']); // only d and g reach the reducer
+  for (const id of Object.keys(items)) {
+    assert.match(docOf(fake, id).error, ARABIC, id);
+    assert.equal(docOf(fake, id).resultId, null);
+  }
   assert.equal(store.getState().transactions.length, 0);
-  st = { kind: 'error', readOnly: false, stale: true };
-  assert.deepEqual(await proc.processNow(), { applied: 0, rejected: 0 });
-  st = { kind: 'loading', readOnly: false, stale: false };
-  assert.deepEqual(await proc.processNow(), { applied: 0, rejected: 0 });
-  assert.equal(db.updates.length, 0);
+  assert.equal(batches.reduce((n, b) => n + b.rejected.length, 0), 8);
+});
+
+test('settings/update with metal prices only is applied', async (t) => {
+  const fake = createFakeDb();
+  fake.seed(`${INBOX}/m`, pendingDoc(at(0), { type: 'settings/update', payload: { patch: { metalPrices: { gold24: 400000 } } } }));
+  const store = await openStore(t, memStorage());
+  startProcessor(t, fake.db, store);
+  await waitFor(() => docOf(fake, 'm').status === 'applied', 'applied');
+  assert.equal(store.getState().settings.metalPrices.gold24, 400000);
+});
+
+test('tx/update keeps user tags, drops forged markers and adds its own; tx/delete removes the tx', async (t) => {
+  const fake = createFakeDb();
+  const store = await openStore(t, memStorage());
+  store.dispatch({ type: 'tx/add', tx: expense(100, { tags: ['work'] }) });
+  store.dispatch({ type: 'tx/add', tx: expense(200) });
+  const [first, second] = store.getState().transactions;
+  const upd = pendingDoc(at(1), { type: 'tx/update', payload: { id: first.id, patch: { amount: 900, tags: ['claude:x:forged', 'trip'] } } });
+  fake.seed(`${INBOX}/u1`, upd);
+  fake.seed(`${INBOX}/d1`, pendingDoc(at(2), { type: 'tx/delete', payload: { id: second.id } }));
+  startProcessor(t, fake.db, store);
+  await waitFor(() => docOf(fake, 'u1').status === 'applied' && docOf(fake, 'd1').status === 'applied', 'applied');
+  const txs = store.getState().transactions;
+  assert.equal(txs.length, 1);
+  assert.equal(txs[0].amount, 900);
+  assert.deepEqual(txs[0].tags, ['trip', inboxMarker('u1', upd)]);
+});
+
+// ---------------------------------------------------------------------------
+// Robustness
+// ---------------------------------------------------------------------------
+
+test('a failed status write is retried with backoff until it lands, without applying again', async (t) => {
+  const fake = createFakeDb();
+  fake.seed(`${INBOX}/r1`, pendingDoc(at(0), addTx(800)));
+  const store = await openStore(t, memStorage());
+  const batches = [];
+  const proc = createInboxProcessor({
+    db: fake.db, uid: UID, store, retryDelayMs: 5,
+    onApplied: (b) => { batches.push(b); fake.failNext('update', 'unavailable', { match: '/inbox/r1', times: 4 }); },
+  });
+  proc.start();
+  t.after(() => proc.stop());
+  await waitFor(() => docOf(fake, 'r1').status === 'applied', 'final status written');
+  assert.deepEqual(amounts(store), [800]);
+  assert.equal(batches.length, 1);
+  await proc.processNow();
+  assert.deepEqual(amounts(store), [800]);
+});
+
+test('a request edited while it is being claimed is applied in its new version only', async (t) => {
+  const fake = createFakeDb();
+  const original = pendingDoc(at(0), addTx(500), 'غدا');
+  const edited = pendingDoc(at(0), addTx(50000), 'تصحيح: 500 جنيه');
+  fake.seed(`${INBOX}/r1`, original);
+  let edits = 0;
+  fake.hook(({ op, path }) => {
+    if (op === 'update' && path.endsWith('/inbox/r1') && edits === 0) { edits += 1; fake.remoteSet(path, edited); }
+  });
+  const store = await openStore(t, memStorage());
+  startProcessor(t, fake.db, store);
+  await waitFor(() => docOf(fake, 'r1').status === 'applied', 'applied');
+  await sleep(20);
+  assert.deepEqual(amounts(store), [50000]);
+  assert.equal(docOf(fake, 'r1').appliedHash, hashOf('r1', edited));
+});
+
+test('a doc id reused for a new request is applied again; a repeated delivery of the same request is not', async (t) => {
+  const fake = createFakeDb();
+  const first = pendingDoc(at(0), addTx(100));
+  fake.seed(`${INBOX}/r1`, first);
+  const store = await openStore(t, memStorage());
+  const { proc } = startProcessor(t, fake.db, store);
+  await waitFor(() => docOf(fake, 'r1').status === 'applied', 'first applied');
+  fake.remoteSet(`${INBOX}/r1`, first); // the same request shows up as pending again (late echo)
+  await sleep(40);
+  await proc.processNow();
+  assert.deepEqual(amounts(store), [100]);
+
+  const second = pendingDoc(at(5), addTx(200));
+  fake.remoteSet(`${INBOX}/r1`, second); // Claude reuses the id for a new request
+  await waitFor(() => docOf(fake, 'r1').status === 'applied' && docOf(fake, 'r1').appliedHash === hashOf('r1', second), 'second applied');
+  assert.deepEqual(amounts(store), [100, 200]);
+});
+
+test('stop() during a run: nothing is dispatched or written afterwards', async (t) => {
+  const fake = createFakeDb();
+  for (let i = 0; i < 4; i += 1) fake.seed(`${INBOX}/r${i}`, pendingDoc(at(i), addTx(100 + i)));
+  const store = await openStore(t, memStorage());
+  let proc = null;
+  let stopped = false;
+  fake.hook(({ op }) => { if (op === 'update' && !stopped && proc) { stopped = true; proc.stop(); } });
+  proc = startProcessor(t, fake.db, store).proc;
+  await waitFor(() => stopped, 'stop');
+  await sleep(30); // writes already sent may land
+  const writes = fake.writes.length;
+  await sleep(80);
+  assert.equal(fake.writes.length, writes);
+  assert.equal(store.getState().transactions.length, 0);
+  for (let i = 0; i < 4; i += 1) assert.ok(['pending', 'claimed'].includes(docOf(fake, `r${i}`).status));
+});
+
+test('a request that arrives while the processor prunes is not left waiting', async (t) => {
+  const fake = createFakeDb();
+  fake.seed(`${INBOX}/r1`, pendingDoc(at(1), addTx(100)));
+  const store = await openStore(t, memStorage());
+  let injected = false;
+  fake.hook(async ({ op, path }) => {
+    // after r1 is applied the next inbox query is the prune: Claude queues r2 right then
+    if (!injected && op === 'query' && path === INBOX && store.getState().transactions.length === 1) {
+      injected = true;
+      await sleep(5);
+      fake.remoteSet(`${INBOX}/r2`, pendingDoc(at(2), addTx(200)));
+      await sleep(5);
+    }
+  });
+  startProcessor(t, fake.db, store);
+  await waitFor(() => docOf(fake, 'r2')?.status === 'applied', 'r2 applied without another event', 1500);
+  assert.deepEqual(amounts(store), [100, 200]);
+});
+
+test('a listener that fails is subscribed again', async (t) => {
+  const fake = createFakeDb();
+  fake.failNext('snapshot', 'unavailable');
+  fake.seed(`${INBOX}/r1`, pendingDoc(at(0), addTx(600)));
+  const store = await openStore(t, memStorage());
+  startProcessor(t, fake.db, store);
+  await waitFor(() => docOf(fake, 'r1').status === 'applied', 'applied after resubscribing');
+  assert.deepEqual(amounts(store), [600]);
+});
+
+test('waits while the store is read-only, stale or loading, and processes afterwards', async (t) => {
+  const fake = createFakeDb();
+  fake.seed(`${INBOX}/r1`, pendingDoc(at(0), addTx(700)));
+  const store = await openStore(t, memStorage());
+  let st = { kind: 'saved', readOnly: true, stale: false, error: null };
+  const wrapped = { ...store, status: () => st };
+  const { proc } = startProcessor(t, fake.db, wrapped);
+  await sleep(30);
+  for (const s of [{ kind: 'error', readOnly: false, stale: true, error: 'x' }, { kind: 'loading', readOnly: false, stale: false, error: null }]) {
+    st = s;
+    assert.deepEqual(await proc.processNow(), { applied: 0, rejected: 0 });
+  }
+  assert.equal(store.getState().transactions.length, 0);
+  assert.equal(docOf(fake, 'r1').status, 'pending');
   assert.deepEqual(proc.handled(), []);
-  st = { kind: 'saved', readOnly: false, stale: false };
+  st = { kind: 'saved', readOnly: false, stale: false, error: null };
   assert.deepEqual(await proc.processNow(), { applied: 1, rejected: 0 });
-  assert.equal(store.getState().transactions.length, 1);
-  proc.stop();
+  assert.deepEqual(amounts(store), [700]);
 });
 
-test('never double-applies when the snapshot is delivered twice or processNow overlaps', async () => {
-  const store = await makeStore();
-  const db = makeDb([pending('p1', '2026-12-09T09:00:00Z', addTx())]);
-  // keep the doc "pending" in snapshots even after the update, as in a delayed delivery
-  const realDoc = db.doc.bind(db);
-  db.doc = (p) => { const d = realDoc(p); return { ...d, update: async (patch) => { await flush(); db.updates.push({ id: 'p1', patch }); } }; };
-  const proc = createInboxProcessor({ db, uid: UID, store, now: () => NOW });
-  proc.start();
-  db.emit(); db.emit();
-  await Promise.all([proc.processNow(), proc.processNow(), proc.processNow()]);
-  await flush(); await proc.processNow();
-  assert.equal(store.getState().transactions.length, 1);
-  assert.equal(db.updates.length, 1);
-  assert.deepEqual(proc.handled(), ['p1']);
-  proc.stop();
-});
-
-test('a failed status write is retried once and the action is never re-applied', async () => {
-  const store = await makeStore();
-  const { db, proc } = setup(store, [pending('p1', '2026-12-09T09:00:00Z', addTx())], { retryDelayMs: 60000 });
-  db.failUpdates = 1;
-  proc.start();
-  for (let i = 0; i < 5; i += 1) await flush(); // the snapshot-triggered run fails its write
-  assert.equal(db.updates.length, 0);
-  assert.equal(store.getState().transactions.length, 1);
-  assert.deepEqual(proc.handled(), ['p1']);
-  await proc.processNow(); // retries the write
-  assert.equal(db.updates.length, 1);
-  assert.equal(db.updates[0].patch.status, 'applied');
-  await proc.processNow();
-  assert.equal(store.getState().transactions.length, 1);
-  assert.equal(db.updates.length, 1);
-  proc.stop();
-});
-
-test('the retry also fires on its own timer while started; a second failure gives up', async () => {
-  const store = await makeStore();
-  const { db, proc } = setup(store, [pending('p1', '2026-12-09T09:00:00Z', addTx())]);
-  db.failUpdates = 1;
-  proc.start();
-  await proc.processNow();
-  await new Promise((r) => setTimeout(r, 80));
-  assert.equal(db.updates.length, 1);
-
-  const store2 = await makeStore();
-  const s2 = setup(store2, [pending('q1', '2026-12-09T09:00:00Z', addTx())]);
-  s2.db.failUpdates = 2;
-  s2.proc.start();
-  await s2.proc.processNow();
-  await s2.proc.processNow();
-  await s2.proc.processNow();
-  assert.equal(s2.db.updates.length, 0);
-  assert.equal(store2.getState().transactions.length, 1);
-  proc.stop(); s2.proc.stop();
-});
-
-test('prunes applied/rejected docs older than 30 days, at most 20 per run', async () => {
-  const store = await makeStore();
+test('prunes applied/rejected docs older than 30 days, at most 20 per run', async (t) => {
+  const clock = makeClock();
+  const fake = createFakeDb();
   const old = '2026-10-01T00:00:00.000Z';
-  const recent = '2026-12-01T00:00:00.000Z';
-  const items = [];
-  for (let i = 0; i < 25; i += 1) items.push({ id: `old${i}`, createdAt: old, status: i % 2 ? 'applied' : 'rejected', appliedAt: old });
-  items.push({ id: 'new1', createdAt: recent, status: 'applied', appliedAt: recent });
-  items.push(pending('keep', '2026-10-01T00:00:00Z', { type: 'state/reset' })); // old but pending: untouched by pruning
-  const { db, proc } = setup(store, items);
-  proc.start();
-  await proc.processNow();
-  const prunedOld = db.deletes.filter((id) => id.startsWith('old'));
-  assert.equal(db.deletes.length, 20);
-  assert.equal(prunedOld.length, 20);
-  assert.ok(!db.deletes.includes('new1'));
-  assert.ok(!db.deletes.includes('keep'));
-  proc.stop();
+  for (let i = 0; i < 25; i += 1) fake.seed(`${INBOX}/old${i}`, { createdAt: old, status: i % 2 ? 'applied' : 'rejected', appliedAt: old });
+  fake.seed(`${INBOX}/new1`, { createdAt: '2026-12-01T00:00:00.000Z', status: 'applied', appliedAt: '2026-12-01T00:00:00.000Z' });
+  fake.seed(`${INBOX}/keep`, pendingDoc('2026-10-01T00:00:00Z', { type: 'state/reset' })); // old but pending: rejected, kept
+  const store = await openStore(t, memStorage(clock), clock);
+  startProcessor(t, fake.db, store, { now: clock.now });
+  await waitFor(() => fake.writes.filter((w) => w.op === 'delete').length === 20, '20 deletes');
+  await sleep(30);
+  const deleted = fake.writes.filter((w) => w.op === 'delete').map((w) => w.path.split('/').pop());
+  assert.equal(deleted.length, 20);
+  assert.ok(deleted.every((id) => id.startsWith('old')));
+  assert.ok(fake.exists(`${INBOX}/new1`));
+  assert.equal(docOf(fake, 'keep').status, 'rejected');
 });
 
-test('stop() unsubscribes; start() subscribes once', async () => {
-  const store = await makeStore();
-  const { db, proc } = setup(store, []);
-  proc.start(); proc.start();
-  db.add(pending('p1', '2026-12-09T09:00:00Z', addTx()));
-  await flush(); await flush();
-  assert.equal(store.getState().transactions.length, 1);
+test('stop() unsubscribes; start() twice subscribes once', async (t) => {
+  const fake = createFakeDb();
+  const store = await openStore(t, memStorage());
+  const { proc } = startProcessor(t, fake.db, store);
+  proc.start();
+  await sleep(10);
+  assert.equal(fake.stats.snapshots, 1);
+  fake.remoteSet(`${INBOX}/p1`, pendingDoc(at(0), addTx(100)));
+  await waitFor(() => docOf(fake, 'p1').status === 'applied', 'p1 applied');
   proc.stop();
-  db.add(pending('p2', '2026-12-09T09:00:01Z', addTx()));
-  await flush(); await flush();
-  assert.equal(store.getState().transactions.length, 1);
+  assert.equal(fake.stats.snapshots, 0);
+  fake.remoteSet(`${INBOX}/p2`, pendingDoc(at(1), addTx(200)));
+  await sleep(40);
+  assert.deepEqual(amounts(store), [100]);
+  assert.equal(docOf(fake, 'p2').status, 'pending');
 });

@@ -1,12 +1,522 @@
-// Placeholder view: replaced by the agent that owns this screen.
+// وزّع فلوسك: the liquidity picture in plain words, then concrete Sharia-compliant actions for the idle
+// money (or an amount the user types), each with a guided, safe "نفّذ". The plan recomputes after every step.
 import { h } from '../dom.js';
-import { pageHeader, emptyState } from '../components/widgets.js';
+import { icon } from '../icons.js';
+import {
+  pageHeader, card, badge, button, emptyState, alertBox, progressBar, amountText, details, tabs,
+} from '../components/widgets.js';
+import { field, amountInput, readForm, setErrors } from '../components/form.js';
+import { openModal } from '../components/modal.js';
+import {
+  money, pct, num, relative, digitize,
+} from '../format.js';
+import { ASSET_CLASSES, DEFAULT_SETTINGS, SHARIA_DISCLAIMER } from '../../core/constants.js';
+import { isCurrencyCode } from '../../core/currencies.js';
+import { resolveHoldingBucket, activeGoalIds } from '../../domain/ledger.js';
+import { buildAllocationPlan } from '../../domain/allocation.js';
+import { openAccountForm } from '../forms/accountForm.js';
+import { openTxForm } from '../forms/txForm.js';
+import { openHoldingForm } from '../forms/holdingForm.js';
+import { openInvestTxForm, openMetalPricesForm } from '../forms/investTxForm.js';
+
+const HORIZON_WORD = { short: 'قصير', medium: 'متوسط', long: 'طويل' };
+const KIND_ICON = { debt: 'handshake', zakat: 'moon', recurring: 'repeat', purification: 'shield' };
+const STEPS = [
+  { id: 'emergency', label: 'صندوق الطوارئ', icon: 'shield' },
+  { id: 'goal', label: 'الأهداف', icon: 'target' },
+  { id: 'long', label: 'استثمار طويل الأجل', icon: 'trendingUp' },
+];
+
+const baseOf = (ctx) => (isCurrencyCode(ctx.state.settings?.currency) ? ctx.state.settings.currency : 'EGP');
+const curOfAccount = (ctx, account) => (isCurrencyCode(account?.currency) ? account.currency : baseOf(ctx));
+const settingNum = (settings, key) => {
+  const v = settings?.[key];
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : DEFAULT_SETTINGS[key];
+};
+/** Never show -0 / NaN. */
+const safe = (n) => (Number.isFinite(Number(n)) && Math.abs(Number(n)) >= 0.5 ? Math.round(Number(n)) : 0);
+
+function stepLabel(a) {
+  if (a.step === 'emergency') return 'صندوق الطوارئ';
+  if (a.step === 'goal') return `هدف «${a.goalName || 'هدف'}» · أفق ${HORIZON_WORD[a.horizon] || HORIZON_WORD.long}`;
+  return 'طويل الأجل';
+}
+
+/** One native amount with its own symbol plus a base equivalent when the currency differs. */
+function nativeAmount(ctx, minor, currency, baseMinor) {
+  const base = baseOf(ctx);
+  const cur = isCurrencyCode(currency) ? currency : base;
+  return h('span.plan-native',
+    amountText(minor, { tone: 'neutral', currency: cur }),
+    cur !== base && baseMinor !== undefined && baseMinor !== null
+      ? h('span.plan-native-base.muted.small', '≈ ', amountText(baseMinor, { tone: 'neutral', currency: base })) : null);
+}
+
+function how(summary, ...lines) {
+  return details({ summary, cls: 'plan-how', children: h('div.plan-formula', lines) });
+}
+const eq = (text) => h('p.plan-eq', text);
+
+// ---------------------------------------------------------------------------------------------
+// The liquidity picture
+// ---------------------------------------------------------------------------------------------
+
+function planRow({ label, value, hint, tone, children, how: howNode, id }) {
+  return h('div.plan-row', { class: tone ? `plan-row-${tone}` : '', dataset: { row: id } },
+    h('div.plan-row-head', h('span.plan-row-label', label), h('span.plan-row-value', value)),
+    hint ? h('p.plan-row-hint', hint) : null,
+    children || null,
+    howNode || null);
+}
+
+function accountLines(ctx, rows, key = 'balance') {
+  const base = baseOf(ctx);
+  const list = (rows || []).filter((r) => safe(r[key]) !== 0);
+  if (!list.length) return null;
+  return h('ul.plan-lines', list.map((r) => {
+    const cur = curOfAccount(ctx, r.account);
+    return h('li', h('span', r.account.name),
+      nativeAmount(ctx, r[key], cur, cur !== base ? (r.balanceBase ?? null) : null));
+  }));
+}
+
+function liquidityPicture(ctx, liq) {
+  const { state } = ctx;
+  const settings = state.settings || {};
+  const base = baseOf(ctx);
+  const op = liq.operating;
+  const em = liq.emergency;
+  const avg = liq.avgExpenses?.amount || 0;
+  const payday = Number(settings.payday);
+  const hasPayday = Number.isInteger(payday) && payday >= 1 && payday <= 31 && op.daysToPayday !== null;
+  const bufferPct = settingNum(settings, 'operatingBufferPct');
+  const minPct = settingNum(settings, 'minOperatingPct');
+  const accountsById = new Map(state.accounts.map((a) => [a.id, a]));
+
+  const rows = [];
+
+  // 1. available
+  rows.push(planRow({
+    id: 'available',
+    label: 'المتاح للصرف دلوقتي',
+    value: amountText(op.available, { tone: 'neutral', big: true }),
+    hint: 'مجموع حساباتك التشغيلية: اللي بتصرف منه يوم بيوم.',
+    children: accountLines(ctx, op.accounts),
+    how: how('إزاي اتحسبت؟',
+      h('p', 'المتاح = مجموع أرصدة الحسابات التشغيلية (الأرصدة الموجبة بس)، محوّلة للعملة الأساسية.'),
+      eq(`${op.accounts.filter((r) => safe(r.balance) > 0).map((r) => `${r.account.name} ${money(r.balance, { currency: curOfAccount(ctx, r.account) })}`).join(' + ') || money(0)} = ${money(op.available)}`)),
+  }));
+
+  // 2. operating target
+  let targetHint;
+  if (liq.needsEstimate) targetHint = 'لسه مش عارفين متوسط مصاريفك، فمش قادرين نحدد المبلغ ده بدقة.';
+  else if (hasPayday) targetHint = `فاضل ${digitize(String(op.daysToPayday))} يوم على القبض (يوم ${digitize(String(payday))} من الشهر)، فبنسيب لك مصاريف الفترة دي بس سائلة، مش شهر كامل.`;
+  else targetHint = 'ماحددتش يوم قبض، فبنسيب لك مصاريف شهر كامل سائلة علشان تطمّن.';
+  const cycleLine = hasPayday
+    ? `نسبة الفترة الباقية = ${digitize(String(op.daysToPayday))} يوم ÷ طول دورة القبض = ${pct(op.cycleFraction * 100, 0)}`
+    : 'من غير يوم قبض بنعتبر النسبة 100% (شهر كامل).';
+  rows.push(planRow({
+    id: 'target',
+    label: 'محتاجه سائل للتشغيل',
+    value: amountText(op.target, { tone: 'neutral', big: true }),
+    hint: targetHint,
+    how: how('إزاي اتحسبت؟',
+      h('p', 'المطلوب للتشغيل = الأكبر من: الحد الأدنى، أو مصاريف الفترة الباقية مضافًا لها هامش أمان.'),
+      eq(`الحد الأدنى = ${pct(minPct, 0)} × متوسط المصاريف ${money(avg)} = ${money(op.minTarget)}`),
+      h('p', cycleLine),
+      eq(`متوسط المصاريف ${money(avg)} × ${pct(op.cycleFraction * 100, 0)} × (1 + هامش ${pct(bufferPct, 0)}) = ${money(Math.round(avg * op.cycleFraction * (1 + bufferPct / 100)))}`),
+      eq(`المطلوب = ${money(op.target)}`)),
+  }));
+
+  // 3. near obligations
+  const obl = liq.obligations;
+  rows.push(planRow({
+    id: 'obligations',
+    label: 'التزامات في الـ 30 يوم الجايين',
+    value: amountText(obl.total, { tone: 'neutral', big: true }),
+    hint: obl.items.length ? 'فلوس ليها ميعاد قريب، فبنحجزها قبل ما نعتبر أي مبلغ مركون.' : 'مفيش التزامات قريبة. ممتاز.',
+    children: obl.items.length ? h('ul.plan-lines.plan-obls', obl.items.map((it) => h('li',
+      h('span.plan-obl-main', icon(KIND_ICON[it.kind] || 'clock', { size: 16 }),
+        h('span', it.label),
+        it.dueDate && it.kind !== 'purification'
+          ? h('span.muted.small', it.overdue ? 'متأخر' : relative(it.dueDate, ctx.today)) : null),
+      nativeAmount(ctx, it.amount, it.currency ?? base, it.currency && it.currency !== base ? it.amountBase ?? null : null)))) : null,
+    how: obl.items.length ? how('إزاي اتحسبت؟',
+      h('p', 'الالتزامات = أقساط وديون مستحقة + زكاة قربت + عمليات متكررة كبيرة + فلوس تطهير لازم تتخلص منها، لحد 30 يوم.'),
+      eq(`${obl.items.map((it) => money(it.amountBase ?? it.amount)).join(' + ')} = ${money(obl.total)}`)) : null,
+  }));
+
+  // 4. emergency fund
+  const emTone = em.status === 'complete' ? 'success' : em.status === 'none' ? 'danger' : 'warning';
+  const emBadge = em.status === 'complete' ? badge('مكتمل', 'success') : em.status === 'none' ? badge('لسه مفيش', 'danger') : badge('بيتبني', 'warning');
+  rows.push(planRow({
+    id: 'emergency',
+    label: h('span.plan-inline', 'صندوق الطوارئ', emBadge),
+    value: h('span.plan-ratio', amountText(em.current, { tone: 'neutral', big: true }),
+      em.target > 0 ? h('span.muted.small', ' من ', amountText(em.target, { tone: 'neutral' })) : null),
+    hint: em.target > 0
+      ? `بيغطي ${num(em.coverageMonths, 1)} شهر من ${num(em.targetMonths, 0)} شهور مصاريف${em.gap > 0 ? `، وناقصه ${money(em.gap)}` : ''}.`
+      : 'هيتحدد الهدف أول ما نعرف متوسط مصاريفك.',
+    children: em.target > 0 ? progressBar({ value: em.current, max: em.target, tone: emTone, label: 'تقدم صندوق الطوارئ' }) : null,
+    how: how('إزاي اتحسبت؟',
+      h('p', 'هدف الصندوق = متوسط المصاريف الشهرية × عدد شهور الطوارئ اللي اخترتها.'),
+      eq(`${money(avg)} × ${num(em.targetMonths, 0)} شهور = ${money(em.target)}`),
+      eq(`الناقص = ${money(em.target)} − ${money(em.current)} = ${money(em.gap)}`)),
+  }));
+
+  // 5. idle money or deficit
+  const idle = liq.idle;
+  if (liq.deficit > 0) {
+    rows.push(planRow({
+      id: 'deficit',
+      tone: 'danger',
+      label: 'عجز في السيولة',
+      value: amountText(liq.deficit, { tone: 'out', big: true }),
+      hint: 'سيولتك ناقصة عن اللي محتاجه. غطّي العجز الأول قبل ما تستثمر أي حاجة.',
+      how: how('إزاي اتحسبت؟', eq(`العجز = ${money(op.target)} + ${money(obl.total)} − ${money(op.available)} = ${money(liq.deficit)}`)),
+    }));
+  } else {
+    const sources = (idle.byAccount || []).filter((s) => s.amount > 0);
+    rows.push(planRow({
+      id: 'idle',
+      tone: idle.amount > 0 ? 'gold' : 'ok',
+      label: 'مركونة (من غير شغل)',
+      value: amountText(idle.amount, { tone: 'neutral', big: true }),
+      hint: idle.amount > 0
+        ? `ركنتها ممكن تكلّفك حوالي ${money(idle.lostMonthlyProfit)} ربح متوقع ضايع في الشهر، والتضخم بياكل ${money(idle.inflationMonthlyLoss)} من قيمتها في الشهر.`
+        : (liq.needsEstimate ? 'هنحسبها أول ما نعرف متوسط مصاريفك.' : 'مفيش فلوس زيادة عن احتياجك. فلوسك شغالة.'),
+      children: sources.length ? h('ul.plan-lines', sources.map((s) => {
+        const acc = accountsById.get(s.accountId);
+        const cur = isCurrencyCode(s.currency) ? s.currency : curOfAccount(ctx, acc);
+        return h('li', h('span', `من: ${acc ? acc.name : 'حساب'}`), nativeAmount(ctx, s.amount, cur, cur !== base ? s.amountBase : null));
+      })) : null,
+      how: how('إزاي اتحسبت؟',
+        h('p', 'المركونة = المتاح − المطلوب للتشغيل − الالتزامات القريبة (ومش أقل من صفر).'),
+        eq(`${money(op.available)} − ${money(op.target)} − ${money(obl.total)} = ${money(idle.amount)}`),
+        h('p', `الربح الضايع (متوقع) = المركونة × عائد مرجعي متوقع ${pct(idle.referenceReturnPct, 1)} ÷ 12 شهر = ${money(idle.lostMonthlyProfit)}`),
+        h('p', `خسارة التضخم = المركونة × تضخم ${pct(settingNum(settings, 'inflationPct'), 1)} ÷ 12 شهر = ${money(idle.inflationMonthlyLoss)}`)),
+    }));
+  }
+  return card({
+    title: 'صورة سيولتك',
+    subtitle: 'قبل ما نوزّع أي جنيه، لازم نتأكد إنك مش هتحتاجه.',
+    icon: 'scale',
+    cls: 'plan-picture',
+    children: h('div.plan-rows', rows),
+  });
+}
+
+function waterfall() {
+  return h('div.plan-waterfall', { role: 'list', attrs: { 'aria-label': 'ترتيب التوزيع' } },
+    STEPS.flatMap((s, i) => [
+      h('span.plan-wf-step', { role: 'listitem' }, h('span.plan-wf-num', digitize(String(i + 1))), icon(s.icon, { size: 16 }), h('span', s.label)),
+      i < STEPS.length - 1 ? h('span.plan-wf-arrow', { attrs: { 'aria-hidden': 'true' } }, icon('chevronLeft', { size: 16 })) : null,
+    ]));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Guided execution
+// ---------------------------------------------------------------------------------------------
+
+const noteFor = (action) => `من خطة وزّع فلوسك: ${stepLabel(action)}`;
+
+function stepsOf(ctx, action) {
+  if (action.fromAccounts && action.fromAccounts.length) {
+    const accounts = new Map(ctx.state.accounts.map((a) => [a.id, a]));
+    return action.fromAccounts.map((f) => ({
+      accountId: f.accountId,
+      amount: f.amount,
+      currency: isCurrencyCode(f.currency) ? f.currency : curOfAccount(ctx, accounts.get(f.accountId)),
+    }));
+  }
+  return [{ accountId: null, amount: action.amount, currency: baseOf(ctx) }];
+}
+
+function findSavingsAccount(ctx, action, step) {
+  const st = ctx.store.getState();
+  return st.accounts.find((a) => {
+    if (a.archived || a.type !== 'savings' || a.id === step.accountId) return false;
+    if (curOfAccount(ctx, a) !== step.currency) return false;
+    if (action.step === 'emergency') return !!a.isEmergencyFund && !a.goalId;
+    if (action.step === 'goal') return a.goalId === action.goalId;
+    return !a.isEmergencyFund && !a.goalId;
+  });
+}
+
+function findHoldings(ctx, action, step) {
+  const st = ctx.store.getState();
+  const goals = activeGoalIds(st);
+  return st.holdings.filter((x) => {
+    if (x.archived || x.assetClass !== action.assetClass) return false;
+    if ((isCurrencyCode(x.currency) ? x.currency : baseOf(ctx)) !== step.currency) return false;
+    if (action.step === 'goal') return x.goalId === action.goalId;
+    const bucket = resolveHoldingBucket(x, goals);
+    return action.step === 'emergency' ? bucket === 'emergency' : bucket === 'long' && !x.goalId;
+  });
+}
+
+function chooseHolding(ctx, action, holdings, onPick, onNew) {
+  let picked = false;
+  const modal = openModal({
+    title: 'تشتري في أنهي استثمار؟',
+    size: 'sm',
+    body: (close) => h('div.plan-choose',
+      h('p.muted', `عندك استثمار من نوع «${ASSET_CLASSES[action.assetClass].short || ASSET_CLASSES[action.assetClass].label}» في نفس الغرض. الأحسن تزوّد عليه بدل ما تفتح واحد جديد.`),
+      h('div.stack-sm', holdings.map((x) => h('button.plan-choice', {
+        type: 'button', dataset: { holdingId: x.id },
+        onClick: () => { picked = true; close(); onPick(x); },
+      }, h('span.emoji', ASSET_CLASSES[x.assetClass].icon), h('span.grow', x.name), icon('chevronLeft', { size: 16 })))),
+      button('استثمار جديد', { variant: 'soft', icon: 'plus', block: true, onClick: () => { picked = true; close(); onNew(); } })),
+  });
+  return { modal, wasPicked: () => picked };
+}
+
+/** The whole guided flow: one transfer / purchase per source account, each step re-reading fresh state. */
+function executeAction(ctx, action) {
+  const steps = stepsOf(ctx, action);
+  const cls = ASSET_CLASSES[action.assetClass];
+  const vs = ctx.viewState;
+
+  const done = () => {
+    if (vs) vs.executed = true;
+    ctx.toast('خلّصت خطوات التنفيذ. الخطة اتحدّثت بالأرقام الجديدة.', { type: 'success' });
+  };
+
+  const run = (i) => {
+    if (i >= steps.length) { done(); return; }
+    const step = steps[i];
+    const next = () => run(i + 1);
+    if (cls.asAccount) {
+      const go = (account) => openTxForm(ctx, {
+        type: 'transfer',
+        prefill: {
+          amount: step.amount, accountId: step.accountId || undefined, toAccountId: account.id, note: noteFor(action),
+        },
+        onSaved: next,
+      });
+      const existing = findSavingsAccount(ctx, action, step);
+      if (existing) { go(existing); return; }
+      openAccountForm(ctx, {
+        prefill: {
+          type: 'savings', name: 'حساب توفير إسلامي', currency: step.currency,
+          isEmergencyFund: action.step === 'emergency', goalId: action.step === 'goal' ? action.goalId : undefined,
+        },
+        onSaved: go,
+      });
+      return;
+    }
+    const buy = (holding) => openInvestTxForm(ctx, {
+      holdingId: holding.id,
+      type: 'buy',
+      prefill: { amount: step.amount, accountId: step.accountId || undefined },
+      onSaved: (tx) => { if (tx) next(); },
+    });
+    const create = () => openHoldingForm(ctx, {
+      prefill: {
+        assetClass: action.assetClass,
+        bucket: action.step === 'emergency' ? 'emergency' : 'long',
+        goalId: action.step === 'goal' ? action.goalId : undefined,
+        currency: step.currency,
+      },
+      onSaved: buy,
+    });
+    const existing = findHoldings(ctx, action, step);
+    if (existing.length) chooseHolding(ctx, action, existing, buy, create);
+    else create();
+  };
+  run(0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Actions list
+// ---------------------------------------------------------------------------------------------
+
+function actionCard(ctx, action, index) {
+  const base = baseOf(ctx);
+  const cls = ASSET_CLASSES[action.assetClass] || ASSET_CLASSES.other;
+  const accounts = new Map(ctx.state.accounts.map((a) => [a.id, a]));
+  const from = (action.fromAccounts || []).map((f) => {
+    const acc = accounts.get(f.accountId);
+    const cur = isCurrencyCode(f.currency) ? f.currency : curOfAccount(ctx, acc);
+    return { name: acc ? acc.name : 'حساب', amount: f.amount, currency: cur, base: f.amountBase ?? (cur === base ? f.amount : null) };
+  });
+  const verb = cls.asAccount ? 'حوّل' : 'اشتري';
+  return h('article.card.plan-action', {
+    dataset: { action: action.id, step: action.step },
+    style: { '--plan-color': cls.color },
+  },
+  h('div.plan-action-top',
+    h('span.plan-action-icon', h('span.emoji', { attrs: { 'aria-hidden': 'true' } }, cls.icon)),
+    h('div.plan-action-title',
+      h('div.plan-action-badges',
+        badge(stepLabel(action), action.step === 'emergency' ? 'warning' : action.step === 'goal' ? 'gold' : 'primary'),
+        h('span.muted.small', `الخطوة ${digitize(String(index + 1))}`)),
+      h('h3', action.label)),
+    h('div.plan-action-amount', amountText(action.amount, { tone: 'neutral', big: true }),
+      h('span.muted.small', 'بالعملة الأساسية'))),
+  h('div.plan-profit',
+    h('div.plan-profit-item', h('span.muted.small', 'عائد متوقع'), h('strong', `~${pct(action.expectedReturnPct, 1)} سنويًا`)),
+    h('div.plan-profit-item', h('span.muted.small', 'ربح متوقع شهريًا'), h('strong', money(safe(action.expectedMonthlyProfit), { currency: base }))),
+    h('div.plan-profit-item', h('span.muted.small', 'ربح متوقع سنويًا'), h('strong', money(safe(action.expectedAnnualProfit), { currency: base })))),
+  h('p.plan-reason', action.reason),
+  cls.contract ? h('p.plan-contract.muted.small', `نوع العقد: ${cls.contract}`) : null,
+  from.length ? h('div.plan-from',
+    h('span.plan-from-label', 'من:'),
+    h('ul', from.map((f) => h('li', h('span.plan-from-name', f.name), nativeAmount(ctx, f.amount, f.currency, f.currency !== base ? f.base : null))))) : null,
+  action.conditions && action.conditions.length ? h('div.plan-conds',
+    h('h4', 'قبل ما تنفّذ اتأكد من'),
+    h('ul.plan-checks', action.conditions.map((c) => h('li', icon('check', { size: 16 }), h('span', c))))) : null,
+  action.vehicles && action.vehicles.length ? details({
+    summary: 'أمثلة تنفّذ بيها',
+    cls: 'plan-vehicles',
+    children: h('ul.plan-vehicle-list', action.vehicles.map((v) => h('li', v))),
+  }) : null,
+  h('div.plan-action-foot',
+    button(`نفّذ: ${verb} ${money(action.amount, { currency: base })}`, {
+      variant: 'primary', icon: cls.asAccount ? 'transfer' : 'plus', cls: 'plan-exec',
+      ariaLabel: `نفّذ ${action.label}`,
+      onClick: () => executeAction(ctx, action),
+    }),
+    from.length > 1 ? h('span.muted.small', `هتتنفّذ على ${digitize(String(from.length))} خطوات، واحدة لكل حساب.`) : null));
+}
+
+function summaryCard(ctx, plan) {
+  const base = baseOf(ctx);
+  const s = plan.summary;
+  return card({
+    cls: 'plan-summary', tone: 'primary',
+    children: h('div.plan-summary-grid',
+      h('div', h('div.plan-sum-label', plan.mode === 'idle' ? 'اللي هنوزّعه' : 'المبلغ اللي هتوزّعه'), amountText(s.allocated, { tone: 'neutral', big: true, currency: base })),
+      h('div', h('div.plan-sum-label', 'ربح متوقع في الشهر'), amountText(safe(s.expectedMonthlyProfit), { tone: 'neutral', big: true, currency: base })),
+      h('div', h('div.plan-sum-label', 'ربح متوقع في السنة'), amountText(safe(s.expectedAnnualProfit), { tone: 'neutral', big: true, currency: base })),
+      h('div', h('div.plan-sum-label', 'متوسط العائد المتوقع'), h('span.plan-sum-pct', `~${pct(s.blendedReturnPct, 1)}`))),
+  }, h('p.plan-sum-note', 'كل الأرقام دي متوقعة مش مضمونة: بتتغير مع أرباح الجهات الفعلية.'));
+}
+
+function warningNode(ctx, w) {
+  const tone = w.code === 'deficit' || w.code === 'noncompliant_holdings' ? 'danger' : 'warning';
+  let action;
+  if (w.code === 'deficit') action = { label: 'راجع حساباتك', onClick: () => ctx.navigate('accounts') };
+  else if (w.code === 'needs_estimate') action = { label: 'اكتب تقدير مصاريفك', onClick: () => ctx.navigate('settings', { section: 'liquidity' }) };
+  else if (w.code === 'noncompliant_holdings') action = { label: 'افتح الاستثمارات', onClick: () => ctx.navigate('investments') };
+  else if (w.code === 'no_metal_price') action = { label: 'سجّل سعر المعادن', onClick: () => openMetalPricesForm(ctx) };
+  const title = {
+    deficit: 'سيولتك مش كفاية', needs_estimate: 'محتاجين نعرف مصاريفك', noncompliant_holdings: 'استثمار غير متوافق', no_metal_price: 'سعر المعادن مش مسجّل',
+  }[w.code];
+  const extra = w.code === 'deficit'
+    ? 'اللي تعمله: أجّل المشتريات اللي مش ضرورية، أو حوّل من حساب توفير سهل السحب لحسابك التشغيلي، وبعدها ارجع هنا.' : null;
+  return h('div.plan-warning', { dataset: { warning: w.code } },
+    alertBox({ tone, title, message: w.message, action }),
+    extra ? h('p.plan-warning-extra.small', extra) : null);
+}
+
+function manualForm(ctx, vs) {
+  const control = amountInput({
+    name: 'manualAmount', value: vs.manualAmount || null,
+    placeholder: 'مثلًا 20000',
+    onChange: (v) => { vs.manualDraft = v; },
+  });
+  const form = h('form.plan-manual-form', {
+    noValidate: true,
+    onSubmit: (e) => {
+      e.preventDefault();
+      const v = readForm(form).manualAmount;
+      if (!v || v <= 0) { setErrors(form, { manualAmount: 'اكتب مبلغ أكبر من صفر' }); return; }
+      setErrors(form, {});
+      vs.manualAmount = v;
+      ctx.rerender();
+    },
+  },
+  field({ label: 'المبلغ اللي عايز توزّعه', hint: 'بالعملة الأساسية. مش لازم يكون من فلوسك المركونة: ممكن مكافأة أو مبلغ جالك.', control, name: 'manualAmount' }),
+  h('div.plan-manual-actions',
+    button('وزّع المبلغ', { type: 'submit', icon: 'sparkles' }),
+    vs.manualAmount ? button('امسح', { variant: 'ghost', onClick: () => { vs.manualAmount = null; vs.manualDraft = null; ctx.rerender(); } }) : null));
+  return card({ title: 'مبلغ عايز توزّعه', icon: 'plus', cls: 'plan-manual', children: form });
+}
+
+// ---------------------------------------------------------------------------------------------
+// View
+// ---------------------------------------------------------------------------------------------
 
 export const view = {
   id: 'plan',
   title: 'وزّع فلوسك',
   icon: 'sparkles',
   render(ctx) {
-    return h('div.page', pageHeader({ title: 'وزّع فلوسك' }), emptyState({ icon: 'sparkles', title: 'الشاشة دي لسه بتتجهز', message: 'قريبًا.' }));
+    const vs = ctx.viewState || {};
+    const mode = vs.mode === 'manual' ? 'manual' : 'idle';
+    const { state } = ctx;
+    const liq = ctx.d.liquidity;
+    const hasAccounts = state.accounts.some((a) => !a.archived);
+    const manual = mode === 'manual';
+    const plan = manual
+      ? (vs.manualAmount > 0 ? buildAllocationPlan(state, ctx.today, { amount: vs.manualAmount, liquidity: liq }) : null)
+      : ctx.d.plan;
+
+    const root = h('div.page.plan-page',
+      pageHeader({
+        title: 'وزّع فلوسك',
+        subtitle: 'ولا جنيه واقف من غير شغل، ومن غير ما نلمس السيولة اللي محتاجها.',
+      }),
+      tabs({
+        items: [{ id: 'idle', label: 'فلوسي المركونة' }, { id: 'manual', label: 'مبلغ أحدده' }],
+        active: mode,
+        cls: 'plan-tabs',
+        onChange: (id) => { vs.mode = id; ctx.rerender(); },
+      }));
+
+    if (!hasAccounts && !manual) {
+      root.append(emptyState({
+        icon: 'wallet', title: 'لسه مفيش حسابات',
+        message: 'ضيف حساباتك وأرصدتها الأول، وميزان يعرف كام فلوس مركونة ويقولك توزّعها إزاي.',
+        action: { label: 'ضيف أول حساب', icon: 'plus', onClick: () => openAccountForm(ctx) },
+      }));
+      return root;
+    }
+
+    root.append(liquidityPicture(ctx, liq), waterfall());
+
+    if (manual) root.append(manualForm(ctx, vs));
+
+    if (plan) {
+      for (const w of plan.warnings) root.append(warningNode(ctx, w));
+    }
+
+    if (manual && !plan) {
+      root.append(emptyState({ icon: 'sparkles', title: 'اكتب المبلغ وهنقولك توزّعه إزاي', message: 'هنرتّبه: الطوارئ الأول، بعدين أهدافك، وبعدها استثمار طويل الأجل.' }));
+    } else if (plan && plan.actions.length) {
+      root.append(summaryCard(ctx, plan));
+      if (manual) {
+        root.append(alertBox({ tone: 'info', message: 'اختار الحساب اللي هتحوّل منه وانت بتنفّذ كل خطوة. لو حسابك بعملة غير الأساسية اكتب المبلغ بعملته.' }));
+      }
+      root.append(h('section.plan-actions', { ariaLabel: 'خطوات التوزيع' },
+        h('div.section-title', h('h2', 'خطوات التوزيع')),
+        h('div.stack', plan.actions.map((a, i) => actionCard(ctx, a, i)))));
+      if (plan.summary.leftover > 0) {
+        root.append(h('p.plan-leftover.muted.small', `الباقي ${money(plan.summary.leftover)} هيفضل سائل عندك لأنه أقل من الحد الأدنى للتنفيذ.`));
+      }
+    } else if (plan && !plan.warnings.some((w) => w.code === 'deficit' || w.code === 'needs_estimate')) {
+      const done = !manual && vs.executed;
+      root.append(card({
+        tone: 'success', cls: 'plan-allgood',
+        children: h('div.plan-allgood-body', h('span.plan-allgood-icon', icon('check', { size: 26 })),
+          h('div', h('h3', done ? 'خلّصت التوزيع. فلوسك كلها شغالة ✓' : 'فلوسك كلها شغالة ✓'),
+            h('p.muted', manual
+              ? 'المبلغ ده أقل من الحد الأدنى للتنفيذ، فخلّيه سائل أو زوّده الأول.'
+              : 'مفيش فلوس مركونة زيادة عن احتياجك دلوقتي. لو جالك مبلغ جديد، جرّب «مبلغ أحدده».'),
+            manual ? null : button('مبلغ أحدده', { variant: 'soft', size: 'sm', onClick: () => { vs.mode = 'manual'; ctx.rerender(); } }))),
+      }));
+    }
+
+    root.append(card({
+      cls: 'plan-disclaimer',
+      children: h('div.plan-disclaimer-body',
+        icon('info', { size: 18 }),
+        h('div',
+          h('p', 'العوائد المذكورة هنا متوقعة مش مضمونة: بتتغير حسب الأرباح الفعلية للجهة اللي بتستثمر فيها، وممكن تقل أو تزيد. راجع شروط كل منتج قبل ما تنفّذ.'),
+          h('p.muted.small', SHARIA_DISCLAIMER),
+          button('اتعلّم أكتر', { variant: 'ghost', size: 'sm', icon: 'book', onClick: () => ctx.navigate('learn') }))),
+    }));
+    return root;
   },
 };

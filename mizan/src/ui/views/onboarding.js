@@ -194,7 +194,7 @@ function incomeStep(ctx, D, api) {
       }) : null));
 }
 
-function accountRow(D, a, api) {
+function accountRow(D, a, api, onChange) {
   const cur = accountCur(D, a);
   const meta = ACCOUNT_TYPES[a.type] || ACCOUNT_TYPES.other;
   const err = D.errors[`acc_${a.key}`] || {};
@@ -205,12 +205,12 @@ function accountRow(D, a, api) {
   const multi = usedCurrencies(D).length > 1;
   const bal = amountInput({
     name: `acc-balance-${a.key}`, allowZero: true, currency: cur, currencies: multi ? usedCurrencies(D) : undefined,
-    onCurrencyChange: (c) => { a.currency = c; },
+    onCurrencyChange: (c) => { a.currency = c; onChange(); },
   });
   bal.input.value = a.balance || '';
   bal.input.dataset.focusKey = `acc-balance-${a.key}`;
   bal.refresh();
-  bal.input.addEventListener('input', () => { a.balance = bal.input.value; });
+  bal.input.addEventListener('input', () => { a.balance = bal.input.value; onChange(); });
   a.currency = cur;
   const emergency = toggle({
     name: `acc-emergency-${a.key}`, checked: a.emergency, label: 'ده صندوق الطوارئ',
@@ -239,10 +239,15 @@ function accountsStep(ctx, D, api) {
   const rows = chosenAccounts(D);
   const sarSuggest = usedCurrencies(D).includes('SAR') && !D.accounts.some((a) => a.name === SAR_ACCOUNT_NAME);
   const settings = { currency: D.base, fxRates: rateValue(D) ? [{ date: ctx.today, currency: 'SAR', rate: rateValue(D) }] : [] };
-  const total = rows.reduce((s, a) => s + convert(amountOf(a.balance) || 0, accountCur(D, a), D.base, settings, ctx.today), 0);
+  const totalEl = h('strong.amount');
+  const paintTotal = () => {
+    const total = rows.reduce((s, a) => s + convert(amountOf(a.balance) || 0, accountCur(D, a), D.base, settings, ctx.today), 0);
+    totalEl.textContent = `≈ ${money(total, { currency: D.base })}`;
+  };
+  paintTotal();
   return h('div.onboarding-step',
     stepHead('حساباتك', 'ضيف الأماكن اللي فلوسك فيها دلوقتي بالرصيد التقريبي. تقدر تضيف الباقي بعدين، وتقدر تعدّي الخطوة دي خالص.', 'bank'),
-    rows.length ? h('div.onboarding-accounts', rows.map((a) => accountRow(D, a, api))) : h('p.onboarding-empty', 'لسه مضفتش حساب. اختار من اللي تحت أو اضغط "تخطّي" وكمّل.'),
+    rows.length ? h('div.onboarding-accounts', rows.map((a) => accountRow(D, a, api, paintTotal))) : h('p.onboarding-empty', 'لسه مضفتش حساب. اختار من اللي تحت أو اضغط "تخطّي" وكمّل.'),
     h('div.onboarding-presets',
       h('p.onboarding-presets-label', 'إضافة سريعة'),
       h('div.onboarding-chips',
@@ -259,7 +264,7 @@ function accountsStep(ctx, D, api) {
           D.accounts.push({ key: newKey(), type: 'other', name: '', on: true, balance: '', currency: null, emergency: false, custom: true });
           api.rerender();
         } }, icon('plus', { size: 16 }), 'حساب تاني'))),
-    rows.length ? h('div.onboarding-total', h('span', 'إجمالي حساباتك'), h('strong.amount', `≈ ${money(total, { currency: D.base })}`)) : null);
+    rows.length ? h('div.onboarding-total', h('span', 'إجمالي حساباتك'), totalEl) : null);
 }
 
 function riskStep(ctx, D, api) {

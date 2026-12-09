@@ -671,11 +671,12 @@ export function createInboxProcessor({
     total.rejected += rejected.length;
     const { before, after } = applyResult;
     const count = applied.length;
+    const undoable = () => count > 0 && store.getState() === after && typeof store.undo === 'function';
     notify({
       applied, rejected, recovered, dispatched: count, before, after,
-      undoable: count > 0 && store.getState() === after,
+      get undoable() { return undoable(); }, // false as soon as anything else changed the state
       undo: () => {
-        if (!count || store.getState() !== after || typeof store.undo !== 'function') return false;
+        if (!undoable()) return false;
         for (let i = 0; i < count; i += 1) store.undo();
         return true;
       },

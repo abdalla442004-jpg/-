@@ -10,11 +10,16 @@ import {
   addDays, addZakatYear, diffDays, formatHijri, isValidISO, isValidMonthKey, minISO, monthStart, relativeDays,
 } from '../core/dates.js';
 import { makeZakatRecord } from '../core/schema.js';
-import { END_OF_TIME, accountBalances, holdingPositions } from './ledger.js';
+import {
+  END_OF_TIME, accountBalances, holdingPositions, sortTransactions,
+} from './ledger.js';
 import { computeDebts } from './debts.js';
+import { computePurification } from './purification.js';
 
 const STALE_PRICE_DAYS = 7;
 const DEDUCTION_WINDOW_DAYS = 365;
+/** A saved hawl without a start date takes untagged payments made up to this many days before its end. */
+const PAYMENT_LOOKBACK_DAYS = 365;
 
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
@@ -25,15 +30,18 @@ const joinNotes = (...notes) => notes.filter(Boolean).join(' ');
 // Arabic notes and messages
 // ---------------------------------------------------------------------------
 const NOTE = {
-  negativeBalance: 'الرصيد بالسالب، فلا يدخل في حساب الزكاة.',
+  negativeBalance: 'رصيد بالسالب (سحب على المكشوف أو بطاقة ائتمان): دين مستحق الآن فيُخصم من الوعاء.',
+  negativeBalanceKept: 'الرصيد بالسالب دين عليك؛ لا يُخصم لأنك اخترت عدم خصم الديون من الإعدادات.',
   archivedAccount: 'حساب مؤرشف لكن ما زال فيه رصيد، فيدخل في الزكاة.',
   prepaid: 'يشمل زكاة دفعتها مقدمًا عن هذا الحول، لأن الزكاة المعجَّلة تُحسب ضمن مالك عند تمام الحول.',
   jewelryExempt: `حُلي للاستعمال الشخصي: ${ZAKAT_JEWELRY_OPTIONS.exempt.note} أما الحنفية فيوجبون فيه الزكاة، ويمكنك اختيار رأيهم من الإعدادات.`,
   jewelryZakatable: `حُلي للاستعمال الشخصي محسوب حسب اختيارك: ${ZAKAT_JEWELRY_OPTIONS.zakatable.note} أما جمهور الفقهاء فلا يوجبون الزكاة في الحُلي المعدّ للاستعمال.`,
   gold: 'ذهب للادخار أو الاستثمار: يُزكّى بقيمته السوقية.',
   silver: 'فضة للادخار أو الاستثمار: تُزكّى بقيمتها السوقية.',
-  realEstate: 'عقار للسكن أو الإيجار: الزكاة في الإيجار المدخر فقط، وهو محسوب ضمن أرصدة حساباتك. لو العقار معروض للبيع اجعل نسبة الزكاة 100%.',
-  realEstateForSale: 'عقار معروض للبيع (عروض تجارة): يُزكّى بقيمته السوقية كل حول.',
+  realEstate: 'عقار للسكن أو للإيجار (لم تشتره بنية التجارة): لا زكاة في قيمته، والزكاة في الإيجار المدخر فقط وهو محسوب ضمن أرصدة حساباتك. أما لو اشتريته بنية إعادة بيعه والربح منه فهو من عروض التجارة: اجعل نسبة الزكاة 100% حتى لو لم تعرضه للبيع بعد.',
+  realEstateForSale: 'عقار اشتريته بنية التجارة (لإعادة بيعه والربح منه) فهو من عروض التجارة: يُزكّى بقيمته السوقية كل حول عند جمهور الفقهاء، وعند المالكية من يشتري وينتظر ارتفاع السعر يزكّيه عند بيعه عن سنة واحدة.',
+  business: 'حصة في مشروع: الزكاة على نصيبك من أمواله الزكوية فقط (النقد والبضاعة بسعر السوق والديون المرجوة، ناقص ديونه المستحقة قريبًا)، ولا زكاة في المعدات والمباني والأثاث والسيارات. حدّد نسبة الزكاة بنسبة هذه الأموال من قيمة حصتك، ولو المشروع بيخرج الزكاة عن الشركاء فاجعلها 0%.',
+  shares: 'أسهم أو صندوق: لو اشتريتها للمتاجرة (تبيع قريبًا) فالزكاة على قيمتها السوقية كاملة. ولو للاقتناء طويل الأجل فالزكاة عند مجمع الفقه الإسلامي (قرار 28 (3/4) و120 (3/13)) على ما يقابل حصتك من الأصول الزكوية للشركة (النقد والبضاعة والديون المرجوة)، فإن لم يكن لها أصول زكوية فالزكاة في الأرباح الموزعة فقط؛ فعدّل النسبة، و100% هنا احتياط. ولو الشركة أو الصندوق يُخرج الزكاة عنك فاجعلها 0% حتى لا تُزكّي مرتين.',
   zeroPct: 'نسبة الزكاة المحددة لهذا الاستثمار 0%، فلا يدخل في وعاء الزكاة. راجع النسبة لو تغيّر الغرض منه.',
   partialPct: 'يُحسب جزء من القيمة فقط حسب نسبة الأصول الزكوية التي حددتها لهذا الاستثمار.',
   noPrice: 'لا يوجد سعر حالي لهذا الاستثمار، فحسبنا قيمته بتكلفة الشراء. حدّث السعر لتكون الحسبة أدق.',
@@ -41,6 +49,8 @@ const NOTE = {
   debtNoDueDate: 'دين بدون موعد سداد محدد: يُخصم كاملًا لأنه قد يُطلب في أي وقت.',
   debtPartlyDue: 'يُخصم فقط ما يُستحق سداده خلال 12 شهرًا من هذا الدين.',
   debtNotDue: 'هذا الدين يُستحق بعد أكثر من 12 شهرًا، فلا يُخصم هذا العام.',
+  unpaidZakat: 'زكاة مستحقة عن حول سابق ولم تُخرج بعد: دين واجب الأداء فورًا، فيُخصم من وعاء هذا الحول عند من يرى خصم الديون.',
+  purification: 'فوائد ربوية وأرباح غير مشروعة لم تتخلص منها بعد: ليست ملكًا لك، فلا زكاة فيها وتُخصم من وعاء الزكاة، ويجب إخراجها كاملة في وجوه الخير بنية التخلص منها.',
 };
 
 const metalName = (basis) => (basis === 'silver' ? 'الفضة' : 'الذهب');
@@ -83,14 +93,76 @@ export function hawlInfo(state, asOf) {
   };
 }
 
-/** Sum of zakat payments that reference a hawl (tx.hawlKey), optionally only those dated <= asOf. */
+/** The open hawl from settings.hawlStartDate ({ start, key } with key = its due date), or null. */
+function openHawl(state) {
+  const settings = state?.settings || {};
+  if (!isValidISO(settings.hawlStartDate)) return null;
+  const calendar = settings.zakatCalendar === 'gregorian' ? 'gregorian' : 'hijri';
+  return { start: settings.hawlStartDate, key: addZakatYear(settings.hawlStartDate, calendar) };
+}
+
+/**
+ * Which hawl each zakat payment dated <= cutoff pays: Map hawlKey -> [{ accountId, date, amount }].
+ * - A payment tagged with a hawl (tx.hawlKey) pays that hawl.
+ * - An untagged payment (a recurring zakat rule, a quick entry) pays, oldest first, the saved hawls
+ *   that still have zakat left and had started before it was paid (a saved hawl without a start date:
+ *   up to a year before its end), then the open hawl (settings.hawlStartDate, not saved yet) when it was
+ *   paid after that hawl started, as a payment in advance. What is left over stays with the last hawl it
+ *   paid; a payment that fits no hawl (made before any hawl started) pays none.
+ */
+function allocateZakatPayments(state, cutoff = END_OF_TIME) {
+  const out = new Map();
+  const add = (key, tx, amount) => {
+    if (!out.has(key)) out.set(key, []);
+    out.get(key).push({ accountId: tx.accountId, date: tx.date, amount });
+  };
+  const payments = sortTransactions((state?.transactions || []).filter((tx) => tx.type === 'zakat' && tx.date <= cutoff));
+  const records = (state?.zakatRecords || [])
+    .filter((r) => isValidISO(r.hawlEnd))
+    .sort((a, b) => (a.hawlEnd < b.hawlEnd ? -1 : a.hawlEnd > b.hawlEnd ? 1 : 0));
+  const left = new Map(); // saved hawl -> zakat not paid yet
+  for (const r of records) left.set(r.hawlEnd, (left.get(r.hawlEnd) || 0) + Math.max(0, Number(r.due) || 0));
+  const untagged = [];
+  for (const tx of payments) {
+    const amount = Number(tx.amount) || 0;
+    if (isValidISO(tx.hawlKey)) {
+      add(tx.hawlKey, tx, amount);
+      if (left.has(tx.hawlKey)) left.set(tx.hawlKey, left.get(tx.hawlKey) - amount);
+    } else {
+      untagged.push(tx);
+    }
+  }
+  const open = openHawl(state);
+  const openKey = open && !left.has(open.key) ? open.key : null;
+  for (const tx of untagged) {
+    let rest = Number(tx.amount) || 0;
+    let last = null;
+    for (const r of records) {
+      if (rest <= 0) break;
+      const start = isValidISO(r.hawlStart) ? r.hawlStart : addDays(r.hawlEnd, -PAYMENT_LOOKBACK_DAYS);
+      const due = left.get(r.hawlEnd);
+      if (!(due > 0) || tx.date <= start) continue;
+      const part = Math.min(rest, due);
+      add(r.hawlEnd, tx, part);
+      left.set(r.hawlEnd, due - part);
+      rest -= part;
+      last = r.hawlEnd;
+    }
+    if (rest > 0 && openKey && tx.date > open.start) add(openKey, tx, rest);
+    else if (rest > 0 && last) add(last, tx, rest);
+  }
+  return out;
+}
+
+const paidFrom = (allocation, hawlKey) => (allocation.get(hawlKey) || []).reduce((s, p) => s + p.amount, 0);
+
+/**
+ * Zakat paid for a hawl (its key = its end date), counting payments dated <= asOf: payments tagged
+ * with that hawl plus the share of untagged payments it receives (see allocateZakatPayments).
+ */
 export function zakatPaidFor(state, hawlKey, asOf = END_OF_TIME) {
   if (!hawlKey) return 0;
-  let paid = 0;
-  for (const tx of state?.transactions || []) {
-    if (tx.type === 'zakat' && tx.hawlKey === hawlKey && tx.date <= asOf) paid += Number(tx.amount) || 0;
-  }
-  return paid;
+  return paidFrom(allocateZakatPayments(state, asOf), hawlKey);
 }
 
 // ---------------------------------------------------------------------------
@@ -101,24 +173,40 @@ export function zakatPaidFor(state, hawlKey, asOf = END_OF_TIME) {
 function prepaidByAccount(state, date, hawlKey) {
   const out = new Map();
   if (!hawlKey) return out;
-  for (const tx of state.transactions || []) {
-    if (tx.type !== 'zakat' || tx.hawlKey !== hawlKey || tx.date > date) continue;
-    out.set(tx.accountId, (out.get(tx.accountId) || 0) + (Number(tx.amount) || 0));
+  for (const p of allocateZakatPayments(state, date).get(hawlKey) || []) {
+    out.set(p.accountId, (out.get(p.accountId) || 0) + p.amount);
   }
   return out;
 }
 
-/** Cash in every account (any type) is zakatable; a negative balance counts as 0. */
-function accountItems(state, date, hawlKey) {
+/**
+ * Cash in every account (any type) is zakatable. A negative balance (overdraft, credit card) is a
+ * debt due now: a deduction item when `deductDebts`, else listed at 0. Returns { accounts, negatives }.
+ */
+function accountItems(state, date, hawlKey, deductDebts) {
   const balances = accountBalances(state, date);
   const prepaid = prepaidByAccount(state, date, hawlKey);
-  const items = [];
+  const accounts = [];
+  const negatives = [];
   for (const account of state.accounts || []) {
     const addBack = prepaid.get(account.id) || 0;
     const value = (balances[account.id] || 0) + addBack;
     if (value === 0 && (account.archived || (account.openingDate || '') > date)) continue;
+    const prepaidNote = addBack > 0 ? NOTE.prepaid : '';
+    if (value < 0 && deductDebts) {
+      negatives.push({
+        kind: 'deduction',
+        id: account.id,
+        label: account.name,
+        value: -value,
+        pct: 100,
+        zakatable: value,
+        note: joinNotes(prepaidNote, NOTE.negativeBalance),
+      });
+      continue;
+    }
     const negative = value < 0;
-    items.push({
+    accounts.push({
       kind: 'account',
       id: account.id,
       label: account.name,
@@ -126,13 +214,13 @@ function accountItems(state, date, hawlKey) {
       pct: negative ? 0 : 100,
       zakatable: negative ? 0 : value,
       note: joinNotes(
-        addBack > 0 ? NOTE.prepaid : '',
-        negative ? NOTE.negativeBalance : '',
+        prepaidNote,
+        negative ? NOTE.negativeBalanceKept : '',
         !negative && account.archived ? NOTE.archivedAccount : '',
       ),
     });
   }
-  return items;
+  return { accounts, negatives };
 }
 
 function holdingLabel(holding, assetClass) {
@@ -145,11 +233,13 @@ function holdingLabel(holding, assetClass) {
 function holdingNote(assetClass, pct, jewelry, jewelryZakatable, priceKnown) {
   let note;
   if (jewelry) note = jewelryZakatable ? NOTE.jewelryZakatable : NOTE.jewelryExempt;
+  else if (assetClass === 'business') note = NOTE.business;
   else if (pct <= 0) note = assetClass === 'real_estate' ? NOTE.realEstate : NOTE.zeroPct;
   else if (pct < 100) note = NOTE.partialPct;
   else if (assetClass === 'real_estate') note = NOTE.realEstateForSale;
   else if (assetClass === 'gold') note = NOTE.gold;
   else if (assetClass === 'silver') note = NOTE.silver;
+  else if (assetClass === 'stock' || assetClass === 'equity_fund') note = NOTE.shares;
   return joinNotes(note, priceKnown ? '' : NOTE.noPrice);
 }
 
@@ -246,14 +336,65 @@ function debtItems(state, date, settings) {
 }
 
 /**
+ * Zakat of saved hawls that ended before `date` and is still unpaid on `date`: a debt due now, deducted
+ * like the user's other debts.
+ */
+function unpaidZakatItems(state, date, digits) {
+  const allocation = allocateZakatPayments(state, date);
+  const items = [];
+  for (const record of state.zakatRecords || []) {
+    if (!isValidISO(record.hawlEnd) || record.hawlEnd >= date) continue;
+    const remaining = Math.max(0, (Number(record.due) || 0) - paidFrom(allocation, record.hawlEnd));
+    if (!(remaining > 0)) continue;
+    items.push({
+      kind: 'deduction',
+      id: record.id,
+      label: `زكاة حول سابق لم تُخرج (${formatHijri(record.hawlEnd, { digits })})`,
+      value: remaining,
+      pct: 100,
+      zakatable: -remaining,
+      note: NOTE.unpaidZakat,
+    });
+  }
+  return items;
+}
+
+/**
+ * Riba interest and impermissible profit not given away yet (computePurification.remaining): not the
+ * user's property, so never zakatable. Always deducted, whatever the debts setting.
+ */
+function purificationItems(state, date) {
+  const { remaining } = computePurification(state, date);
+  if (!(remaining > 0)) return [];
+  return [{
+    kind: 'deduction',
+    id: 'purification',
+    label: 'مبالغ التطهير (فوائد ربوية وأرباح غير مشروعة)',
+    value: remaining,
+    pct: 100,
+    zakatable: -remaining,
+    note: NOTE.purification,
+  }];
+}
+
+/**
  * Items and totals valued at `date`. `hawlKey` (the hawl being assessed) lets zakat paid in advance
  * for that hawl count as part of the wealth, so prepaying never lowers the amount due.
+ * Deductions: negative balances, debts due within 12 months and earlier hawls' unpaid zakat (when
+ * settings.zakatDeductDebts), and purification money (always).
  */
 function zakatBase(state, date, hawlKey) {
   const settings = state.settings || {};
-  const accounts = accountItems(state, date, hawlKey);
+  const deductDebts = !!settings.zakatDeductDebts;
+  const { accounts, negatives } = accountItems(state, date, hawlKey, deductDebts);
   const holdings = holdingItems(state, date, settings);
-  const { receivables, deductions } = debtItems(state, date, settings);
+  const { receivables, deductions: debtDeductions } = debtItems(state, date, settings);
+  const deductions = [
+    ...negatives,
+    ...debtDeductions,
+    ...(deductDebts ? unpaidZakatItems(state, date, digitsOf(settings)) : []),
+    ...purificationItems(state, date),
+  ];
   const sum = (list) => list.reduce((s, it) => s + it.zakatable, 0);
   const cash = sum(accounts);
   const investments = sum(holdings);
@@ -280,12 +421,13 @@ function assess(state, date, hawlKey) {
 }
 
 function recordsWithPayments(state, asOf) {
+  const allocation = allocateZakatPayments(state, asOf);
   return [...(state.zakatRecords || [])]
     .sort((a, b) => String(b.hawlEnd || '').localeCompare(String(a.hawlEnd || ''))
       || String(b.calculatedAt || '').localeCompare(String(a.calculatedAt || ''))
       || String(b.id || '').localeCompare(String(a.id || '')))
     .map((record) => {
-      const paid = zakatPaidFor(state, record.hawlEnd, asOf);
+      const paid = record.hawlEnd ? paidFrom(allocation, record.hawlEnd) : 0;
       return { record, paid, remaining: Math.max(0, (record.due || 0) - paid) };
     });
 }
@@ -320,12 +462,14 @@ function zakatWarnings(settings, nisab, hawl, aboveNisab, asOf) {
     });
   }
   if (!nisab.missingPrice && !aboveNisab) {
-    warnings.push({
-      code: 'below_nisab',
-      message: hawl.status === 'due'
-        ? 'صافي أموالك الزكوية في موعد الحول كان أقل من النصاب: لا زكاة عليك عن هذا الحول.'
-        : 'صافي أموالك الزكوية أقل من النصاب حاليًا: لا زكاة عليك ما دام أقل من النصاب في موعد الحول.',
-    });
+    let message;
+    if (hawl.status === 'due') message = 'صافي أموالك الزكوية في موعد الحول كان أقل من النصاب: لا زكاة عليك عن هذا الحول.';
+    else if (hawl.status === 'not_set') message = 'صافي أموالك الزكوية أقل من النصاب حاليًا: لا زكاة عليك الآن، ويبدأ حولك من اليوم الذي تبلغ فيه أموالك النصاب.';
+    else {
+      // The continuity of the hawl is disputed: say which view is applied and what the majority hold.
+      message = 'صافي أموالك الزكوية أقل من النصاب حاليًا. ميزان يأخذ برأي الحنفية: العبرة ببلوغ النصاب في أول الحول وآخره، فلا زكاة عليك إن بقيت أموالك أقل من النصاب في موعد الحول. وعند جمهور الفقهاء ينقطع الحول متى نقص المال عن النصاب، ويبدأ حول جديد من يوم بلوغه النصاب مرة أخرى؛ فإن أخذت برأيهم فعدّل تاريخ بداية الحول.';
+    }
+    warnings.push({ code: 'below_nisab', message });
   }
   return warnings;
 }
@@ -365,7 +509,10 @@ export function computeZakat(state, asOf) {
 
 /**
  * Snapshot that closes the current hawl: hawlEnd = the hawl due date (asOf when no hawl is set),
- * balances valued at min(asOf, hawlEnd). The reducer stores it and starts the next hawl.
+ * balances valued at min(asOf, hawlEnd). The reducer stores it. When the zakatable net was at or above
+ * the nisab the next hawl starts at hawlEnd; when it was below, the hawl lapses and a new one starts
+ * only on the day the wealth reaches the nisab again; without a metal price (record.nisab 0) the nisab
+ * cannot be judged and the hawl must not be closed.
  */
 export function buildZakatRecord(state, asOf, env) {
   const hawl = hawlInfo(state, asOf);
@@ -373,7 +520,7 @@ export function buildZakatRecord(state, asOf, env) {
   const a = assess(state, minISO(asOf, hawlEnd), hawlEnd);
   let note = '';
   if (a.nisab.missingPrice) note = `لم يكن سعر ${metalName(a.nisab.basis)} مُدخلًا وقت الحساب، فلم يُحكم ببلوغ النصاب.`;
-  else if (!a.aboveNisab) note = 'صافي الأموال الزكوية كان أقل من النصاب وقت الحساب، فلا زكاة مستحقة عن هذا الحول.';
+  else if (!a.aboveNisab) note = 'صافي الأموال الزكوية كان أقل من النصاب في نهاية الحول، فلا زكاة عن هذا الحول وينتهي الحول. يبدأ حول جديد من اليوم الذي تبلغ فيه أموالك النصاب مرة أخرى.';
   if (!hawl.startDate) note = joinNotes(note, 'لم تكن بداية الحول محددة، فاعتُبر تاريخ الحساب نهاية الحول.');
   return makeZakatRecord({
     hawlStart: hawl.startDate,
@@ -395,18 +542,17 @@ function snapshotDate(snapshot) {
 }
 
 /**
- * Suggested hawl start: the earliest snapshot (on or before asOf) whose net worth reached the nisab,
- * else asOf when today's net zakatable wealth reaches it, else null (also null without a metal price).
+ * Suggested hawl start: the earliest snapshot date (on or before asOf) on which the zakatable net (the
+ * computeZakat base, not net worth: a home, exempt jewelry and long-term debts do not count) reached
+ * the nisab, valued with today's metal prices; else asOf when today's zakatable net reaches it; else
+ * null (also null without a metal price).
  */
 export function suggestHawlStart(state, asOf) {
   const nisab = nisabInfo(state?.settings);
   if (nisab.missingPrice || nisab.value <= 0) return null;
-  const snaps = (state.snapshots || [])
-    .map((s) => ({ s, date: snapshotDate(s) }))
-    .filter((x) => x.date && x.date <= asOf)
-    .sort((a, b) => a.date.localeCompare(b.date));
-  for (const { s, date } of snaps) {
-    if ((Number(s.netWorth) || 0) >= nisab.value) return date;
+  const dates = [...new Set((state.snapshots || []).map(snapshotDate).filter((d) => d && d <= asOf))].sort();
+  for (const date of dates) {
+    if (zakatBase(state, date, null).totals.net >= nisab.value) return date;
   }
   return zakatBase(state, asOf, null).totals.net >= nisab.value ? asOf : null;
 }
