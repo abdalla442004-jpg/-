@@ -12,7 +12,7 @@ import {
 } from '../core/constants.js';
 import { FX_PIVOT, isCurrencyCode, currencyInfo } from '../core/currencies.js';
 import {
-  baseCurrency, itemCurrency, convertInfo, normalizeRate, upsertRate, removeRate,
+  baseCurrency, itemCurrency, convertInfo, convertPrice, metalPricesCurrency, normalizeRate, upsertRate, removeRate,
 } from '../core/fx.js';
 import { roundMinor } from '../core/money.js';
 import { isValidISO, isValidMonthKey } from '../core/dates.js';
@@ -205,6 +205,12 @@ const DEDICATED_SETTINGS = {
   fxRates: 'أسعار الصرف مبتتعدّلش من هنا: سجّل أو احذف كل سعر لوحده من «العملات وأسعار الصرف» في الإعدادات (fx/setRate و fx/deleteRate)',
 };
 
+/**
+ * settings/update { patch }. metalPrices are quoted in metalPricesCurrency: when the patch changes that currency,
+ * every saved price the patch does not re-enter is converted into the new currency at today's rate (a standing
+ * price, like the money settings of settings/setBaseCurrency) instead of being re-read in it; converting alone does
+ * not count as a price update (metalPricesUpdatedAt is kept).
+ */
 function settingsUpdate(state, action, env) {
   // an undefined value means "not sent" (as in the validation), so it never wipes a setting
   const patch = Object.fromEntries(Object.entries(requirePatch(action)).filter(([, v]) => v !== undefined));
@@ -212,9 +218,20 @@ function settingsUpdate(state, action, env) {
   validateSettingsPatch(patch);
   const next = { ...state.settings, ...patch };
   if ('expectedReturns' in patch) next.expectedReturns = { ...state.settings.expectedReturns, ...patch.expectedReturns };
-  if ('metalPrices' in patch) {
-    next.metalPrices = { ...state.settings.metalPrices, ...patch.metalPrices };
-    if (Object.keys(patch.metalPrices).length) next.metalPricesUpdatedAt = env.today;
+  const sent = 'metalPrices' in patch ? patch.metalPrices : {};
+  const from = metalPricesCurrency(state.settings);
+  const to = 'metalPricesCurrency' in patch ? patch.metalPricesCurrency : from;
+  if (to !== from || 'metalPrices' in patch) {
+    const kept = {};
+    for (const [metal, price] of Object.entries(state.settings.metalPrices || {})) {
+      if (metal in sent) continue;
+      if (to === from || !(isNum(price) && price > 0)) { kept[metal] = price; continue; }
+      const converted = convertPrice(price, from, to, state.settings, env.today);
+      if (converted === null) fail('مفيش سعر صرف للعملة دي، سجّل السعر الأول', 'metalPricesCurrency');
+      kept[metal] = converted; // 6 decimals of a minor unit (convertPrice): the nisab stays what it was
+    }
+    next.metalPrices = { ...state.settings.metalPrices, ...kept, ...sent };
+    if (Object.keys(sent).length) next.metalPricesUpdatedAt = env.today;
   }
   return withMeta(state, { settings: next }, env);
 }
@@ -876,8 +893,17 @@ function zakatCloseHawl(state, action, env) {
   }
   reqNum(raw, 'rate', 'نسبة الزكاة لازم تكون بين 0 و100', { max: 100 });
   reqCurrency(raw);
+  // optional (buildZakatRecord sets both): what is owed per currency, and the day the wealth was valued on
+  if (raw.dueByCurrency !== undefined && raw.dueByCurrency !== null && (!isObj(raw.dueByCurrency)
+    || Object.entries(raw.dueByCurrency).some(([code, v]) => !isCurrencyCode(code) || !isInt(v) || v < 0 || v > MAX_MINOR))) {
+    fail('مبالغ الزكاة لكل عملة لازم تكون أرقام صحيحة لا تقل عن صفر', 'dueByCurrency');
+  }
+  if (raw.valuationDate !== undefined && raw.valuationDate !== null && !isValidISO(raw.valuationDate)) {
+    fail('تاريخ تقييم الزكاة غير صحيح', 'valuationDate');
+  }
   const record = makeZakatRecord({ ...raw, id: env.uid('zk') }, entityEnv(state, env));
   if (record.hawlStart && record.hawlStart > record.hawlEnd) fail('بداية الحول بعد نهايته', 'hawlStart');
+  if (record.valuationDate && record.valuationDate > record.hawlEnd) fail('تاريخ تقييم الزكاة بعد نهاية الحول', 'valuationDate');
   if (state.zakatRecords.some((z) => z.hawlEnd === record.hawlEnd)) fail('الحول ده اتقفل قبل كده', 'hawlEnd');
   // without a nisab (no gold/silver price) nobody can tell whether the wealth reached it: refuse to close
   if (!(record.nisab > 0)) fail(MSG_NISAB_MISSING, 'nisab');

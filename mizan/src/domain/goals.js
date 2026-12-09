@@ -16,7 +16,10 @@ function statusFor(goal, current, remaining, asOf) {
   if (asOf > goal.targetDate) return 'overdue';
   const start = String(goal.createdAt || '').slice(0, 10) || asOf;
   const total = diffDays(start, goal.targetDate);
-  const elapsed = total > 0 ? Math.min(total, Math.max(0, diffDays(start, asOf))) : 0;
+  // createdAt is a UTC timestamp and asOf a local date, so a goal made today can start "yesterday" (00:00-02:00 in
+  // Cairo): the first day never counts as time elapsed.
+  const sinceStart = diffDays(start, asOf);
+  const elapsed = total > 0 ? Math.min(total, sinceStart <= 1 ? 0 : sinceStart) : 0;
   const fraction = total > 0 ? elapsed / total : 1;
   return current >= goal.targetAmount * fraction * 0.9 ? 'on_track' : 'behind';
 }

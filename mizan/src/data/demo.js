@@ -145,10 +145,11 @@ export function buildDemoState({ today = '2026-12-09' } = {}) {
     purificationPct: 4, expectedReturnPct: 18, notes: 'نسبة التطهير حسب تقرير الصندوق',
   });
 
-  // a small Saudi Islamic commodity-murabaha money-market fund, priced in riyals (unit price about 10.4 SAR)
+  // a small Saudi Islamic money-market fund (wakala / mudaraba placements, like ASSET_CLASSES.money_market), priced
+  // in riyals (unit price about 10.4 SAR)
   const sarFundPrices = navSeries(1040, 0.0035, 0);
   const sarFund = mkHolding({
-    name: 'صندوق مرابحة بالريال (سلع)', assetClass: 'money_market', currency: 'SAR', unit: 'unit', institution: 'مصرف الراجحي',
+    name: 'صندوق نقدي إسلامي بالريال', assetClass: 'money_market', currency: 'SAR', unit: 'unit', institution: 'مصرف الراجحي',
     openingQuantity: 150, openingCost: 150 * 1000, openingDate: addMonths(start, -4),
     price: lastOf(sarFundPrices).price, priceDate: lastOf(sarFundPrices).date, prices: sarFundPrices,
     expectedReturnPct: 4.5, liquidity: 'short', notes: 'ادخار بالريال، العائد متوقع وليس مضمونًا',
@@ -332,7 +333,7 @@ export function buildDemoState({ today = '2026-12-09' } = {}) {
     const fundAmount = sar(300);
     add(D(5), 1, {
       type: 'buy', accountId: rajhi.id, holdingId: sarFund.id, amount: fundAmount,
-      quantity: roundQty(fundAmount / navAt(sarFundPrices, D(5))), note: 'اشتراك شهري في صندوق المرابحة بالريال',
+      quantity: roundQty(fundAmount / navAt(sarFundPrices, D(5))), note: 'اشتراك شهري في الصندوق النقدي بالريال',
     });
   });
 

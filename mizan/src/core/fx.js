@@ -114,6 +114,21 @@ export function rateFor(settings, code, date) {
 }
 
 /**
+ * The exchange rate between two currencies on `date`, for labels ("1 ر.س = 14.33 ج.م", "1 ج.م = 0.0698 ر.س"):
+ * { rate (units of `to` per 1 unit of `from`), date (the saved rate's date, null between the same currency or
+ * EGP and EGP), estimated, ok }. Saved rates are EGP per unit, so a label in another base currency needs this cross
+ * rate, never rateFor(code).rate alone. ok: false (rate 0) when a currency has no usable rate.
+ */
+export function crossRate(settings, from, to, date) {
+  if (from === to) return { rate: 1, date: null, estimated: false, ok: true };
+  const rf = rateFor(settings, from, date);
+  const rt = rateFor(settings, to, date);
+  if (!(rf.rate > 0) || !(rt.rate > 0)) return { rate: 0, date: null, estimated: true, ok: false };
+  const when = rf.date && rt.date ? (rf.date < rt.date ? rf.date : rt.date) : rf.date || rt.date || null;
+  return { rate: rf.rate / rt.rate, date: when, estimated: rf.estimated || rt.estimated, ok: true };
+}
+
+/**
  * Convert with details: { amount (integer minor of `to`), rate (units of `to` per unit of `from`), estimated, ok }.
  * ok: false (amount 0) when a currency has no usable rate.
  */

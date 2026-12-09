@@ -290,6 +290,9 @@ export function debtBalances(state, asOf = END_OF_TIME) {
  * outstanding is converted at the rate of asOf, item by item (so a total is the sum of the items' base values).
  * byCurrency = { [code]: { cash, investments, receivables, liabilities, total } } in native minor units of each
  * currency that has an account, holding or open debt (the base currency always; base first, then catalog order).
+ * Because each item is rounded to the base currency on its own, converting a byCurrency total in one go can differ
+ * from the base total by a minor unit per item: show `total` (and the other base figures) as the total, never a sum
+ * of converted byCurrency rows.
  */
 export function netWorth(state, asOf = END_OF_TIME) {
   const settings = state.settings;
