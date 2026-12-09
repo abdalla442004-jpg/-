@@ -56,7 +56,7 @@ async function assistantChat({ page, h, assert }) {
   assert.equal(calls[0].prompt[0].role, 'user', 'instructions turn first');
   assert.equal(calls[0].opts.modelTier, 'default');
   assert.equal(calls[0].opts.cache, false);
-  assert.equal(calls[0].opts.tools.length, 7);
+  assert.equal(calls[0].opts.tools.length, 10);
   await h.shot('assistant-answer-mobile.png');
 
   // ----- a draft card from draftTransaction: shown, never saved, opens the form prefilled --------------------

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   baseCurrency, normalizeRate, rateFor, convert, convertInfo, toBase, sumInBase, currenciesInUse, fxStatus,
-  impliedRate, upsertRate, removeRate, itemCurrency, metalPricesCurrency, isValidRateEntry, convertPrice, cleanRates,
+  impliedRate, upsertRate, removeRate, itemCurrency, metalPricesCurrency, isValidRateEntry, convertPrice, cleanRates, crossRate,
 } from '../../src/core/fx.js';
 import { CURRENCIES, CURRENCY_CODES, FX_PIVOT, INDICATIVE_FX, FX_MAX_ENTRIES, isCurrencyCode, currencyInfo } from '../../src/core/currencies.js';
 import { addDays } from '../../src/core/dates.js';
@@ -341,3 +341,23 @@ test('upsertRate: duplicates already in the list collapse to one entry (regressi
   assert.equal(dup.length, 3, 'input not mutated');
 });
 
+
+test('crossRate: units of `to` per unit of `from`, for rate labels in either base (regression: SAR base showed 14.33)', () => {
+  // base EGP: 1 riyal = 14.33 pounds, the saved rate of 2026-12-07
+  assert.deepEqual(crossRate(settings(), 'SAR', 'EGP', '2026-12-09'), { rate: 14.33, date: '2026-12-07', estimated: false, ok: true });
+  // base SAR: 1 pound = 1 / 14.33 riyals (about 0.0698), never the stored 14.33 read as riyals per pound
+  const sar = crossRate(settings({ currency: 'SAR' }), 'EGP', 'SAR', '2026-12-09');
+  assert.equal(sar.rate, 1 / 14.33);
+  assert.equal(sar.rate.toFixed(4), '0.0698');
+  assert.equal(sar.date, '2026-12-07');
+  assert.equal(sar.ok, true);
+  // the rate of the date asked for
+  assert.equal(crossRate(settings(), 'SAR', 'EGP', '2026-11-15').rate, 14.2);
+  assert.equal(crossRate(settings(), 'SAR', 'EGP', '2026-11-15').date, '2026-11-01');
+  // same currency: 1, no date; the placeholder rate is marked estimated; an unknown code cannot convert
+  assert.deepEqual(crossRate(settings(), 'SAR', 'SAR', '2026-12-09'), { rate: 1, date: null, estimated: false, ok: true });
+  assert.deepEqual(crossRate(settings({ fxRates: [] }), 'SAR', 'EGP', '2026-12-09'), { rate: INDICATIVE_FX.SAR, date: INDICATIVE_FX.asOf, estimated: true, ok: true });
+  assert.deepEqual(crossRate(settings(), 'USD', 'EGP', '2026-12-09'), { rate: 0, date: null, estimated: true, ok: false });
+  // agrees with convertInfo
+  assert.equal(crossRate(settings(), 'EGP', 'SAR', '2026-12-09').rate, convertInfo(100, 'EGP', 'SAR', settings(), '2026-12-09').rate);
+});

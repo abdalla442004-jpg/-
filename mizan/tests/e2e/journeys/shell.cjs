@@ -26,7 +26,7 @@ async function normalMode({ page, h, assert, errors }) {
   assert.equal(await page.locator('.fab').getAttribute('aria-label'), 'إضافة معاملة');
 
   // More sheet reaches every other route (the assistant only exists inside Claude).
-  const more = ['investments', 'accounts', 'budget', 'zakat', 'goals', 'debts', 'reports', 'learn', 'settings'];
+  const more = ['investments', 'advice', 'accounts', 'budget', 'zakat', 'goals', 'debts', 'reports', 'learn', 'settings'];
   for (const id of more) {
     await h.click('المزيد');
     await page.waitForSelector('.more-sheet', { timeout: 5000 });

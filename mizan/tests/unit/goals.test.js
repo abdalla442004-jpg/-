@@ -95,6 +95,15 @@ test('a goal created today with a future date: nothing expected yet', () => {
   assert.equal(computeGoals(f.state, f.today)[0].status, 'on_track');
 });
 
+test('a goal created after midnight local time (still yesterday in UTC) is not behind on its first day (regression)', () => {
+  const f = fixture({ today: '2026-12-09' });
+  // 01:30 on 9 December in Cairo is 23:30 UTC on the 8th: one "elapsed" day of twelve made it behind with nothing saved
+  f.goal({ targetAmount: egp(1000), targetDate: '2026-12-20', createdAt: '2026-12-08T23:30:00.000Z' });
+  assert.equal(computeGoals(f.state, '2026-12-09')[0].status, 'on_track');
+  // the pace still applies once real days pass
+  assert.equal(computeGoals(f.state, '2026-12-12')[0].status, 'behind');
+});
+
 test('sorted by priority then target date, undated last', () => {
   const f = fixture({ today: '2026-12-09' });
   f.goal({ name: 'c', priority: 2, targetAmount: 1, targetDate: '2027-01-01' });

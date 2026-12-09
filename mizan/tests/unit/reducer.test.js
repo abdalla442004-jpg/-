@@ -4,7 +4,7 @@ import { fixture, egp, sar, sarRates } from './_helpers.js';
 import { reduce, ValidationError, ACTION_TYPES } from '../../src/state/reducer.js';
 import { createEmptyState, validateState } from '../../src/core/schema.js';
 import { debtBalances, accountBalance } from '../../src/domain/ledger.js';
-import { buildZakatRecord } from '../../src/domain/zakat.js';
+import { buildZakatRecord, nisabInfo } from '../../src/domain/zakat.js';
 
 function deepFreeze(o) {
   if (o && typeof o === 'object' && !Object.isFrozen(o)) {
@@ -1016,6 +1016,62 @@ test('settings/update refuses currency and fxRates and points to their own actio
   assert.equal(s.settings.currency, 'EGP');
   assert.equal(s.settings.metalPricesCurrency, 'SAR');
   bad(() => run(state, { type: 'settings/update', patch: { metalPricesCurrency: 'USD' } }), 'metalPricesCurrency');
+});
+
+test('settings/update: a new metalPricesCurrency converts the saved metal prices at today\'s rate (the nisab stays the same)', () => {
+  const { run, state } = fxBase();
+  state.settings.metalPrices = { gold24: egp(6600), gold21: egp(5775), gold18: 0, silver: egp(80) };
+  state.settings.metalPricesUpdatedAt = '2026-12-01';
+  state.settings.nisabBasis = 'silver';
+  const nisab = (st) => nisabInfo(st.settings, '2026-12-09').value;
+  assert.equal(nisab(state), 595 * egp(80));
+  // EGP -> SAR at 14.33 (the rate of 2026-12-07): 6,600 / 14.33 = 460.5722261 riyals, 6 decimals of a halala kept
+  const s = run(state, { type: 'settings/update', patch: { metalPricesCurrency: 'SAR' } });
+  assert.equal(s.settings.metalPricesCurrency, 'SAR');
+  assert.deepEqual(s.settings.metalPrices, { gold24: 46057.22261, gold21: 40300.069784, gold18: 0, silver: 558.269365 });
+  assert.deepEqual(Object.keys(s.settings.metalPrices), ['gold24', 'gold21', 'gold18', 'silver']);
+  assert.equal(s.settings.metalPricesUpdatedAt, '2026-12-01'); // converting is not a new price
+  assert.equal(nisab(s), nisab(state)); // before the fix the EGP numbers were re-read as riyals: 14.33 times the nisab
+  assert.equal(nisabInfo({ ...s.settings, nisabBasis: 'gold' }, '2026-12-09').value, 85 * egp(6600));
+  assert.deepEqual(state.settings.metalPrices, { gold24: egp(6600), gold21: egp(5775), gold18: 0, silver: egp(80) }); // input untouched
+  // a price sent with the new currency is taken as typed (already in that currency) and stamps the date
+  const typed = run(state, { type: 'settings/update', patch: { metalPricesCurrency: 'SAR', metalPrices: { gold24: sar(470) } } });
+  assert.equal(typed.settings.metalPrices.gold24, sar(470));
+  assert.equal(typed.settings.metalPrices.silver, 558.269365);
+  assert.equal(typed.settings.metalPricesUpdatedAt, '2026-12-09');
+  // the same currency again, or prices alone: nothing is converted (as before)
+  assert.deepEqual(run(state, { type: 'settings/update', patch: { metalPricesCurrency: 'EGP' } }).settings.metalPrices, state.settings.metalPrices);
+  const priced = run(state, { type: 'settings/update', patch: { metalPrices: { silver: egp(85) } } });
+  assert.deepEqual(priced.settings.metalPrices, { gold24: egp(6600), gold21: egp(5775), gold18: 0, silver: egp(85) });
+  // and back to pounds: the original prices to the piastre
+  const back = run(s, { type: 'settings/update', patch: { metalPricesCurrency: 'EGP' } });
+  for (const metal of ['gold24', 'gold21', 'gold18', 'silver']) assert.equal(Math.round(back.settings.metalPrices[metal]), state.settings.metalPrices[metal], metal);
+});
+
+test('zakat/closeHawl keeps dueByCurrency and valuationDate from buildZakatRecord and refuses malformed ones', () => {
+  const f = fixture({ settings: { fxRates: sarRates() } });
+  const env = () => ({ uid: f.uid, now: NOW, today: f.today });
+  const run = (st, action) => reduce(deepFreeze(st), action, env());
+  f.account({ name: 'بنك', type: 'bank', currency: 'EGP', openingBalance: egp(6000), openingDate: '2025-01-01' });
+  f.account({ name: 'الراجحي', type: 'bank', currency: 'SAR', openingBalance: sar(2000), openingDate: '2025-01-01' });
+  const s0 = run(f.state, { type: 'settings/update', patch: { hawlStartDate: '2025-12-01', nisabBasis: 'silver', metalPrices: { silver: egp(5) } } });
+  const rec = buildZakatRecord(s0, '2026-12-09', env());
+  assert.equal(rec.valuationDate, rec.hawlEnd); // the hawl ended before today: valued on its last day
+  assert.deepEqual(Object.keys(rec.dueByCurrency).sort(), ['EGP', 'SAR']);
+  assert.equal(rec.dueByCurrency.SAR, sar(50)); // 2.5% of 2,000 riyals, owed in riyals
+  const closed = run(s0, { type: 'zakat/closeHawl', record: rec });
+  assert.deepEqual(closed.zakatRecords[0].dueByCurrency, rec.dueByCurrency);
+  assert.equal(closed.zakatRecords[0].valuationDate, rec.valuationDate);
+  assert.deepEqual(validateState(closed).errors, []);
+  const close = (record) => run(s0, { type: 'zakat/closeHawl', record: { ...rec, ...record } });
+  for (const dueByCurrency of ['x', [], { USD: 100 }, { SAR: -1 }, { SAR: 1.5 }, { SAR: '100' }, { SAR: 2e15 }]) bad(() => close({ dueByCurrency }), 'dueByCurrency');
+  for (const valuationDate of ['x', '2026-13-01', 20261120]) bad(() => close({ valuationDate }), 'valuationDate');
+  bad(() => close({ valuationDate: '2026-12-09' }), 'valuationDate'); // after the hawl end
+  // both are optional (older callers): not stored when absent or null
+  const plain = close({ dueByCurrency: null, valuationDate: undefined }).zakatRecords[0];
+  assert.equal('dueByCurrency' in plain, false);
+  assert.equal('valuationDate' in plain, false);
+  assert.equal(close({ valuationDate: '2026-11-01' }).zakatRecords[0].valuationDate, '2026-11-01');
 });
 
 test('fx/setRate upserts a rate per (currency, date); fx/deleteRate removes one', () => {

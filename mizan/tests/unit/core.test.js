@@ -528,3 +528,29 @@ test('currencies: settingsPatchErrors: base and metal currencies must be catalog
   assert.deepEqual(settingsPatchErrors({ fxRates: [...sarRates(), { date: '2026-12-08', currency: 'SAR', rate: -1 }] }).map((e) => e.path), ['fxRates[3]']);
 });
 
+
+test('currencies: zakat records keep dueByCurrency and valuationDate only when given; validateState warns on bad ones', () => {
+  const old = makeZakatRecord({ hawlEnd: '2025-12-31', due: 5000 }, ENV);
+  assert.equal('dueByCurrency' in old, false, 'records saved before them have neither');
+  assert.equal('valuationDate' in old, false);
+  const rec = makeZakatRecord({
+    hawlEnd: '2026-12-21', due: 1716500, valuationDate: '2026-12-21',
+    dueByCurrency: { EGP: 1000000, SAR: 50000, USD: 7, XAU: -1 },
+  }, ENV);
+  assert.deepEqual(rec.dueByCurrency, { EGP: 1000000, SAR: 50000 }, 'catalog codes with a positive amount only');
+  assert.equal(rec.valuationDate, '2026-12-21');
+  assert.deepEqual(makeZakatRecord({ hawlEnd: '2026-12-21', dueByCurrency: {} }, ENV).dueByCurrency, {}, 'nothing due');
+  assert.equal('valuationDate' in makeZakatRecord({ hawlEnd: '2026-12-21', valuationDate: 'x' }, ENV), false);
+
+  const s = goodState();
+  s.zakatRecords = [{ ...rec }];
+  const fine = validate(s);
+  assert.equal(fine.ok, true, JSON.stringify(fine.errors));
+  assert.equal(fine.warnings.some((w) => w.path.startsWith('zakatRecords[0].')), false);
+  s.zakatRecords = [{ ...rec, dueByCurrency: { SAR: -5, USD: 1 }, valuationDate: '2027-01-01' }];
+  const r = validate(s);
+  assert.equal(r.ok, true, 'zakat falls back to `due` and hawlEnd: warnings only');
+  for (const path of ['zakatRecords[0].dueByCurrency.SAR', 'zakatRecords[0].dueByCurrency.USD', 'zakatRecords[0].valuationDate']) {
+    assert.ok(r.warnings.some((w) => w.path === path), path);
+  }
+});
