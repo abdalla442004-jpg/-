@@ -1,0 +1,116 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { fixture, egp } from './_helpers.js';
+import {
+  nextOccurrence, dueOccurrences, pendingRecurring, upcomingRecurring, materializeRecurring,
+} from '../../src/domain/recurring.js';
+
+const rule = (f, over = {}) => f.recurring({
+  name: 'قاعدة',
+  template: { type: 'expense', amount: egp(100), accountId: 'acc1', categoryId: 'exp_utilities', note: 'فاتورة' },
+  frequency: 'monthly', interval: 1, startDate: '2026-01-31', ...over,
+});
+
+test('monthly keeps the start day anchor (31 -> 28 -> 31)', () => {
+  const f = fixture();
+  const r = rule(f);
+  assert.equal(nextOccurrence('2026-01-31', r), '2026-02-28');
+  assert.equal(nextOccurrence('2026-02-28', r), '2026-03-31');
+  assert.equal(nextOccurrence('2026-03-31', r), '2026-04-30');
+  assert.equal(nextOccurrence('2027-12-31', r), '2028-01-31');
+  const q = rule(f, { interval: 3 });
+  assert.equal(nextOccurrence('2026-01-31', q), '2026-04-30');
+});
+
+test('weekly with interval, yearly with leap day', () => {
+  const f = fixture();
+  const w = rule(f, { frequency: 'weekly', interval: 2, startDate: '2026-12-25' });
+  assert.equal(nextOccurrence('2026-12-25', w), '2027-01-08');
+  const y = rule(f, { frequency: 'yearly', startDate: '2024-02-29' });
+  assert.equal(nextOccurrence('2024-02-29', y), '2025-02-28');
+  assert.equal(nextOccurrence('2025-02-28', y), '2026-02-28');
+  assert.equal(nextOccurrence('2027-02-28', y), '2028-02-29');
+  const y2 = rule(f, { frequency: 'yearly', interval: 2, startDate: '2026-05-10' });
+  assert.equal(nextOccurrence('2026-05-10', y2), '2028-05-10');
+});
+
+test('dueOccurrences walks from nextDate to asOf inclusive', () => {
+  const f = fixture();
+  const r = rule(f, { startDate: '2026-10-15', nextDate: '2026-10-15' });
+  assert.deepEqual(dueOccurrences(r, '2026-12-15'), ['2026-10-15', '2026-11-15', '2026-12-15']);
+  assert.deepEqual(dueOccurrences(r, '2026-12-14'), ['2026-10-15', '2026-11-15']);
+  assert.deepEqual(dueOccurrences(r, '2026-10-14'), []);
+});
+
+test('dueOccurrences respects endDate, active flag and max', () => {
+  const f = fixture();
+  const r = rule(f, { startDate: '2026-10-15', nextDate: '2026-10-15', endDate: '2026-11-15' });
+  assert.deepEqual(dueOccurrences(r, '2027-01-01'), ['2026-10-15', '2026-11-15']);
+  const inactive = rule(f, { startDate: '2026-10-15', active: false });
+  assert.deepEqual(dueOccurrences(inactive, '2027-01-01'), []);
+  const daily = rule(f, { frequency: 'weekly', startDate: '2020-01-01' });
+  assert.equal(dueOccurrences(daily, '2026-12-09').length, 24);
+  assert.equal(dueOccurrences(daily, '2026-12-09', 5).length, 5);
+});
+
+test('dueOccurrences starts at nextDate, not startDate', () => {
+  const f = fixture();
+  const r = rule(f, { startDate: '2026-01-31', nextDate: '2026-12-31' });
+  assert.deepEqual(dueOccurrences(r, '2026-12-31'), ['2026-12-31']);
+});
+
+test('pendingRecurring merges rules oldest first', () => {
+  const f = fixture();
+  rule(f, { name: 'A', startDate: '2026-11-20', nextDate: '2026-11-20' });
+  rule(f, { name: 'B', frequency: 'weekly', startDate: '2026-12-01', nextDate: '2026-12-01' });
+  rule(f, { name: 'C', startDate: '2026-12-30' });
+  rule(f, { name: 'D', startDate: '2026-11-01', active: false });
+  const p = pendingRecurring(f.state, '2026-12-09');
+  assert.deepEqual(p.map((x) => `${x.date}:${x.rule.name}`), [
+    '2026-11-20:A', '2026-12-01:B', '2026-12-08:B',
+  ]);
+  assert.deepEqual(pendingRecurring({ recurring: [] }, '2026-12-09'), []);
+});
+
+test('upcomingRecurring lists occurrences after asOf within the window', () => {
+  const f = fixture();
+  rule(f, { name: 'A', startDate: '2026-12-09', nextDate: '2026-12-09' });         // today -> pending, then Jan 9 (31 days) out
+  rule(f, { name: 'B', frequency: 'weekly', startDate: '2026-12-10' });            // Dec 10, 17, 24, 31, Jan 7 (29 days)
+  rule(f, { name: 'C', startDate: '2026-12-20', endDate: '2026-12-25', template: { type: 'income', amount: 500 } });
+  rule(f, { name: 'D', startDate: '2026-12-20', active: false });
+  const u = upcomingRecurring(f.state, '2026-12-09', 30);
+  assert.deepEqual(u.map((x) => `${x.date}:${x.rule.name}`), [
+    '2026-12-10:B', '2026-12-17:B', '2026-12-20:C', '2026-12-24:B', '2026-12-31:B', '2027-01-07:B',
+  ]);
+  assert.equal(u[2].amount, 500);
+  assert.equal(u[0].amount, egp(100));
+  const short = upcomingRecurring(f.state, '2026-12-09', 7);
+  assert.deepEqual(short.map((x) => x.date), ['2026-12-10']);
+});
+
+test('upcomingRecurring skips overdue occurrences of a stale rule', () => {
+  const f = fixture();
+  rule(f, { frequency: 'weekly', startDate: '2026-11-01', nextDate: '2026-11-01' });
+  const u = upcomingRecurring(f.state, '2026-12-09', 10);
+  assert.deepEqual(u.map((x) => x.date), ['2026-12-13']);
+});
+
+test('materializeRecurring builds tx data by type', () => {
+  const f = fixture();
+  const exp = rule(f);
+  assert.deepEqual(materializeRecurring(exp, '2026-12-31'), {
+    type: 'expense', amount: egp(100), accountId: 'acc1', categoryId: 'exp_utilities', note: 'فاتورة',
+    date: '2026-12-31', recurringId: exp.id,
+  });
+  const tr = rule(f, { template: { type: 'transfer', amount: 5000, accountId: 'a', toAccountId: 'b', categoryId: 'ignored' } });
+  const t = materializeRecurring(tr, '2026-12-01');
+  assert.equal(t.toAccountId, 'b');
+  assert.equal('categoryId' in t, false);
+  assert.equal(t.note, 'قاعدة'); // falls back to the rule name
+  const rp = rule(f, { template: { type: 'repay_out', amount: 100, accountId: 'a', debtId: 'd1' } });
+  const p = materializeRecurring(rp, '2026-12-01');
+  assert.equal(p.debtId, 'd1');
+  assert.equal(p.recurringId, rp.id);
+  const inc = rule(f, { template: { type: 'income', amount: 100, accountId: 'a', categoryId: 'inc_salary' } });
+  assert.equal(materializeRecurring(inc, '2026-12-01').categoryId, 'inc_salary');
+});

@@ -1,0 +1,68 @@
+import { test, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import * as f from '../../src/ui/format.js';
+
+beforeEach(() => f.setFormatOptions({ digits: 'latn' }));
+
+test('money wraps core formatMoney with latin digits by default', () => {
+  assert.equal(f.money(1250000), '⁦12,500⁩ ج.م');
+  assert.equal(f.money(125050), '⁦1,250.50⁩ ج.م');
+});
+
+test('money passes options through (compact, sign, decimals, currency)', () => {
+  assert.equal(f.money(1250000, { compact: true }), '⁦12.5⁩ ألف ج.م');
+  assert.equal(f.money(100, { sign: true }), '⁦+1⁩ ج.م');
+  assert.equal(f.money(100, { decimals: 2, currency: false }), '⁦1.00⁩');
+  assert.equal(f.moneySigned(-500), '⁦-5⁩ ج.م');
+  assert.equal(f.moneyCompact(250000000), '⁦2.5⁩ مليون ج.م');
+});
+
+test('arab digits via setFormatOptions', () => {
+  f.setFormatOptions({ digits: 'arab' });
+  assert.deepEqual(f.getFormatOptions(), { digits: 'arab' });
+  assert.match(f.money(1250000), /١٢٬٥٠٠/);
+  assert.equal(f.date('2026-12-09'), '٩ ديسمبر ٢٠٢٦');
+  assert.equal(f.digitize('12 يوم'), '١٢ يوم');
+  assert.equal(f.pct(12.5), '⁦١٢٫٥⁩%');
+});
+
+test('invalid digits option is ignored', () => {
+  f.setFormatOptions({ digits: 'bogus' });
+  assert.equal(f.getFormatOptions().digits, 'latn');
+});
+
+test('pct, num, qty', () => {
+  assert.equal(f.pct(12.5), '⁦12.5⁩%');
+  assert.equal(f.pct(-3, 0), '⁦-3⁩%');
+  assert.equal(f.pct(0), '⁦0⁩%');
+  assert.equal(f.num(1234.567), '1,234.57');
+  assert.equal(f.num(1234.5, 0), '1,235');
+  assert.equal(f.qty(2.5, 'جرام'), '2.5 جرام');
+  assert.equal(f.qty(3), '3');
+});
+
+test('dates', () => {
+  assert.equal(f.date('2026-12-09'), '9 ديسمبر 2026');
+  assert.equal(f.date('2026-12-09', 'short'), '9 ديسمبر');
+  assert.equal(f.dateShort('2026-03-01'), '1 مارس');
+  assert.match(f.hijri('2026-12-09'), /هـ$/);
+  assert.equal(f.monthLabel('2026-12'), 'ديسمبر 2026');
+  assert.equal(f.date('not-a-date'), '');
+});
+
+test('relative', () => {
+  assert.equal(f.relative('2026-12-09', '2026-12-09'), 'اليوم');
+  assert.equal(f.relative('2026-12-12', '2026-12-09'), 'بعد 3 أيام');
+  assert.equal(f.relative('2026-12-06', '2026-12-09'), 'منذ 3 أيام');
+});
+
+test('minorToInput gives an editable plain string', () => {
+  assert.equal(f.minorToInput(1250000), '12500');
+  assert.equal(f.minorToInput(125050), '1250.5');
+  assert.equal(f.minorToInput(1), '0.01');
+  assert.equal(f.minorToInput(null), '');
+});
+
+test('moneyPlain drops the currency', () => {
+  assert.equal(f.moneyPlain(5000), '⁦50⁩');
+});

@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f766e">
+<meta name="color-scheme" content="light dark">
+<title>ميزان: معرض المكونات (للتطوير فقط)</title>
+<link rel="stylesheet" href="./src/styles/app.css">
+<style>
+  .gallery-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; position: sticky; top: 0; z-index: 25; padding: 12px 16px; margin-inline: -16px; background: color-mix(in srgb, var(--bg) 90%, transparent); backdrop-filter: blur(12px); border-block-end: 1px solid var(--border); }
+  .gallery-toolbar .segmented { flex: 1 1 200px; }
+  .gallery-toolbar .row { flex: 1 1 auto; }
+  .icon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 8px; }
+  .icon-cell { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px 4px; border-radius: 12px; background: var(--surface-2); color: var(--primary-fg); text-align: center; }
+  .shell-frame { display: block; border: 1px solid var(--border-strong); border-radius: 20px; background: var(--bg); box-shadow: var(--shadow-2); }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script type="module" src="./src/ui/gallery.js"></script>
+</body>
+</html>

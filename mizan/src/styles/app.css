@@ -1,2 +1,20 @@
-/* Placeholder: replaced by the UI design system. */
-body { font-family: "Segoe UI", "Noto Sans Arabic", Tahoma, sans-serif; margin: 0; }
+@import "./tokens.css";
+@import "./base.css";
+@import "./shell.css";
+@import "./components.css";
+@import "./forms.css";
+@import "./overlays.css";
+@import "./charts.css";
+@import "./views/dashboard.css";
+@import "./views/transactions.css";
+@import "./views/plan.css";
+@import "./views/investments.css";
+@import "./views/accounts.css";
+@import "./views/budget.css";
+@import "./views/zakat.css";
+@import "./views/goals.css";
+@import "./views/debts.css";
+@import "./views/reports.css";
+@import "./views/learn.css";
+@import "./views/settings.css";
+@import "./views/onboarding.css";

@@ -1,0 +1,286 @@
+// Form controls. Custom controls carry data-control + a `.value` accessor so readForm can read them.
+import { h, domId } from '../dom.js';
+import { icon, ICON_NAMES } from '../icons.js';
+import { parseAmount, parseQuantity } from '../../core/money.js';
+import { formatHijri, isValidISO } from '../../core/dates.js';
+import { money, qty as fmtQty, minorToInput, getFormatOptions } from '../format.js';
+
+const ARABIC_TO_LATIN = {
+  '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4', '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9',
+  '۰': '0', '۱': '1', '۲': '2', '۳': '3', '۴': '4', '۵': '5', '۶': '6', '۷': '7', '۸': '8', '۹': '9',
+  '٫': '.', '٬': ',',
+};
+
+function latinizeLive(inputEl) {
+  const v = inputEl.value;
+  if (!/[٠-٩۰-۹٫٬]/.test(v)) return;
+  const pos = inputEl.selectionStart;
+  inputEl.value = v.replace(/[٠-٩۰-۹٫٬]/g, (c) => ARABIC_TO_LATIN[c]);
+  try { inputEl.setSelectionRange(pos, pos); } catch { /* not supported for this type */ }
+}
+
+function emit(el, type = 'change') { el.dispatchEvent(new Event(type, { bubbles: true })); }
+
+/** field({ label, hint, error, control, name, required }) -> labelled wrapper */
+export function field({ label, hint, error, control, name, required = false, cls = '' } = {}) {
+  const target = (control && (control.focusEl || control)) || null;
+  let id = target && target.id;
+  if (target && !id) { id = domId('f'); target.id = id; }
+  const errId = domId('err');
+  const hintId = domId('hint');
+  const errorEl = h('p.field-error', { id: errId, role: 'alert', hidden: !error }, error || '');
+  const wrap = h('div.field', { class: [cls, error ? 'has-error' : ''], dataset: { field: name || (control && control.dataset && control.dataset.name) || (target && target.name) || '' } },
+    label ? h('label.field-label', { htmlFor: id }, label, required ? h('span.field-required', { attrs: { 'aria-hidden': 'true' } }, '*') : null) : null,
+    control,
+    hint ? h('p.field-hint', { id: hintId }, hint) : null,
+    errorEl);
+  if (target) {
+    const described = [hint ? hintId : '', errId].filter(Boolean).join(' ');
+    target.setAttribute('aria-describedby', described);
+    if (error) target.setAttribute('aria-invalid', 'true');
+  }
+  return wrap;
+}
+
+/** input({ name, type, value, placeholder, ... }) */
+export function input(props = {}) {
+  const { cls, class: klass, type = 'text', ...rest } = props;
+  return h('input.input', { type, class: [cls, klass], ...rest });
+}
+
+export function textarea(props = {}) {
+  const { cls, class: klass, rows = 3, value = '', ...rest } = props;
+  const el = h('textarea.input.textarea', { rows, class: [cls, klass], ...rest });
+  el.value = value;
+  return el;
+}
+
+function numericControl({ kind, name, value, placeholder, autofocus, onChange, parse, unit, format, toText, allowZero, allowNegative, big }) {
+  const inputEl = h('input.input', {
+    type: 'text', name: undefined, inputMode: 'decimal', autocomplete: 'off', placeholder: placeholder || (kind === 'amount' ? '0' : ''),
+    dir: 'ltr', class: big ? 'input-amount' : 'input-number', autofocus: !!autofocus,
+    attrs: { enterkeyhint: 'done', autocapitalize: 'off', spellcheck: 'false' },
+  });
+  const preview = h('div.numeric-preview', { attrs: { 'aria-live': 'polite' } });
+  const wrap = h('div.numeric-control', { class: `${kind}-input`, dataset: { control: kind, name: name || '' } },
+    h('div.numeric-box', inputEl, unit ? h('span.numeric-unit', unit) : null), preview);
+  const parseOpts = { allowZero, allowNegative };
+
+  const refresh = () => {
+    const raw = inputEl.value.trim();
+    if (!raw) { preview.textContent = ''; preview.className = 'numeric-preview'; return; }
+    const v = parse(raw, parseOpts);
+    if (v === null) { preview.textContent = 'اكتب رقمًا صحيحًا'; preview.className = 'numeric-preview is-invalid'; }
+    else { preview.textContent = format(v); preview.className = 'numeric-preview is-valid'; }
+  };
+  inputEl.addEventListener('input', () => {
+    latinizeLive(inputEl);
+    refresh();
+    if (onChange) onChange(wrap.getValue());
+    emit(wrap, 'change');
+  });
+  wrap.getValue = () => {
+    const raw = inputEl.value.trim();
+    return raw ? parse(raw, parseOpts) : null;
+  };
+  wrap.setValue = (v) => {
+    inputEl.value = v === null || v === undefined ? '' : toText(v);
+    refresh();
+  };
+  wrap.input = inputEl;
+  wrap.focusEl = inputEl;
+  wrap.focus = () => inputEl.focus();
+  Object.defineProperty(wrap, 'value', { get: () => wrap.getValue(), set: (v) => wrap.setValue(v) });
+  if (value !== undefined && value !== null && value !== '') wrap.setValue(value);
+  return wrap;
+}
+
+/** amountInput({ name, value (minor), placeholder, autofocus, onChange, allowZero, allowNegative }) */
+export function amountInput({ name, value, placeholder, autofocus, onChange, allowZero = false, allowNegative = false } = {}) {
+  return numericControl({
+    kind: 'amount', name, value, placeholder, autofocus, onChange, big: true, unit: 'ج.م', allowZero, allowNegative,
+    parse: (raw, o) => parseAmount(raw, o),
+    format: (v) => money(v, { decimals: 'auto' }),
+    toText: (v) => minorToInput(v),
+  });
+}
+
+/** quantityInput({ name, value (number), unit: 'جرام', placeholder, autofocus, onChange }) */
+export function quantityInput({ name, value, unit, placeholder, autofocus, onChange, allowZero = false } = {}) {
+  return numericControl({
+    kind: 'quantity', name, value, placeholder, autofocus, onChange, unit, allowZero,
+    parse: (raw, o) => parseQuantity(raw, { allowZero: o.allowZero }),
+    format: (v) => fmtQty(v, unit || ''),
+    toText: (v) => String(v),
+  });
+}
+
+/** dateInput({ name, value (ISO), min, max, onChange }) -> wrapper with the Hijri date under the native input. */
+export function dateInput({ name, value = '', min, max, onChange, required } = {}) {
+  const inputEl = h('input.input.input-date', { type: 'date', name, value, min, max, required, dir: 'ltr' });
+  const hijriEl = h('div.date-hijri', { attrs: { 'aria-live': 'polite' } });
+  const wrap = h('div.date-control', { dataset: { name: name || '' } },
+    h('div.date-box', inputEl, h('span.date-icon', icon('calendar', { size: 18 }))), hijriEl);
+  const refresh = () => {
+    const v = inputEl.value;
+    hijriEl.textContent = isValidISO(v) ? `التاريخ الهجري: ${formatHijri(v, { digits: getFormatOptions().digits })}` : '';
+  };
+  inputEl.addEventListener('input', () => { refresh(); if (onChange) onChange(inputEl.value); });
+  inputEl.addEventListener('change', () => { refresh(); if (onChange) onChange(inputEl.value); });
+  wrap.input = inputEl;
+  wrap.focusEl = inputEl;
+  Object.defineProperty(wrap, 'value', { get: () => inputEl.value, set: (v) => { inputEl.value = v || ''; refresh(); } });
+  refresh();
+  return wrap;
+}
+
+/** select({ name, value, options: [{ value, label, group? }], placeholder, onChange }) */
+export function select({ name, value = '', options = [], placeholder, onChange, disabled } = {}) {
+  const sel = h('select.select', { name, disabled });
+  if (placeholder) sel.appendChild(h('option', { value: '' }, placeholder));
+  const groups = new Map();
+  for (const o of options) {
+    const opt = h('option', { value: String(o.value) }, o.label);
+    if (o.group) {
+      if (!groups.has(o.group)) { const g = h('optgroup', { label: o.group }); groups.set(o.group, g); sel.appendChild(g); }
+      groups.get(o.group).appendChild(opt);
+    } else sel.appendChild(opt);
+  }
+  sel.value = value === null || value === undefined ? '' : String(value);
+  if (onChange) sel.addEventListener('change', () => onChange(sel.value));
+  const wrap = h('div.select-wrap', sel, h('span.select-chevron', icon('chevronDown', { size: 18 })));
+  wrap.input = sel;
+  wrap.focusEl = sel;
+  Object.defineProperty(wrap, 'value', { get: () => sel.value, set: (v) => { sel.value = v; } });
+  return wrap;
+}
+
+/** toggle({ name, checked, label, onChange }) -> switch */
+export function toggle({ name, checked = false, label, onChange, disabled } = {}) {
+  const cb = h('input.toggle-input', { type: 'checkbox', name, checked: !!checked, disabled, role: 'switch' });
+  const wrap = h('label.toggle', cb, h('span.toggle-track', h('span.toggle-thumb')), label ? h('span.toggle-label', label) : null);
+  if (onChange) cb.addEventListener('change', () => onChange(cb.checked));
+  wrap.input = cb;
+  wrap.focusEl = cb;
+  Object.defineProperty(wrap, 'checked', { get: () => cb.checked, set: (v) => { cb.checked = !!v; } });
+  return wrap;
+}
+
+function isRtl(el) { return getComputedStyle(el).direction === 'rtl'; }
+
+function choiceGroup({ kind, name, value, options, onChange, multiple = false, cls }) {
+  let current = multiple ? new Set(Array.isArray(value) ? value.map(String) : []) : (value === undefined || value === null ? '' : String(value));
+  const items = [];
+  const root = h('div', {
+    class: [kind, cls], role: multiple ? 'group' : 'radiogroup', dataset: { control: kind, name: name || '' },
+  });
+
+  const isOn = (v) => (multiple ? current.has(v) : current === v);
+  const paint = () => {
+    const anyOn = items.some((it) => isOn(it.v));
+    items.forEach((it, i) => {
+      const on = isOn(it.v);
+      it.el.classList.toggle('is-active', on);
+      it.el.setAttribute('aria-checked', String(on));
+      if (!multiple) it.el.tabIndex = on || (!anyOn && i === 0) ? 0 : -1;
+    });
+  };
+  const fire = () => { if (onChange) onChange(root.value); emit(root, 'change'); };
+  const choose = (v) => {
+    if (multiple) { if (current.has(v)) current.delete(v); else current.add(v); } else if (current === v) return; else current = v;
+    paint(); fire();
+  };
+
+  options.forEach((o, i) => {
+    const v = String(o.value);
+    const ic = o.icon ? (ICON_NAMES.includes(o.icon) ? icon(o.icon, { size: 16 }) : h('span.opt-emoji', o.icon)) : null;
+    const dot = o.color ? h('span.chip-dot', { style: { background: o.color } }) : null;
+    const el = h('button', {
+      type: 'button', role: multiple ? 'checkbox' : 'radio', class: `${kind}-item`, dataset: { value: v },
+      onClick: () => choose(v),
+      onKeydown: (e) => {
+        if (multiple) return;
+        const rtl = isRtl(root);
+        let dir = 0;
+        if (e.key === 'ArrowRight') dir = rtl ? -1 : 1;
+        else if (e.key === 'ArrowLeft') dir = rtl ? 1 : -1;
+        else if (e.key === 'ArrowDown') dir = 1;
+        else if (e.key === 'ArrowUp') dir = -1;
+        else if (e.key === 'Home') dir = -i;
+        else if (e.key === 'End') dir = items.length - 1 - i;
+        else return;
+        e.preventDefault();
+        const next = items[(i + dir + items.length) % items.length];
+        next.el.focus();
+        choose(next.v);
+      },
+    }, dot, ic, h('span.item-label', o.label));
+    items.push({ v, el });
+    root.appendChild(el);
+  });
+  paint();
+
+  Object.defineProperty(root, 'value', {
+    get: () => (multiple ? Array.from(current) : current),
+    set: (v) => { current = multiple ? new Set((v || []).map(String)) : (v === null || v === undefined ? '' : String(v)); paint(); },
+    enumerable: true,
+  });
+  root.focusEl = items[0] ? items[0].el : null;
+  return root;
+}
+
+/** segmented({ name, value, options: [{ value, label, icon? }], onChange }) -> radio group (read with .value) */
+export function segmented({ name, value, options = [], onChange, cls } = {}) {
+  const val = value === undefined && options.length ? options[0].value : value;
+  return choiceGroup({ kind: 'segmented', name, value: val, options, onChange, cls });
+}
+
+/** chips({ name, value, options: [{ value, label, icon?, color? }], onChange, multiple }) */
+export function chips({ name, value, options = [], onChange, multiple = false, cls } = {}) {
+  return choiceGroup({ kind: 'chips', name, value, options, onChange, multiple, cls });
+}
+
+/** readForm(formEl) -> { name: value } */
+export function readForm(root) {
+  const out = {};
+  root.querySelectorAll('[data-control]').forEach((el) => {
+    const name = el.dataset.name;
+    if (!name) return;
+    const kind = el.dataset.control;
+    if (kind === 'amount' || kind === 'quantity') out[name] = el.getValue();
+    else out[name] = el.value;
+  });
+  root.querySelectorAll('input[name], select[name], textarea[name]').forEach((el) => {
+    if (el.closest('[data-control]') && el.closest('[data-control]').dataset.name === el.name) return;
+    if (el.type === 'checkbox') out[el.name] = el.checked;
+    else if (el.type === 'radio') { if (el.checked) out[el.name] = el.value; else if (!(el.name in out)) out[el.name] = ''; }
+    else if (el.type === 'number') out[el.name] = el.value === '' ? null : Number(el.value);
+    else out[el.name] = el.value;
+  });
+  return out;
+}
+
+/** setErrors(formEl, { name: message }) -> shows messages, clears the rest, focuses the first invalid control */
+export function setErrors(root, errors = {}) {
+  let firstFocus = null;
+  root.querySelectorAll('.field').forEach((f) => {
+    const key = f.dataset.field;
+    const msg = key && errors[key];
+    const errEl = f.querySelector('.field-error');
+    const ctl = f.querySelector('input, select, textarea, [data-control] button');
+    if (errEl) { errEl.textContent = msg || ''; errEl.hidden = !msg; }
+    f.classList.toggle('has-error', !!msg);
+    f.querySelectorAll('input, select, textarea').forEach((c) => { if (msg) c.setAttribute('aria-invalid', 'true'); else c.removeAttribute('aria-invalid'); });
+    if (msg && !firstFocus && ctl) firstFocus = ctl;
+  });
+  if (firstFocus) firstFocus.focus({ preventScroll: false });
+  return firstFocus !== null;
+}
+
+/** formActions({ submitLabel, cancelLabel, onCancel, extra, submitDisabled }) -> action row (submit is type=submit) */
+export function formActions({ submitLabel = 'حفظ', cancelLabel = 'إلغاء', onCancel, extra, submitDisabled } = {}) {
+  return h('div.form-actions',
+    h('button.btn.btn-primary.btn-lg', { type: 'submit', disabled: submitDisabled }, submitLabel),
+    onCancel ? h('button.btn.btn-secondary.btn-lg', { type: 'button', onClick: onCancel }, cancelLabel) : null,
+    extra || null);
+}

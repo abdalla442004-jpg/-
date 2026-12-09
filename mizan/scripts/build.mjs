@@ -2,8 +2,9 @@
 // Zero-dependency bundler: inlines every ES module under src/ plus the CSS into ONE
 // self-contained index.html that works offline and from file:// (double-click).
 //
-// Usage:  node scripts/build.mjs           -> writes index.html
-//         node scripts/build.mjs --check   -> exits 1 if index.html is out of date
+// Usage:  node scripts/build.mjs              -> writes index.html
+//         node scripts/build.mjs --check      -> exits 1 if index.html is out of date
+//         node scripts/build.mjs --out <file> -> writes the bundle elsewhere (e2e runs use a temp file)
 //
 // Supported module syntax (enforced, the build fails otherwise):
 //   import { a, b as c } from './x.js';     import * as ns from './x.js';     import './x.js';
@@ -161,6 +162,8 @@ export function buildHtml() {
 
 function main() {
   const check = process.argv.includes('--check');
+  const outIdx = process.argv.indexOf('--out');
+  const out = outIdx > 0 && process.argv[outIdx + 1] ? resolve(process.argv[outIdx + 1]) : OUT;
   try {
     const { html, moduleCount } = buildHtml();
     if (check) {
@@ -172,8 +175,8 @@ function main() {
       console.log('index.html is up to date.');
       return;
     }
-    writeFileSync(OUT, html);
-    console.log(`Built index.html: ${moduleCount} modules, ${(Buffer.byteLength(html) / 1024).toFixed(1)} KB`);
+    writeFileSync(out, html);
+    console.log(`Built ${out === OUT ? 'index.html' : out}: ${moduleCount} modules, ${(Buffer.byteLength(html) / 1024).toFixed(1)} KB`);
   } catch (e) {
     if (e instanceof BuildError) {
       console.error(`Build failed: ${e.message}`);
