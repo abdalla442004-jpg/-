@@ -560,6 +560,136 @@ As built: two extra accounts (an old conventional bank account that receives rib
 linked to the umra goal); the gold holding is linked to the car goal; net worth is ~303,000 EGP, below the gold nisab
 (85 g × 24K ≈ 561,000) but above the silver nisab (595 g × ~78 ≈ 46,400), so the demo uses `nisabBasis: 'silver'`.
 
+## 13. Multi-currency: Egyptian pound + Saudi riyal
+
+> **Who implements this section.** The dedicated multi-currency change (the agents whose task names this section as
+> their contract) implements its core, domain, state and demo parts. Everyone else: do not implement those parts. UI and
+> Claude-feature code that may run before they land reads these shapes defensively: `x.currency ?? settings.currency ?? 'EGP'`,
+> `amountBase ?? amount`, `balanceBase ?? balance`, `valueBase ?? value`, and a missing `byCurrency` means one currency.
+
+The user holds money in Egypt (EGP, 100 قرش) and in Saudi Arabia (SAR, 100 هللة) and must be able to track every
+piaster and every halala. Every money amount keeps the currency it really is in; anything that adds amounts of different
+currencies converts them to the **base currency** (`settings.currency`, the reporting currency, default `'EGP'`).
+
+### 13.1 Catalog, rates and conversion (`src/core/currencies.js`, `src/core/fx.js`: both exist, with tests in `tests/unit/fx.test.js`)
+```js
+CURRENCIES = {
+  EGP: { code: 'EGP', symbol: 'ج.م', name: 'جنيه مصري', short: 'جنيه', minorName: 'قرش', decimals: 2 },
+  SAR: { code: 'SAR', symbol: 'ر.س', name: 'ريال سعودي', short: 'ريال', minorName: 'هللة', decimals: 2 },
+}
+CURRENCY_CODES = ['EGP', 'SAR']
+FX_PIVOT = 'EGP'                                   // every rate is "EGP per 1 unit of the currency"
+INDICATIVE_FX = { SAR: 14.33, asOf: '2026-12-07' } // NBE ~14.28 buy / 14.38 sell, 7 Dec 2026: placeholder only
+```
+- The catalog lives in `src/core/currencies.js` (also `FX_STALE_DAYS = 14`, `FX_MAX_ENTRIES = 500`, `isCurrencyCode(code)`,
+  `currencyInfo(code)`), so UI code can import it at any time; `constants.js` imports from it and does not repeat it.
+- `CURRENCY` (old export in constants.js) stays for compatibility; `money.js` `CURRENCY_SYMBOL` stays 'ج.م'.
+- Settings: `currency` = base currency (`'EGP'|'SAR'`); new `fxRates: []` = list of `{ date, currency, rate }` (rate = EGP per
+  1 unit, a positive number rounded to 6 decimals; at most one entry per (currency, date); sorted by date; at most 500 entries,
+  oldest pruned but never the last entry of a currency); new `metalPricesCurrency: 'EGP'` (currency of `metalPrices`).
+- `fx.js` (pure, no Date; lookups cached per `fxRates` array, so treat it as immutable). Also `baseCurrency(settings)` and
+  `convertInfo(...) → { amount, rate, estimated, ok }`:
+  - `rateFor(settings, code, date?) → { rate, date, estimated }`: EGP → `{ rate: 1, date: null, estimated: false }`. Otherwise the
+    latest entry of that currency with `entry.date <= date` (no `date` → the latest entry); if every entry is after `date`, the
+    earliest one; if there is no entry at all, `INDICATIVE_FX[code]` with `estimated: true`; unknown code with no indicative
+    rate → `{ rate: 0, estimated: true }` (callers treat 0 as "cannot convert" and report it).
+  - `convert(minor, from, to, settings, date?) → integer minor`: same currency → minor unchanged; else
+    `roundMinor(minor × rateFor(from).rate / rateFor(to).rate)` (scale by `10^decimals` if the two decimals ever differ).
+  - `toBase(minor, from, settings, date?)` = `convert(minor, from, settings.currency, settings, date)`.
+  - `sumInBase(items, settings, date?)` for `[{ amount, currency, date? }]` (an item's own date wins over `date`).
+  - `currenciesInUse(state) → string[]` (base first, then every currency of non-archived accounts, holdings, open debts, goals).
+  - `fxStatus(state, today) → { base, inUse, rates: [{ code, rate, date, estimated, ageDays, inUse, missing, stale }] }`, one row
+    per non-EGP currency (missing: in use with no saved rate; stale: in use and the saved rate is older than 14 days).
+  - `impliedRate(amount, fromCode, toAmount, toCode)` → EGP-per-unit rate of the non-EGP side of a cross-currency transfer, or
+    null (for the UI).
+  - `normalizeRate(rate)`, `upsertRate(list, entry)`, `removeRate(list, currency, date)`: pure helpers for the reducer.
+- **Which date converts what.** Stocks (balances, holding values, debts outstanding, net worth, liquidity, goals, zakat,
+  portfolio, allocation, snapshots) convert at the rate of `asOf`. Flows (income, expenses, giving, profit, budgets, averages,
+  reports, cash-flow series, category breakdowns) convert each transaction at the rate of its own `date`. Record the rule in
+  comments where you use it.
+
+### 13.2 Entities (`src/core/schema.js`, migration)
+- **Account** `currency` (required, in `CURRENCY_CODES`, default `settings.currency`); `openingBalance` and the balance are in it.
+  It cannot change once any transaction (as `accountId` or `toAccountId`) or recurring template uses the account.
+- **Holding** `currency` (default `settings.currency`); `price`, `prices[]`, `openingCost` and every position figure are in it.
+  A metal price source converts `settings.metalPrices[metal]` from `metalPricesCurrency` into the holding currency at `asOf`.
+  Unit `'money'` (replaces `'egp'`; label from the holding currency) means quantity = units of the holding's own currency and
+  price 100 by default. Locked once a transaction uses the holding.
+- **Debt** `currency` (default base); `openingAmount` and installments in it. Locked once a transaction uses the debt.
+- **Goal** `currency` (default base); `targetAmount` in it; current value = linked accounts and holdings converted at `asOf`.
+  May change at any time (the form converts the target for the user).
+- **Tx**: `amount` is in the currency of `accountId`. A **transfer** between accounts of different currencies requires
+  `toAmount` (integer minor > 0, in the currency of `toAccountId`); between same-currency accounts `toAmount` is not stored.
+  `buy`/`sell`/`profit` need an account in the holding's currency; `lend`/`borrow`/`repay_in`/`repay_out` need an account in the
+  debt's currency (Arabic error: "الحساب بعملة مختلفة عن عملة …، حوّل الفلوس لحساب بنفس العملة الأول"). income, expense,
+  zakat, charity and adjust may use any account.
+- **Rule** (recurring): template amounts are in the template account's currency; a cross-currency transfer template may omit
+  `toAmount` (posting then fills it with `convert(...)` at the posting date and the user can edit the posted transaction).
+- **ZakatRecord** and **Snapshot** get `currency` (the base currency when they were made); all their amounts are in it.
+- **Budgets** and the money settings (`estimatedMonthlyIncome`, `estimatedMonthlyExpenses`, `minActionAmount`, `roundingStep`)
+  are in the base currency.
+- `migrate`: bump `schemaVersion`; add `currency: settings.currency || 'EGP'` to accounts, holdings, debts, goals, zakat records
+  and snapshots; `settings.fxRates = []`, `settings.metalPricesCurrency = 'EGP'`; holding unit `'egp'` → `'money'`.
+- `validateState`: currency codes valid; currency mismatches on transactions are ledger-consistency errors (tolerated on load,
+  like the existing ones), never a reason to lock the app.
+
+### 13.3 Ledger (`src/domain/ledger.js`)
+- `txAccountDeltas`: transfer = `-amount` on `accountId`, `+(toAmount ?? amount)` on `toAccountId`.
+- `accountBalances`, `debtBalances`, `holdingPositions` keep native currencies; positions add `currency` and `valueBase`
+  (at `asOf`).
+- `netWorth(state, asOf)` → base currency `{ cash, investments, receivables, liabilities, total, currency, byCurrency:
+  { [code]: { cash, investments, receivables, liabilities, total } } }` (byCurrency in native minor units).
+- `summarizeRange`, `monthlySummary`, `averageMonthlyExpenses`, `filterTransactions` (amount filters compare the base value; new
+  `currency` filter = the account currency) work in the base currency, flows converted at each transaction's date. `r.currency`
+  is set on the results.
+
+### 13.4 Domain modules
+- `portfolio`: per-holding rows keep native figures and add base figures at `asOf`; totals, allocation by class, target-vs-
+  actual and rebalancing in base. Portfolio XIRR uses each event converted at its own date and the base value at `asOf` (the
+  currency effect is part of the return; say so in a comment).
+- `zakat`: every zakatable item converted to base at the hawl date (AAOIFI: valued on the day zakat falls due at that day's
+  rate); nisab = 85 g × gold24 (or 595 g × silver) converted from `metalPricesCurrency` to base; records store `currency`;
+  zakat paid toward a hawl = zakat transactions with that `hawlKey`, each converted into the record currency at its own date.
+  Breakdown items show native amount + currency + base value.
+- `purification`: amounts to dispose are owed in the currency they were earned in (riba interest in the account currency,
+  holding purification in the holding currency): track `due` and `disposed` **per currency**. A disposal (charity with
+  `purification: true`) settles its own currency first; any excess is converted at the disposal date into the base currency's
+  outstanding due, then other currencies. Report `byCurrency` and `remainingBase` (at `asOf`).
+- `liquidity`: everything in base at `asOf`; `operating.accounts` and `emergency.accounts` items get `currency` and
+  `balanceBase`; `idle.byAccount` items are `{ accountId, currency, amount (native), amountBase }`; obligation items get
+  `currency` and `amountBase`, totals in base.
+- `allocation`: plan in base; `fromAccounts` items `{ accountId, currency, amount (native), amountBase }`; `summary.currency`.
+- `debts`, `goals`, `budget`, `recurring`, `reports`, `insights`, `derive`: totals in base (flows at their dates, stocks at
+  `asOf`); per-item rows keep native amounts with `currency`. `netWorthSeries` converts a snapshot made in another currency at
+  the snapshot date. `insights` adds: a currency in use with no saved rate (warning "حدد سعر الريال بالجنيه عشان الحسابات تبقى
+  مظبوطة", action route settings with `{ section: 'fx' }`), a stale rate (info, older than 14 days), and idle money held in a
+  currency other than the base (part of the idle-money insight copy). `derive` adds a lazy `fx` getter (`fxStatus`).
+
+### 13.5 State (`src/state/reducer.js`)
+- Enforce 13.2: currency codes, locked currencies, transfer `toAmount` rules (strip it when currencies match), holding/debt
+  account-currency rules.
+- New actions: `fx/setRate { currency, rate, date }` (upsert; currency ≠ 'EGP' and in `CURRENCY_CODES`; 0 < rate < 1,000,000;
+  valid ISO date) and `fx/deleteRate { currency, date }`; `settings/setBaseCurrency { currency }` converts the budgets and the
+  base-denominated settings at the current rate (budgets and estimates rounded to whole units, `minActionAmount` to tens of
+  units with a floor of 10 units, `roundingStep` to whole units with a floor of 1 unit). `settings/update` rejects `currency`
+  and `fxRates` (use the dedicated actions).
+
+### 13.6 Formatting and UI kit
+- `formatMoney(minor, { currency })`: `currency` may be `false` (number only), `true` (= 'EGP', old behaviour) or a code
+  (symbol from `CURRENCIES`).
+- `ui/format.js`: `setFormatOptions({ digits, currency })` sets the default (base) currency; `money(minor, { currency })`,
+  `moneySigned`, `moneyCompact` accept a `currency` override; new `currencySymbol(code)`, `currencyName(code)`.
+- Kit: `amountText(minor, { currency })`, `amountInput({ currency, currencies?, onCurrencyChange? })` (shows the symbol; with
+  `currencies` it shows a small currency switch), `currencySelect({ name, value, disabled })`.
+- `transactionsToCSV` adds the columns "العملة" (after المبلغ) and "المبلغ المستلم" (transfer `toAmount`).
+
+### 13.7 Demo (`src/data/demo.js`)
+Keep the Egyptian household and add a Saudi side: a SAR account "الراجحي (ريال)" (bank, currency SAR) receiving a monthly
+SAR salary, a few SAR expenses (rent in Riyadh, food, transport), a monthly remittance (transfer SAR → the Egyptian bank
+account with `toAmount` at a slightly worse rate than the reference), a small SAR Islamic money-market fund holding, FX rate
+entries once a month for the six months (drifting around 14.0–14.4), `fxRates` latest = 14.33 on 2026-12-07. Base currency EGP.
+Totals must stay plausible and the demo must still produce the situations listed in §12.
+
 ## 14. Running inside Claude (artifact mode)
 
 The same single-file `index.html` is published as a private Claude artifact. Inside Claude the page keeps the user's data
