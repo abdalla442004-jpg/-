@@ -1,0 +1,16 @@
+{
+  "name": "mizan",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "ميزان: نظام إدارة أموال شخصي متكامل ومتوافق مع الشريعة الإسلامية",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test \"tests/unit/**/*.test.js\"",
+    "build": "node scripts/build.mjs",
+    "check-build": "node scripts/build.mjs --check",
+    "serve": "node scripts/serve.mjs",
+    "e2e": "node tests/e2e/run.cjs"
+  },
+  "engines": { "node": ">=20" }
+}

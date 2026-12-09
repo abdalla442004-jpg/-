@@ -1,0 +1,506 @@
+// Static domain data: labels, catalogs, defaults. Arabic UI text lives here so
+// every module uses the same wording. Keys are stable identifiers: never rename.
+
+export const APP_NAME = 'ميزان';
+export const APP_TAGLINE = 'كل جنيه له مكان: سيولة تكفيك، والباقي يشتغل لك بالحلال';
+export const APP_VERSION = '1.0.0';
+export const SCHEMA_VERSION = 1;
+
+export const CURRENCY = { code: 'EGP', symbol: 'ج.م', name: 'جنيه مصري' };
+
+// ---------------------------------------------------------------------------
+// Zakat
+// ---------------------------------------------------------------------------
+export const NISAB_GOLD_GRAMS = 85; // grams of 24K gold
+export const NISAB_SILVER_GRAMS = 595; // grams of pure silver
+export const ZAKAT_RATE_HIJRI = 2.5; // % per Hijri (lunar) year
+export const ZAKAT_RATE_GREGORIAN = 2.577; // % per Gregorian year (2.5 x 365.25 / 354.37)
+
+export const ZAKAT_JEWELRY_OPTIONS = {
+  exempt: {
+    label: 'لا زكاة في الحُلي المستعمل',
+    note: 'رأي جمهور الفقهاء (المالكية والشافعية والحنابلة): الحُلي المعدّ للاستعمال المعتاد لا زكاة فيه.',
+  },
+  zakatable: {
+    label: 'الحُلي فيه زكاة',
+    note: 'رأي الحنفية وهو الأحوط: تجب الزكاة في الحُلي إذا بلغ النصاب.',
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Accounts and transactions
+// ---------------------------------------------------------------------------
+export const ACCOUNT_TYPES = {
+  cash: { label: 'كاش', icon: '💵', earns: false, desc: 'فلوس في إيدك أو في البيت' },
+  bank: { label: 'حساب جاري', icon: '🏦', earns: false, desc: 'حساب جاري في بنك (بدون عائد)' },
+  wallet: { label: 'محفظة إلكترونية', icon: '📱', earns: false, desc: 'فودافون كاش، إنستاباي، وغيرها' },
+  savings: {
+    label: 'حساب توفير إسلامي', icon: '🌱', earns: true,
+    desc: 'حساب توفير بنظام المضاربة في بنك إسلامي: تسحب في أي وقت والعائد نسبة من الربح الفعلي',
+  },
+  other: { label: 'أخرى', icon: '👛', earns: false, desc: '' },
+};
+
+/**
+ * flow: 'in' adds to accountId, 'out' subtracts from accountId,
+ * 'move' subtracts from accountId and adds to toAccountId,
+ * 'signed' uses tx.direction ('in' | 'out').
+ * group: how reports classify the transaction.
+ */
+export const TX_TYPES = {
+  income: { label: 'دخل', flow: 'in', group: 'income', icon: '⬇️', needsCategory: true },
+  expense: { label: 'مصروف', flow: 'out', group: 'expense', icon: '⬆️', needsCategory: true },
+  transfer: { label: 'تحويل بين حساباتي', flow: 'move', group: 'transfer', icon: '🔁' },
+  buy: { label: 'شراء استثمار', flow: 'out', group: 'invest', icon: '🛒', needsHolding: true },
+  sell: { label: 'بيع / استرداد استثمار', flow: 'in', group: 'invest', icon: '💰', needsHolding: true },
+  profit: { label: 'عائد استثمار', flow: 'in', group: 'invest_income', icon: '🌾', needsHolding: true },
+  zakat: { label: 'زكاة', flow: 'out', group: 'giving', icon: '🤲' },
+  charity: { label: 'صدقة', flow: 'out', group: 'giving', icon: '💚' },
+  lend: { label: 'سلفة لشخص (قرض حسن)', flow: 'out', group: 'debt', icon: '🤝', needsDebt: true },
+  borrow: { label: 'استلاف من شخص', flow: 'in', group: 'debt', icon: '📥', needsDebt: true },
+  repay_in: { label: 'استرداد سلفة', flow: 'in', group: 'debt', icon: '↩️', needsDebt: true },
+  repay_out: { label: 'سداد دين / قسط', flow: 'out', group: 'debt', icon: '📤', needsDebt: true },
+  adjust: { label: 'تسوية رصيد', flow: 'signed', group: 'adjust', icon: '⚖️' },
+};
+
+export const DEBT_DIRECTIONS = {
+  owed_to_me: { label: 'ليا عند الناس', short: 'مستحق لي' },
+  i_owe: { label: 'عليّ للناس', short: 'دين عليّ' },
+};
+
+export const DEBT_KINDS = {
+  qard: { label: 'قرض حسن (سلفة بدون زيادة)' },
+  murabaha: { label: 'مرابحة / شراء بالتقسيط' },
+  other: { label: 'أخرى' },
+};
+
+export const RECURRING_FREQUENCIES = {
+  weekly: { label: 'أسبوعي' },
+  monthly: { label: 'شهري' },
+  yearly: { label: 'سنوي' },
+};
+
+// ---------------------------------------------------------------------------
+// Categories (ids are stable; demo data and tests refer to them)
+// ---------------------------------------------------------------------------
+export const DEFAULT_CATEGORIES = [
+  { id: 'inc_salary', name: 'راتب', kind: 'income', icon: '💼', color: '#0f766e' },
+  { id: 'inc_freelance', name: 'عمل حر', kind: 'income', icon: '💻', color: '#0e7490' },
+  { id: 'inc_business', name: 'أرباح تجارة / مشروع', kind: 'income', icon: '🏪', color: '#15803d' },
+  { id: 'inc_rent', name: 'إيجار محصَّل', kind: 'income', icon: '🏠', color: '#a16207' },
+  { id: 'inc_gift', name: 'هدايا وعيديات', kind: 'income', icon: '🎁', color: '#be185d' },
+  { id: 'inc_other', name: 'دخل آخر', kind: 'income', icon: '➕', color: '#475569' },
+  {
+    id: 'inc_interest', name: 'فوائد ربوية (للتخلص منها)', kind: 'income', icon: '⚠️', color: '#b91c1c',
+    dispose: true,
+  },
+  { id: 'exp_food', name: 'أكل وبقالة', kind: 'expense', icon: '🛒', color: '#16a34a', essential: true },
+  { id: 'exp_housing', name: 'سكن وإيجار', kind: 'expense', icon: '🏠', color: '#ea580c', essential: true },
+  { id: 'exp_utilities', name: 'فواتير (كهرباء، مياه، غاز، إنترنت)', kind: 'expense', icon: '💡', color: '#ca8a04', essential: true },
+  { id: 'exp_transport', name: 'مواصلات وبنزين', kind: 'expense', icon: '🚗', color: '#2563eb', essential: true },
+  { id: 'exp_health', name: 'صحة وعلاج', kind: 'expense', icon: '💊', color: '#dc2626', essential: true },
+  { id: 'exp_education', name: 'تعليم', kind: 'expense', icon: '📚', color: '#7c3aed', essential: true },
+  { id: 'exp_phone', name: 'موبايل واتصالات', kind: 'expense', icon: '📞', color: '#0891b2', essential: true },
+  { id: 'exp_family', name: 'بيت وأولاد', kind: 'expense', icon: '👨‍👩‍👧', color: '#db2777', essential: true },
+  { id: 'exp_clothes', name: 'ملابس', kind: 'expense', icon: '👕', color: '#9333ea' },
+  { id: 'exp_dining', name: 'مطاعم وكافيهات', kind: 'expense', icon: '🍔', color: '#f97316' },
+  { id: 'exp_entertainment', name: 'ترفيه وخروجات', kind: 'expense', icon: '🎉', color: '#e11d48' },
+  { id: 'exp_shopping', name: 'مشتريات', kind: 'expense', icon: '🛍️', color: '#c026d3' },
+  { id: 'exp_gifts', name: 'هدايا ومناسبات', kind: 'expense', icon: '🎀', color: '#f43f5e' },
+  { id: 'exp_maintenance', name: 'صيانة', kind: 'expense', icon: '🔧', color: '#64748b' },
+  { id: 'exp_subscriptions', name: 'اشتراكات', kind: 'expense', icon: '📺', color: '#4f46e5' },
+  { id: 'exp_travel', name: 'سفر', kind: 'expense', icon: '🧳', color: '#0284c7' },
+  { id: 'exp_personal', name: 'عناية شخصية', kind: 'expense', icon: '💈', color: '#a855f7' },
+  { id: 'exp_fees', name: 'رسوم ومصاريف بنكية', kind: 'expense', icon: '🧾', color: '#78716c' },
+  { id: 'exp_other', name: 'مصروفات أخرى', kind: 'expense', icon: '📦', color: '#6b7280' },
+];
+
+export const FALLBACK_CATEGORY = { income: 'inc_other', expense: 'exp_other' };
+
+// ---------------------------------------------------------------------------
+// Investments (Sharia-compliant asset classes)
+// ---------------------------------------------------------------------------
+export const UNITS = {
+  egp: { label: 'جنيه', short: 'ج.م' },
+  unit: { label: 'وثيقة / وحدة', short: 'وحدة' },
+  gram: { label: 'جرام', short: 'جم' },
+  share: { label: 'سهم / حصة', short: 'سهم' },
+  usd: { label: 'دولار أمريكي', short: '$' },
+  eur: { label: 'يورو', short: '€' },
+  sar: { label: 'ريال سعودي', short: 'ر.س' },
+  property: { label: 'عقار', short: 'عقار' },
+};
+
+export const PRICE_SOURCES = {
+  manual: { label: 'أُحدّثه يدويًا' },
+  gold24: { label: 'سعر الذهب عيار 24 من الإعدادات', metal: 'gold24' },
+  gold21: { label: 'سعر الذهب عيار 21 من الإعدادات', metal: 'gold21' },
+  gold18: { label: 'سعر الذهب عيار 18 من الإعدادات', metal: 'gold18' },
+  silver: { label: 'سعر الفضة من الإعدادات', metal: 'silver' },
+};
+
+export const LIQUIDITY_LEVELS = {
+  instant: { label: 'فوري', desc: 'تسحب في أي وقت' },
+  short: { label: 'خلال أيام', desc: 'بيع أو استرداد خلال أيام قليلة' },
+  locked: { label: 'مربوط لمدة', desc: 'مربوط حتى تاريخ استحقاق أو صعب التسييل' },
+};
+
+export const SHARIA_STATUS = {
+  compliant: { label: 'متوافق مع الشريعة', tone: 'success' },
+  review: { label: 'يحتاج مراجعة شرعية', tone: 'warning' },
+  noncompliant: { label: 'غير متوافق', tone: 'danger' },
+};
+
+export const BUCKETS = {
+  operating: { label: 'سيولة التشغيل', desc: 'مصروف الشهر في إيدك وفي حساباتك الجارية' },
+  emergency: { label: 'صندوق الطوارئ', desc: 'مصاريف عدة شهور في وعاء سائل بعائد حلال' },
+  goal: { label: 'أهداف', desc: 'فلوس متخصصة لهدف (حج، جواز، عربية...)' },
+  long: { label: 'استثمار طويل الأجل', desc: 'ثروتك اللي بتكبر على المدى البعيد' },
+};
+
+/**
+ * expectedReturn: default annual % (editable in settings). Indicative for Egypt, Dec 2026:
+ * CBE deposit rate 20%, urban inflation ~12.7%, Islamic money-market funds ~17%,
+ * Islamic certificates ~13.5-18.5%. Profit-sharing returns are expected, never guaranteed.
+ * zakatablePct: default share of the value subject to zakat.
+ */
+export const ASSET_CLASSES = {
+  islamic_savings: {
+    label: 'ادخار إسلامي (حساب توفير)', short: 'ادخار إسلامي', icon: '🌱', color: '#10b981',
+    risk: 1, liquidity: 'instant', unit: 'egp', asAccount: true, expectedReturn: 12, zakatablePct: 100,
+    contract: 'مضاربة', status: 'compliant',
+    desc: 'حساب توفير في بنك إسلامي أو فرع معاملات إسلامية: تسحب في أي وقت، والعائد نسبة من أرباح البنك الفعلية.',
+    conditions: [
+      'العائد نسبة متغيرة من الربح الفعلي، وليس فائدة ثابتة مضمونة.',
+      'أن يكون للبنك أو الفرع هيئة رقابة شرعية.',
+    ],
+    examples: [
+      'حسابات التوفير في بنك فيصل الإسلامي وبنك البركة ومصرف أبوظبي الإسلامي - مصر',
+      'فروع المعاملات الإسلامية في البنوك الكبرى',
+    ],
+  },
+  money_market: {
+    label: 'صندوق نقدي إسلامي', short: 'صندوق نقدي', icon: '💧', color: '#0ea5e9',
+    risk: 1, liquidity: 'short', unit: 'unit', expectedReturn: 17, zakatablePct: 100,
+    contract: 'وكالة بالاستثمار / مضاربة', status: 'compliant',
+    desc: 'صندوق يستثمر في أدوات قصيرة الأجل متوافقة مع الشريعة (ودائع إسلامية وصكوك قصيرة). سيولة عالية وعائد يومي متغير.',
+    conditions: [
+      'أن يكون للصندوق هيئة رقابة شرعية معتمدة.',
+      'ألا يستثمر في أذون الخزانة أو الودائع بفائدة.',
+    ],
+    examples: [
+      'صناديق السيولة الإسلامية لدى البنوك الإسلامية (مثل صندوق البركة النقدي الإسلامي)',
+      'الصناديق النقدية المتوافقة مع الشريعة على تطبيقات الاستثمار المرخصة من الرقابة المالية',
+    ],
+  },
+  islamic_deposit: {
+    label: 'وديعة / شهادة إسلامية', short: 'شهادة إسلامية', icon: '📜', color: '#14b8a6',
+    risk: 1, liquidity: 'locked', unit: 'egp', expectedReturn: 16, zakatablePct: 100,
+    contract: 'مضاربة / وكالة بالاستثمار', status: 'compliant',
+    desc: 'ربط مبلغ لمدة محددة (سنة إلى 3 سنوات أو أكثر) مقابل نسبة متوقعة من الأرباح تُصرف شهريًا أو كل 3 شهور.',
+    conditions: [
+      'العائد المعلن "متوقع" ويتغير حسب الأرباح الفعلية.',
+      'المضارب (البنك) لا يضمن رأس المال إلا عند التعدي أو التقصير.',
+      'تجنّب الكسر المبكر لأنه غالبًا يقلل الأرباح.',
+    ],
+    examples: ['شهادات الادخار الإسلامية في البنوك الإسلامية وفروع المعاملات الإسلامية'],
+  },
+  sukuk: {
+    label: 'صكوك', short: 'صكوك', icon: '🧾', color: '#6366f1',
+    risk: 2, liquidity: 'short', unit: 'unit', expectedReturn: 17, zakatablePct: 100,
+    contract: 'إجارة / مرابحة / مشاركة', status: 'compliant',
+    desc: 'شهادات تمثل حصة في ملكية أصول أو مشروعات حقيقية، وعائدها من إيراد هذه الأصول. الصكوك السيادية بديل شرعي لسندات الحكومة.',
+    conditions: [
+      'أن تكون الصكوك مجازة من هيئة شرعية.',
+      'أن يمثل الصك ملكية حقيقية لأصل وليس دينًا بفائدة.',
+    ],
+    examples: ['صناديق الصكوك المتوافقة مع الشريعة', 'إصدارات الصكوك السيادية المصرية عند إتاحتها للأفراد'],
+  },
+  gold: {
+    label: 'ذهب', short: 'ذهب', icon: '🪙', color: '#d4a017',
+    risk: 3, liquidity: 'short', unit: 'gram', expectedReturn: 12, zakatablePct: 100,
+    contract: 'بيع وشراء (صرف)', status: 'compliant',
+    desc: 'حماية من التضخم وانخفاض قيمة الجنيه على المدى الطويل. السبائك والجنيهات الذهب أفضل للاستثمار من المشغولات لأن المصنعية أقل.',
+    conditions: [
+      'التقابض الفوري (يدًا بيد): لا يجوز شراء الذهب بالتقسيط ولا بتأجيل الاستلام.',
+      'احتفظ بالفاتورة وتأكد من العيار والدمغة.',
+      'صناديق الذهب المتوافقة مع الشريعة بديل لمن لا يريد الحيازة.',
+    ],
+    examples: [
+      'سبائك وجنيهات ذهب عيار 21 و24 من تجار موثوقين',
+      'صناديق الذهب المتوافقة مع الشريعة لدى شركات إدارة الأصول',
+    ],
+  },
+  silver: {
+    label: 'فضة', short: 'فضة', icon: '🥈', color: '#94a3b8',
+    risk: 3, liquidity: 'short', unit: 'gram', expectedReturn: 10, zakatablePct: 100,
+    contract: 'بيع وشراء (صرف)', status: 'compliant',
+    desc: 'معدن ثمين أرخص من الذهب وأكثر تذبذبًا.',
+    conditions: ['التقابض الفوري يدًا بيد.'],
+    examples: ['سبائك الفضة من تجار موثوقين'],
+  },
+  equity_fund: {
+    label: 'صندوق أسهم متوافق مع الشريعة', short: 'صندوق أسهم', icon: '📈', color: '#8b5cf6',
+    risk: 4, liquidity: 'short', unit: 'unit', expectedReturn: 18, zakatablePct: 100,
+    contract: 'مشاركة (ملكية حصص في شركات)', status: 'compliant',
+    desc: 'صندوق يستثمر في أسهم شركات مفحوصة شرعيًا (مثل مكونات مؤشر EGX33 للشريعة). عائد أعلى على المدى الطويل مع تذبذب.',
+    conditions: [
+      'أن يكون للصندوق هيئة رقابة شرعية.',
+      'أن يطهّر الصندوق الأرباح من الإيرادات غير المشروعة أو يعلن نسبة التطهير.',
+      'مناسب لأفق 5 سنوات فأكثر.',
+    ],
+    examples: ['صناديق الأسهم الإسلامية لدى شركات إدارة الأصول الكبرى'],
+  },
+  stock: {
+    label: 'أسهم (مفحوصة شرعيًا)', short: 'أسهم', icon: '🏢', color: '#a855f7',
+    risk: 5, liquidity: 'short', unit: 'share', expectedReturn: 18, zakatablePct: 100,
+    contract: 'مشاركة (ملكية جزء من الشركة)', status: 'compliant',
+    desc: 'شراء أسهم شركات بعينها. يتطلب فحصًا شرعيًا ومتابعة مستمرة.',
+    conditions: [
+      'نشاط الشركة الأساسي مباح.',
+      'الديون بفائدة أقل من 30% من القيمة السوقية للشركة.',
+      'الودائع والاستثمارات بفائدة أقل من 30% من القيمة السوقية.',
+      'الإيرادات غير المشروعة أقل من 5% من إجمالي الإيرادات، ويجب تطهيرها.',
+      'ممنوع الشراء بالهامش (المارجن) والبيع على المكشوف.',
+    ],
+    examples: ['الأسهم المدرجة في مؤشر EGX33 للشريعة بالبورصة المصرية'],
+  },
+  real_estate: {
+    label: 'عقار', short: 'عقار', icon: '🏠', color: '#f97316',
+    risk: 3, liquidity: 'locked', unit: 'property', expectedReturn: 13, zakatablePct: 0,
+    contract: 'تملك / إجارة', status: 'compliant',
+    desc: 'شقة أو أرض أو محل للتأجير أو لإعادة البيع. سيولة منخفضة ويحتاج مبلغًا كبيرًا.',
+    conditions: [
+      'الشراء بالتقسيط من المالك أو بالمرابحة جائز؛ التمويل العقاري بفائدة غير جائز.',
+      'زكاة العقار المعدّ للبيع على قيمته كل حول (اجعل نسبة الزكاة 100%)، والمؤجَّر زكاته في الإيجار المدخر فقط.',
+    ],
+    examples: [],
+  },
+  business: {
+    label: 'مشاركة / مضاربة في مشروع', short: 'مشروع', icon: '🤝', color: '#ef4444',
+    risk: 4, liquidity: 'locked', unit: 'share', expectedReturn: 20, zakatablePct: 100,
+    contract: 'مشاركة / مضاربة', status: 'compliant',
+    desc: 'الدخول شريكًا في نشاط حقيقي (محل، ورشة، تجارة) بنسبة من الأرباح.',
+    conditions: [
+      'الربح نسبة شائعة من الربح الفعلي (مثلًا 30%)، ولا يجوز اشتراط مبلغ ثابت شهري مضمون.',
+      'الخسارة على قدر رأس المال، والشريك العامل لا يضمن إلا عند التعدي أو التقصير.',
+      'اكتب عقدًا واضحًا وأشهِد عليه.',
+    ],
+    examples: [],
+  },
+  foreign_currency: {
+    label: 'عملة أجنبية', short: 'عملة أجنبية', icon: '💱', color: '#22c55e',
+    risk: 3, liquidity: 'instant', unit: 'usd', expectedReturn: 6, zakatablePct: 100,
+    contract: 'صرف', status: 'compliant',
+    desc: 'الاحتفاظ بالدولار أو غيره للتحوط من انخفاض الجنيه. لا عائد ذاتي لها.',
+    conditions: [
+      'الصرف يدًا بيد بسعر يومه، وعبر القنوات الرسمية.',
+      'لا تودعها في حساب أو شهادة بفائدة.',
+    ],
+    examples: [],
+  },
+  other: {
+    label: 'استثمار آخر', short: 'أخرى', icon: '📦', color: '#64748b',
+    risk: 3, liquidity: 'short', unit: 'unit', expectedReturn: 10, zakatablePct: 100,
+    contract: '', status: 'review',
+    desc: 'أي استثمار آخر — راجع حكمه الشرعي قبل الدخول فيه.',
+    conditions: ['تأكد من خلوه من الربا والغرر والميسر ومن أن نشاطه مباح.'],
+    examples: [],
+  },
+};
+
+export const DEFAULT_EXPECTED_RETURNS = Object.fromEntries(
+  Object.entries(ASSET_CLASSES).map(([k, v]) => [k, v.expectedReturn]),
+);
+
+/** Where emergency money should sit (split %). Liquid, low risk. */
+export const EMERGENCY_ALLOCATION = { islamic_savings: 50, money_market: 50 };
+
+/** Goal money by horizon. 'long' uses the risk-profile allocation. */
+export const HORIZONS = {
+  short: { label: 'قصير (سنة أو أقل)', maxMonths: 12, allocation: { money_market: 60, islamic_savings: 40 } },
+  medium: { label: 'متوسط (1 إلى 3 سنوات)', maxMonths: 36, allocation: { islamic_deposit: 50, sukuk: 30, gold: 20 } },
+  long: { label: 'طويل (أكثر من 3 سنوات)', maxMonths: Infinity, allocation: null },
+};
+
+export const RISK_PROFILES = {
+  conservative: {
+    label: 'محافظ',
+    desc: 'أولويتك الأمان والسيولة، وتقبل عائدًا أقل مقابل تذبذب أقل.',
+    allocation: { islamic_deposit: 35, money_market: 10, sukuk: 25, gold: 20, equity_fund: 10 },
+  },
+  balanced: {
+    label: 'متوازن',
+    desc: 'توازن بين الأمان والنمو على المدى المتوسط والطويل.',
+    allocation: { islamic_deposit: 20, money_market: 5, sukuk: 20, gold: 20, equity_fund: 35 },
+  },
+  growth: {
+    label: 'نمو',
+    desc: 'هدفك نمو رأس المال على المدى الطويل وتتحمل التذبذب.',
+    allocation: { islamic_deposit: 10, sukuk: 15, gold: 20, equity_fund: 55 },
+  },
+};
+
+/** Risk questionnaire. Each option has a score 1..4. Total 5..20. */
+export const RISK_QUESTIONS = [
+  {
+    id: 'age', text: 'عمرك كام؟',
+    options: [
+      { label: 'أقل من 30 سنة', score: 4 },
+      { label: 'من 30 لـ 45', score: 3 },
+      { label: 'من 45 لـ 60', score: 2 },
+      { label: 'أكبر من 60', score: 1 },
+    ],
+  },
+  {
+    id: 'horizon', text: 'إمتى هتحتاج الجزء الأكبر من فلوس الاستثمار؟',
+    options: [
+      { label: 'خلال أقل من سنتين', score: 1 },
+      { label: 'من 2 لـ 5 سنين', score: 2 },
+      { label: 'من 5 لـ 10 سنين', score: 3 },
+      { label: 'بعد أكثر من 10 سنين', score: 4 },
+    ],
+  },
+  {
+    id: 'income', text: 'دخلك الشهري عامل إزاي؟',
+    options: [
+      { label: 'غير ثابت', score: 1 },
+      { label: 'ثابت تقريبًا', score: 2 },
+      { label: 'ثابت ومضمون', score: 3 },
+      { label: 'ثابت ومعاه مصادر إضافية', score: 4 },
+    ],
+  },
+  {
+    id: 'drawdown', text: 'لو استثمارك نزل 20% في سنة، هتعمل إيه؟',
+    options: [
+      { label: 'أبيع كل حاجة فورًا', score: 1 },
+      { label: 'أبيع جزء', score: 2 },
+      { label: 'أستنى ومعملش حاجة', score: 3 },
+      { label: 'أشتري أكتر لأن السعر رخص', score: 4 },
+    ],
+  },
+  {
+    id: 'experience', text: 'خبرتك في الاستثمار؟',
+    options: [
+      { label: 'مفيش', score: 1 },
+      { label: 'قليلة', score: 2 },
+      { label: 'متوسطة', score: 3 },
+      { label: 'كبيرة', score: 4 },
+    ],
+  },
+];
+
+/** Score thresholds: total <= 10 conservative, <= 15 balanced, else growth. */
+export const RISK_THRESHOLDS = { conservative: 10, balanced: 15 };
+
+// ---------------------------------------------------------------------------
+// Sharia guide: what the system will never recommend
+// ---------------------------------------------------------------------------
+export const PROHIBITED_INSTRUMENTS = [
+  {
+    name: 'الودائع والشهادات البنكية بعائد ثابت مضمون في البنوك التقليدية',
+    reason: 'زيادة مشروطة مضمونة على أصل المبلغ، وهي ربا عند جمهور العلماء المعاصرين ومجمع الفقه الإسلامي الدولي وهيئة أيوفي.',
+    alternative: 'الودائع والشهادات الإسلامية بنظام المضاربة أو الوكالة بالاستثمار',
+  },
+  {
+    name: 'أذون وسندات الخزانة والسندات التقليدية',
+    reason: 'قروض بفائدة محددة مسبقًا.',
+    alternative: 'الصكوك وصناديق الصكوك',
+  },
+  {
+    name: 'صناديق النقد والدخل الثابت التقليدية',
+    reason: 'تستثمر في أذون وسندات وودائع بفائدة.',
+    alternative: 'الصناديق النقدية الإسلامية',
+  },
+  {
+    name: 'القروض الاستهلاكية وتدوير رصيد بطاقات الائتمان بفائدة',
+    reason: 'ربا صريح.',
+    alternative: 'الادخار ثم الشراء، أو المرابحة والتقسيط من البائع بسعر محدد',
+  },
+  {
+    name: 'التداول بالهامش (المارجن) والرافعة المالية',
+    reason: 'قرض بفائدة مع مخاطرة عالية (غرر).',
+    alternative: 'الاستثمار بأموالك فقط',
+  },
+  {
+    name: 'البيع على المكشوف',
+    reason: 'بيع ما لا تملك.',
+    alternative: 'لا يوجد — تجنّبه',
+  },
+  {
+    name: 'العقود المستقبلية والخيارات وعقود الفروقات (CFDs) وتداول الفوركس بالرافعة',
+    reason: 'غرر وميسر، وعدم التقابض في الصرف.',
+    alternative: 'شراء الأصل نفسه نقدًا مع التملك',
+  },
+  {
+    name: 'شراء الذهب أو العملات بالتقسيط أو بتأجيل الاستلام',
+    reason: 'بيع الذهب والعملات بالنقود يشترط فيه التقابض في المجلس.',
+    alternative: 'الشراء نقدًا مع الاستلام الفوري، أو صناديق الذهب المتوافقة',
+  },
+  {
+    name: 'شهادات وحسابات الجوائز والسحوبات',
+    reason: 'تجمع بين الربا والميسر (القمار).',
+    alternative: 'الادخار الإسلامي',
+  },
+  {
+    name: 'أسهم شركات نشاطها الأساسي محرم',
+    reason: 'مثل البنوك التقليدية، التأمين التقليدي، الخمور، التبغ، القمار، اللحوم المحرمة.',
+    alternative: 'أسهم مؤشر الشريعة EGX33 أو صناديق الأسهم الإسلامية',
+  },
+  {
+    name: 'التسويق الشبكي (الهرمي) وتطبيقات "الربح السريع"',
+    reason: 'غرر وأكل لأموال الناس بالباطل.',
+    alternative: 'استثمار حقيقي في أصل أو نشاط معروف',
+  },
+];
+
+export const SHARIA_DISCLAIMER = 'ميزان أداة تنظيم وحساب، وليس جهة فتوى. الأحكام المذكورة مبنية على المعايير الشرعية لهيئة المحاسبة والمراجعة للمؤسسات المالية الإسلامية (أيوفي) وقرارات مجمع الفقه الإسلامي الدولي، مع ذكر الخلاف في مواضعه. راجع عالمًا موثوقًا في حالتك الخاصة.';
+
+export const EGYPT_IFTA_NOTE = 'ملاحظة: دار الإفتاء المصرية ترى جواز فوائد البنوك باعتبارها عقود تمويل استثمارية، لكن ميزان يتبع الرأي الأحوط الذي عليه مجمع الفقه الإسلامي الدولي وأيوفي بتجنب العائد الثابت المضمون، ويقترح البدائل الإسلامية دائمًا.';
+
+// ---------------------------------------------------------------------------
+// Indicative metal prices (EGP per gram, minor units) used ONLY as placeholders
+// in onboarding and demo data. Real prices are entered by the user.
+// ---------------------------------------------------------------------------
+export const INDICATIVE_METAL_PRICES = {
+  gold24: 660000, gold21: 577500, gold18: 495000, silver: 0, asOf: '2026-12-01',
+};
+
+// ---------------------------------------------------------------------------
+// Settings defaults. Money values are minor units; percentages are numbers.
+// ---------------------------------------------------------------------------
+export const DEFAULT_SETTINGS = {
+  currency: 'EGP',
+  digits: 'latn', // 'latn' | 'arab'
+  theme: 'auto', // 'auto' | 'light' | 'dark'
+  hideAmounts: false,
+  // cash flow & liquidity
+  estimatedMonthlyIncome: 0,
+  estimatedMonthlyExpenses: 0,
+  avgMonthsWindow: 3,
+  payday: 0, // day of month income usually arrives (1..31); 0 = irregular/unknown
+  operatingBufferPct: 15,
+  minOperatingPct: 25,
+  emergencyMonths: 6,
+  savingsTargetPct: 20,
+  // investing
+  riskProfile: 'balanced',
+  riskAnswers: null,
+  customAllocation: null, // { assetClass: pct } overrides the risk-profile allocation
+  expectedReturns: { ...DEFAULT_EXPECTED_RETURNS },
+  inflationPct: 13,
+  minActionAmount: 50000, // 500 EGP: smallest amount worth a separate investment action
+  roundingStep: 1000, // 10 EGP: plan amounts are rounded down to this step
+  // zakat
+  nisabBasis: 'gold', // 'gold' | 'silver'
+  metalPrices: { gold24: 0, gold21: 0, gold18: 0, silver: 0 },
+  metalPricesUpdatedAt: null, // ISO date
+  zakatCalendar: 'hijri', // 'hijri' | 'gregorian'
+  zakatJewelry: 'exempt', // 'exempt' | 'zakatable'
+  zakatDeductDebts: true,
+  hawlStartDate: null, // ISO date the current hawl started
+  purifyCapitalGains: false,
+  // data safety
+  backupReminderDays: 14,
+  lastBackupAt: null, // ISO timestamp
+};
