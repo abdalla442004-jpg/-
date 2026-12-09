@@ -83,8 +83,13 @@ test('localStorage state survives a reopen; corrupt data throws an Arabic error'
   assert.deepEqual(await b.load(), sample(5));
   ls.setItem('mizan:state', JSON.stringify({ savedAt: 'x', json: '{broken' }));
   await assert.rejects(() => b.load(), (e) => e.corrupt === true && /[؀-ۿ]/.test(e.message));
+  // F3: a malformed record is corrupt data (with the raw text attached), never "no data"
   ls.setItem('mizan:state', 'not json at all');
-  assert.equal(await b.load(), null, 'unreadable envelope is treated as empty');
+  await assert.rejects(() => b.load(), (e) => e.corrupt === true && e.rawJson === 'not json at all');
+  ls.setItem('mizan:state', JSON.stringify({ savedAt: 'x' }));
+  await assert.rejects(() => b.load(), (e) => e.corrupt === true && typeof e.rawJson === 'string');
+  ls.removeItem('mizan:state');
+  assert.equal(await b.load(), null, 'an absent key is the only first-run case');
   b.close();
 });
 
