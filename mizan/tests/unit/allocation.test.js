@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fixture, egp } from './_helpers.js';
+import { fixture, egp, sar, sarRates } from './_helpers.js';
 import { ASSET_CLASSES, RISK_PROFILES } from '../../src/core/constants.js';
 import { buildDemoState } from '../../src/data/demo.js';
 import { computeLiquidity } from '../../src/domain/liquidity.js';
@@ -531,6 +531,7 @@ test('noncompliant holdings still held are flagged by name', () => {
   assert.ok(plan.warnings[0].message.includes('سهم بنك تقليدي'));
   assert.ok(plan.warnings[0].message.includes('الواجب تخرج منها في أقرب فرصة'), 'exiting is required, not a precaution');
   assert.ok(!plan.warnings[0].message.includes('الأحوط'));
+  assert.ok(plan.warnings[0].message.endsWith('ولا جنيه.'), plan.warnings[0].message);
   assert.ok(!plan.warnings[0].message.includes('تحت المراجعة'));
   assert.ok(!plan.actions.some((a) => a.assetClass === 'stock' || a.assetClass === 'other'));
 });
@@ -615,4 +616,133 @@ test('demo household: a sensible plan whose numbers add up', () => {
   }
   const steps = plan.actions.map((a) => a.step);
   assert.deepEqual(steps, [...steps].sort((x, y) => ['emergency', 'goal', 'long'].indexOf(x) - ['emergency', 'goal', 'long'].indexOf(y)));
+});
+
+// ---------------------------------------------------------------------------
+// Currencies (SPEC §13.4): the plan is in the base currency; sources keep their own currency
+// ---------------------------------------------------------------------------
+
+/** Base SAR: spending estimate 3,000 SAR (operating target 3,450 SAR), 14.33 EGP per riyal on TODAY. */
+const riyalBase = () => fixture({
+  today: TODAY, settings: { currency: 'SAR', fxRates: sarRates(), estimatedMonthlyExpenses: sar(3000) },
+});
+
+/** What the actions take from each source account: Map accountId -> { native, base }. */
+function takenBySource(plan) {
+  const taken = new Map();
+  for (const a of plan.actions) {
+    for (const r of a.fromAccounts) {
+      const t = taken.get(r.accountId) || { native: 0, base: 0 };
+      taken.set(r.accountId, { native: t.native + r.amount, base: t.base + r.amountBase });
+    }
+  }
+  return taken;
+}
+
+test('currencies: one action funded from an EGP account and an SAR one, each row in its own currency', () => {
+  const f = setup({ fxRates: sarRates() }); // 14.33 EGP per riyal on TODAY
+  const bank = f.account({ type: 'bank', currency: 'EGP', openingBalance: egp(30000), openingDate: EARLY });
+  const riyal = f.account({ type: 'bank', currency: 'SAR', openingBalance: sar(2000), openingDate: EARLY }); // 28,660 EGP
+  const plan = buildAllocationPlan(f.state, TODAY);
+  assert.equal(plan.summary.currency, 'EGP');
+  assert.equal(plan.available, egp(47160)); // 30,000 + 28,660 - 11,500
+  const riyals = { accountId: riyal.id, currency: 'SAR', amount: sar(1197.49), amountBase: egp(17160) }; // 17,160 / 14.33
+  assert.deepEqual(plan.liquidity.idle.byAccount, [from(bank.id, egp(30000)), riyals]);
+  // the emergency fund is empty: all of it goes there, half and half; the second action empties the bank first
+  assert.deepEqual(plan.actions.map((a) => [a.id, a.amount, a.fromAccounts]), [
+    ['emergency:islamic_savings', egp(23580), [from(bank.id, egp(23580))]],
+    ['emergency:money_market', egp(23580), [from(bank.id, egp(6420)), riyals]],
+  ]);
+  assert.equal(plan.summary.leftover, 0);
+});
+
+test('currencies: a piece worth less than half a halala is not listed; riyals never go above what is idle', () => {
+  const f = setup({ fxRates: [{ date: '2026-01-01', currency: 'SAR', rate: 14 }] });
+  withFullEmergency(f);
+  const goal = f.goal({ name: 'جهاز العروسة', targetAmount: egp(60000), targetDate: '2027-06-09', priority: 1 });
+  const bank = f.account({ type: 'bank', currency: 'EGP', openingBalance: egp(35999.95), openingDate: EARLY });
+  const riyal = f.account({ type: 'bank', currency: 'SAR', openingBalance: sar(2535.72), openingDate: EARLY }); // 35,500.08 EGP
+  const plan = buildAllocationPlan(f.state, TODAY);
+  assert.equal(plan.available, egp(60000) + 3);
+  // idle: all of the bank, then 24,000.08 EGP of riyals: 24,000.08 / 14 = 1,714.2914 SAR
+  assert.deepEqual(plan.liquidity.idle.byAccount, [
+    from(bank.id, egp(35999.95)),
+    { accountId: riyal.id, currency: 'SAR', amount: sar(1714.29), amountBase: egp(24000) + 8 },
+  ]);
+  // short goal, money market 60% / islamic savings 40%. The money market action takes the whole bank and then
+  // 5 piasters of riyals (0.36 halala: nothing to move, not listed); the islamic savings action takes 1,714.29 SAR,
+  // exactly the idle riyals in all
+  assert.deepEqual(plan.actions.map((a) => [a.id, a.amount, a.fromAccounts]), [
+    [`goal:${goal.id}:money_market`, egp(36000), [from(bank.id, egp(35999.95))]],
+    [`goal:${goal.id}:islamic_savings`, egp(24000), [
+      { accountId: riyal.id, currency: 'SAR', amount: sar(1714.29), amountBase: egp(24000) },
+    ]],
+  ]);
+  assert.equal(plan.summary.leftover, 3);
+});
+
+test('currencies: over many actions each source gives at most its idle amount, and all of it once used up', () => {
+  const f = setup({ fxRates: sarRates() });
+  withFullEmergency(f);
+  f.goal({ name: 'جهاز العروسة', targetAmount: egp(24000), targetDate: '2027-06-09', priority: 2 });
+  f.goal({ name: 'دفعة شقة', targetAmount: egp(30000), targetDate: '2028-12-09', priority: 1 });
+  f.goal({ name: 'تعليم الأولاد', targetAmount: egp(100000), targetDate: '2031-12-09', priority: 3 });
+  f.account({ type: 'bank', currency: 'EGP', openingBalance: egp(41234.56), openingDate: EARLY });
+  f.account({ type: 'wallet', currency: 'SAR', openingBalance: sar(2500), openingDate: EARLY });
+  f.account({ type: 'cash', currency: 'SAR', openingBalance: sar(1000.01), openingDate: EARLY });
+  const plan = buildAllocationPlan(f.state, TODAY);
+  const idle = plan.liquidity.idle.byAccount;
+  assert.deepEqual(idle.map((s) => s.currency), ['EGP', 'SAR', 'SAR']);
+  assert.ok(plan.actions.length >= 6, `${plan.actions.length} actions`);
+  const accounts = new Map(f.state.accounts.map((a) => [a.id, a]));
+  for (const a of plan.actions) {
+    const base = sumOf(a.fromAccounts, 'amountBase');
+    // funded to within one halala (14.33 piasters)
+    assert.ok(base <= a.amount && a.amount - base < 15, `${a.id}: ${base} of ${a.amount}`);
+    for (const r of a.fromAccounts) {
+      assert.ok(Number.isInteger(r.amount) && r.amount > 0, `${a.id}: ${r.amount}`);
+      assert.equal(r.currency, accounts.get(r.accountId).currency);
+    }
+  }
+  const taken = takenBySource(plan);
+  for (const s of idle) {
+    const t = taken.get(s.accountId) || { native: 0, base: 0 };
+    assert.ok(t.native <= s.amount && t.base <= s.amountBase, `${s.accountId}: ${t.native} of ${s.amount}`);
+    if (t.base === s.amountBase) assert.equal(t.native, s.amount, s.accountId);
+  }
+  // the bank and the riyal wallet are used up; the riyal cash only in part (the plan leaves a little over)
+  assert.deepEqual(idle.slice(0, 2).map((s) => taken.get(s.accountId).native), idle.slice(0, 2).map((s) => s.amount));
+  assert.ok(taken.get(idle[2].accountId).native < idle[2].amount);
+  assert.ok(plan.summary.leftover > 0);
+});
+
+test('currencies: base SAR — the summary, the deficit warning and the noncompliant note are in riyals', () => {
+  const f = riyalBase();
+  f.account({ type: 'bank', currency: 'EGP', openingBalance: egp(30000), openingDate: EARLY }); // 2,093.51 SAR
+  f.account({ type: 'cash', openingBalance: sar(1000), openingDate: EARLY });
+  f.holding({ name: 'سهم بنك تقليدي', assetClass: 'stock', shariaStatus: 'noncompliant', openingQuantity: 10, openingCost: sar(500), openingDate: EARLY, price: sar(50) });
+  const plan = buildAllocationPlan(f.state, TODAY);
+  assert.equal(plan.summary.currency, 'SAR');
+  assert.equal(plan.liquidity.deficit, sar(356.49)); // 3,450 - 3,093.51 SAR
+  assert.deepEqual(codes(plan), ['deficit', 'noncompliant_holdings']);
+  assert.ok(plan.warnings[0].message.includes('356.49') && plan.warnings[0].message.includes('ر.س'), plan.warnings[0].message);
+  assert.ok(plan.warnings[1].message.endsWith('ولا ريال.'), plan.warnings[1].message);
+  assert.deepEqual(plan.actions, []);
+});
+
+test('currencies: with every account in the base currency the plan is the same, whatever the base', () => {
+  const run = (currency) => {
+    const f = fixture({ today: TODAY, settings: { currency, fxRates: sarRates(), estimatedMonthlyExpenses: 1000000 } });
+    f.account({ type: 'savings', openingBalance: 2000000, openingDate: EARLY });
+    f.goal({ name: 'دفعة شقة', targetAmount: 3000000, targetDate: '2028-12-09', priority: 1 });
+    f.account({ type: 'bank', openingBalance: 9000000, openingDate: EARLY });
+    f.account({ type: 'cash', openingBalance: 123456, openingDate: EARLY });
+    return buildAllocationPlan(f.state, TODAY);
+  };
+  const inEgp = run('EGP');
+  const inSar = run('SAR');
+  assert.equal(inSar.summary.currency, 'SAR');
+  assert.ok(inSar.actions.length > 3, `${inSar.actions.length} actions`);
+  assert.ok(inSar.actions.every((a) => a.fromAccounts.every((r) => r.currency === 'SAR' && r.amountBase === r.amount)));
+  assert.equal(JSON.stringify(inSar).replaceAll('"SAR"', '"EGP"'), JSON.stringify(inEgp));
 });

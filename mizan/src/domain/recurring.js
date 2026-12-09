@@ -2,6 +2,7 @@
 import {
   addDays, addMonths, daysInMonth, isValidISO, parseISO,
 } from '../core/dates.js';
+import { convert, itemCurrency, toBase } from '../core/fx.js';
 
 const SAFETY_LIMIT = 5000;
 
@@ -48,31 +49,52 @@ export function dueOccurrences(rule, asOf, max = 24) {
   return out;
 }
 
+/** Due occurrences; each carries the native template `amount` + `currency` and `amountBase` (at the occurrence date). */
 export function pendingRecurring(state, asOf) {
   const out = [];
   for (const rule of state.recurring || []) {
-    for (const date of dueOccurrences(rule, asOf)) out.push({ rule, date });
+    const currency = templateCurrency(state, rule);
+    const amount = rule.template.amount;
+    for (const date of dueOccurrences(rule, asOf)) {
+      out.push({ rule, date, amount, currency, amountBase: toBase(amount, currency, state.settings, date) });
+    }
   }
   return out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
 }
 
-/** Occurrences strictly after asOf and within `days` days after it. */
+/** Currency of a rule's template amount: the currency of its account (the base currency when unknown). */
+function templateCurrency(state, rule) {
+  const account = (state.accounts || []).find((a) => a.id === rule.template.accountId);
+  return itemCurrency(account, state.settings);
+}
+
+/**
+ * Occurrences strictly after asOf and within `days` days after it. `amount` is native (the template account's
+ * `currency`); `amountBase` is the base-currency value (flow rule: at the rate of the occurrence date).
+ */
 export function upcomingRecurring(state, asOf, days = 30) {
   const limit = addDays(asOf, days);
   const out = [];
   for (const rule of state.recurring || []) {
     if (rule.active === false) continue;
+    const currency = templateCurrency(state, rule);
     let d = rule.nextDate || rule.startDate;
     for (let i = 0; d && d <= limit && withinEnd(rule, d) && i < SAFETY_LIMIT; i += 1) {
-      if (d > asOf) out.push({ rule, date: d, amount: rule.template.amount });
+      if (d > asOf) {
+        const amount = rule.template.amount;
+        out.push({ rule, date: d, amount, currency, amountBase: toBase(amount, currency, state.settings, d) });
+      }
       d = nextOccurrence(d, rule);
     }
   }
   return out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
 }
 
-/** Transaction data (for makeTransaction) for one occurrence of a rule. */
-export function materializeRecurring(rule, date) {
+/**
+ * Transaction data (for makeTransaction) for one occurrence of a rule. With `state` given and the rule a transfer between accounts of
+ * different currencies, toAmount is the template's, or (when it has none) filled with convert(...) at the posting date (the user can edit the posted transaction).
+ */
+export function materializeRecurring(rule, date, state) {
   const t = rule.template;
   const tx = {
     type: t.type,
@@ -82,8 +104,18 @@ export function materializeRecurring(rule, date) {
     date,
     recurringId: rule.id,
   };
-  if (t.type === 'transfer') tx.toAccountId = t.toAccountId || null;
-  else if (t.type === 'repay_out') tx.debtId = t.debtId || null;
+  if (t.type === 'transfer') {
+    tx.toAccountId = t.toAccountId || null;
+    if (state && tx.accountId && tx.toAccountId) {
+      const from = (state.accounts || []).find((a) => a.id === tx.accountId);
+      const to = (state.accounts || []).find((a) => a.id === tx.toAccountId);
+      const fromCur = itemCurrency(from, state.settings);
+      const toCur = itemCurrency(to, state.settings);
+      if (from && to && fromCur !== toCur) {
+        tx.toAmount = t.toAmount > 0 ? t.toAmount : convert(t.amount, fromCur, toCur, state.settings, date);
+      }
+    }
+  } else if (t.type === 'repay_out') tx.debtId = t.debtId || null;
   else if (t.categoryId) tx.categoryId = t.categoryId;
   else if (t.type === 'income' || t.type === 'expense') tx.categoryId = null;
   return tx;

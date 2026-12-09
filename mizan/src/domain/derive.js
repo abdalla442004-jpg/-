@@ -1,6 +1,7 @@
 // Derived data (SPEC §6.13): one object per (state, asOf) with lazy, cached getters, so a view
 // only pays for what it reads and shared computations (liquidity, zakat...) run once.
 import { monthKey } from '../core/dates.js';
+import { fxStatus } from '../core/fx.js';
 import {
   accountBalances, averageMonthlyExpenses, debtBalances, holdingPositions, monthlySummary, netWorth,
 } from './ledger.js';
@@ -48,6 +49,7 @@ export function derive(state, asOf) {
   lazy(d, 'recurringPending', () => pendingRecurring(state, asOf));
   lazy(d, 'upcomingRecurring', () => upcomingRecurring(state, asOf));
   lazy(d, 'insights', () => computeInsights(state, asOf, d));
+  lazy(d, 'fx', () => fxStatus(state, asOf));
   lazy(d, 'cashflow', () => cashflowSeries(state, asOf, 12));
   return d;
 }

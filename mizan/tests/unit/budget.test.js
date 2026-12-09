@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fixture, egp } from './_helpers.js';
+import { fixture, egp, sar, sarRates } from './_helpers.js';
 import { getBudgetAmount, computeBudget, suggestBudget, rule503020 } from '../../src/domain/budget.js';
 
 function base(today = '2026-12-09') {
@@ -129,4 +129,32 @@ test('rule503020 sums exactly', () => {
   }
   assert.deepEqual(rule503020(-5), { needs: 0, wants: 0, savings: 0 });
   assert.deepEqual(rule503020(1), { needs: 1, wants: 0, savings: 0 });
+});
+
+// --- multi-currency (SPEC 13.4) -------------------------------------------------------------------------
+
+test('budget is in the base currency; SAR expenses convert at the rate of their own date', () => {
+  const f = fixture({ today: '2026-11-28', settings: { fxRates: sarRates() } });
+  const acc = f.account({ type: 'bank', currency: 'SAR', openingBalance: sar(5000), openingDate: '2026-01-01' });
+  f.state.budgets = { default: { exp_food: egp(500) } };
+  f.tx({ type: 'expense', amount: sar(10), accountId: acc.id, categoryId: 'exp_food', date: '2026-11-05' }); // 14.2
+  f.tx({ type: 'expense', amount: sar(10), accountId: acc.id, categoryId: 'exp_food', date: '2026-11-25' }); // 14.2
+  const r = computeBudget(f.state, '2026-11', f.today);
+  assert.equal(r.currency, 'EGP');
+  assert.equal(r.items[0].spent, 2 * Math.round(sar(10) * 14.2));
+  assert.equal(r.totals.spent, r.items[0].spent);
+  // the same riyals one month earlier convert at 14, not at the current rate
+  f.tx({ type: 'expense', amount: sar(10), accountId: acc.id, categoryId: 'exp_food', date: '2026-10-05' });
+  assert.equal(computeBudget(f.state, '2026-10', f.today).items[0].spent, Math.round(sar(10) * 14));
+});
+
+test('suggestBudget works in base currency over SAR spending', () => {
+  const f = fixture({ today: '2026-12-09', settings: { fxRates: sarRates() } });
+  const acc = f.account({ type: 'bank', currency: 'SAR', openingBalance: sar(5000), openingDate: '2026-01-01' });
+  f.tx({ type: 'expense', amount: sar(100), accountId: acc.id, categoryId: 'exp_food', date: '2026-10-05' });
+  f.tx({ type: 'expense', amount: sar(100), accountId: acc.id, categoryId: 'exp_food', date: '2026-11-05' });
+  f.tx({ type: 'expense', amount: sar(100), accountId: acc.id, categoryId: 'exp_food', date: '2026-09-05' });
+  const out = suggestBudget(f.state, f.today);
+  // (1400 + 1420 + 1400) / 3 = 1406.67 EGP, rounded up to 50
+  assert.equal(out.exp_food, egp(1450));
 });

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fixture, egp } from './_helpers.js';
+import { fixture, egp, sar, sarRates } from './_helpers.js';
+import { fxStatus } from '../../src/core/fx.js';
 import { buildDemoState } from '../../src/data/demo.js';
 import { derive, getDerived } from '../../src/domain/derive.js';
 import { accountBalances, netWorth, monthlySummary } from '../../src/domain/ledger.js';
@@ -10,7 +11,7 @@ import { cashflowSeries } from '../../src/domain/reports.js';
 const TODAY = '2026-12-09';
 const KEYS = [
   'balances', 'positions', 'debtBalances', 'netWorth', 'month', 'avgExpenses', 'liquidity', 'plan', 'portfolio',
-  'zakat', 'purification', 'debts', 'goals', 'budget', 'recurringPending', 'upcomingRecurring', 'insights', 'cashflow',
+  'zakat', 'purification', 'debts', 'goals', 'budget', 'recurringPending', 'upcomingRecurring', 'insights', 'cashflow', 'fx',
 ];
 
 function deepFreeze(o) {
@@ -114,4 +115,18 @@ test('empty state: every getter works', () => {
   assert.deepEqual(d.insights.map((i) => i.id), ['all-good']);
   assert.deepEqual(d.goals, []);
   assert.deepEqual(d.recurringPending, []);
+});
+
+// --- multi-currency (SPEC 13.4) -------------------------------------------------------------------------
+
+test('fx is a lazy getter returning fxStatus', () => {
+  const f = fixture({ settings: { fxRates: sarRates() } });
+  f.account({ type: 'bank', currency: 'SAR', openingBalance: sar(100), openingDate: '2026-01-01' });
+  const d = derive(f.state, TODAY);
+  assert.ok('fx' in d);
+  assert.deepEqual(d.fx, fxStatus(f.state, TODAY));
+  const row = d.fx.rates.find((r) => r.code === 'SAR');
+  assert.equal(row.rate, 14.33);
+  assert.equal(row.inUse, true);
+  assert.equal(row.missing, false);
 });

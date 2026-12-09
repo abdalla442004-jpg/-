@@ -7,6 +7,7 @@ import { formatMoney, formatNumber } from '../core/money.js';
 import {
   diffDays, formatMonthKey, addMonthKey, isValidISO, monthEnd, monthKey, monthStart, relativeDays, toHijri,
 } from '../core/dates.js';
+import { currencyInfo } from '../core/currencies.js';
 import { summarizeRange } from './ledger.js';
 import { computeLiquidity } from './liquidity.js';
 import { computeZakat } from './zakat.js';
@@ -15,6 +16,7 @@ import { computePurification } from './purification.js';
 import { computeDebts } from './debts.js';
 import { computeBudget } from './budget.js';
 import { pendingRecurring } from './recurring.js';
+import { baseCurrency, fxStatus } from '../core/fx.js';
 
 const SEVERITY_ORDER = { danger: 0, warning: 1, info: 2, success: 3 };
 const MAX_BUDGET_ALERTS = 3;
@@ -34,6 +36,7 @@ function makeCtx(state, asOf, d) {
     purification: lazy('purification', () => computePurification(state, asOf)),
     debts: lazy('debts', () => computeDebts(state, asOf)),
     budget: lazy('budget', () => computeBudget(state, monthKey(asOf), asOf)),
+    fx: lazy('fx', () => fxStatus(state, asOf)),
     pending: lazy('recurringPending', () => pendingRecurring(state, asOf)),
   };
 }
@@ -42,7 +45,8 @@ export function computeInsights(state, asOf, d) {
   const settings = state.settings || {};
   const digits = settings.digits === 'arab' ? 'arab' : 'latn';
   // Whole pounds in messages: piasters are noise in a one-line hint.
-  const money = (minor) => formatMoney(Math.round((Number(minor) || 0) / 100) * 100, { digits });
+  const base = baseCurrency(settings);
+  const money = (minor, currency = base) => formatMoney(Math.round((Number(minor) || 0) / 100) * 100, { digits, currency });
   const num = (n, decimals = 0) => formatNumber(n, { digits, decimals });
   const ctx = makeCtx(state, asOf, d);
   const out = [];
@@ -63,8 +67,16 @@ export function computeInsights(state, asOf, d) {
     const earn = liq.idle.lostMonthlyProfit > 0
       ? `ممكن تكسبك حوالي ${money(liq.idle.lostMonthlyProfit)} في الشهر لو اتوزعت`
       : 'الأفضل توزعها على حاجة حلال تحميها من التضخم';
+    // idle money held in a currency other than the base is named in the copy (native amount per currency)
+    const foreign = new Map();
+    for (const row of liq.idle.byAccount || []) {
+      if (row.currency && row.currency !== base) foreign.set(row.currency, (foreign.get(row.currency) || 0) + row.amount);
+    }
+    const inForeign = [...foreign.entries()].filter(([, amount]) => amount > 0)
+      .map(([code, amount]) => `${money(amount, code)} بـ${currencyInfo(code)?.short || code}`);
+    const where = inForeign.length ? ` (منها ${inForeign.join(' و')})` : '';
     add('idle-money', 'warning', '💤', 'عندك فلوس مركونة',
-      `${money(liq.idle.amount)} زيادة عن احتياجك… ${earn}`,
+      `${money(liq.idle.amount)}${where} زيادة عن احتياجك… ${earn}`,
       { label: 'وزّع فلوسك', route: 'plan' }, 20);
   }
   const em = liq.emergency;
@@ -78,6 +90,19 @@ export function computeInsights(state, asOf, d) {
       add('emergency-fund', low ? 'warning' : 'info', '🛟', 'صندوق الطوارئ لسه ناقص',
         `بيغطي ${num(em.coverageMonths, 1)} شهر من ${num(em.targetMonths)}. ناقصك ${money(em.gap)} عشان يكتمل`,
         { label: 'كمّل الصندوق', route: 'plan' }, low ? 30 : 60);
+    }
+  }
+
+  // --- exchange rates --------------------------------------------------------------------------
+  for (const r of ctx.fx().rates) {
+    const name = `ال${currencyInfo(r.code)?.short || r.code}`;
+    const fxAction = { label: 'حدّد السعر', route: 'settings', params: { section: 'fx' } };
+    if (r.missing) {
+      add(`fx-missing:${r.code}`, 'warning', '💱', `سعر ${name} مش متسجّل`,
+        `حدد سعر ${name} بالجنيه عشان الحسابات تبقى مظبوطة. لحد ما تحدده بنستخدم سعر تقريبي`, fxAction, 12);
+    } else if (r.stale) {
+      add(`fx-stale:${r.code}`, 'info', '💱', `سعر ${name} قديم`,
+        `آخر سعر مسجّل من ${num(r.ageDays)} يوم. حدّثه عشان الأرصدة المحوّلة تبقى قريبة من الحقيقة`, fxAction, 44);
     }
   }
 

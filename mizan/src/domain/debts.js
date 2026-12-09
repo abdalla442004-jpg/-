@@ -1,6 +1,7 @@
 // Debts: installment schedules, repayment application, due/overdue status. Pure functions.
 import { addDays, addMonths, compareISO, parseISO } from '../core/dates.js';
 import { allocateProportional } from '../core/money.js';
+import { baseCurrency, itemCurrency, toBase } from '../core/fx.js';
 import { debtBalances } from './ledger.js';
 
 const DUE_SOON_DAYS = 30;
@@ -71,8 +72,11 @@ function scheduledEntries(debt, principal) {
   return insts;
 }
 
-function buildItem(debt, bal, asOf, soonLimit) {
+// Per-debt figures stay in the debt currency; the *Base twins are in the base currency (stock rule: at the rate of asOf).
+function buildItem(debt, bal, asOf, soonLimit, settings) {
   const { principal, repaid, outstanding } = bal;
+  const currency = itemCurrency(debt, settings);
+  const inBase = (minor) => toBase(minor, currency, settings, asOf);
   let pool = Math.max(0, repaid);
   const schedule = scheduledEntries(debt, principal).map((e) => {
     const paid = Math.min(pool, e.amount);
@@ -86,14 +90,17 @@ function buildItem(debt, bal, asOf, soonLimit) {
   if (!debt.closed) {
     for (const e of schedule) {
       if (e.status === 'overdue') overdueAmount += e.remaining;
-      if (!nextDue && e.remaining > 0 && e.dueDate) nextDue = { date: e.dueDate, amount: e.remaining };
+      if (!nextDue && e.remaining > 0 && e.dueDate) nextDue = { date: e.dueDate, amount: e.remaining, currency, amountBase: inBase(e.remaining) };
     }
   }
   return {
     debt,
+    currency,
     principal,
     repaid,
     outstanding,
+    outstandingBase: inBase(outstanding),
+    overdueAmountBase: inBase(overdueAmount),
     progressPct: principal > 0 ? Math.max(0, Math.min(100, (repaid / principal) * 100)) : 0,
     schedule,
     nextDue,
@@ -116,19 +123,21 @@ function nextDueOrder(a, b) {
 export function computeDebts(state, asOf) {
   const balances = debtBalances(state, asOf);
   const soonLimit = addDays(asOf, DUE_SOON_DAYS);
-  const items = (state.debts || []).map((d) => buildItem(d, balances[d.id], asOf, soonLimit));
+  const settings = state.settings;
+  const items = (state.debts || []).map((d) => buildItem(d, balances[d.id], asOf, soonLimit, settings));
   const open = items.filter((it) => !it.debt.closed);
   const owedToMe = open.filter((it) => it.debt.direction === 'owed_to_me').sort(nextDueOrder);
   const iOwe = open.filter((it) => it.debt.direction === 'i_owe').sort(nextDueOrder);
 
-  const pos = (it) => Math.max(0, it.outstanding);
+  // totals are in the base currency: the sum of each debt's base value at asOf
+  const pos = (it) => Math.max(0, it.outstandingBase);
   const sum = (arr, fn) => arr.reduce((s, it) => s + fn(it), 0);
   const totals = {
     receivable: sum(owedToMe, pos),
     payable: sum(iOwe, pos),
     collectibleReceivable: sum(owedToMe.filter((it) => it.debt.collectible), pos),
-    overdueReceivable: sum(owedToMe, (it) => it.overdueAmount),
-    overduePayable: sum(iOwe, (it) => it.overdueAmount),
+    overdueReceivable: sum(owedToMe, (it) => it.overdueAmountBase),
+    overduePayable: sum(iOwe, (it) => it.overdueAmountBase),
   };
 
   const upcoming = [];
@@ -136,11 +145,14 @@ export function computeDebts(state, asOf) {
     for (const e of it.schedule) {
       if (e.remaining <= 0 || !e.dueDate) continue;
       if (e.dueDate <= soonLimit) {
-        upcoming.push({ debt: it.debt, date: e.dueDate, amount: e.remaining, overdue: e.dueDate < asOf });
+        upcoming.push({
+          debt: it.debt, date: e.dueDate, amount: e.remaining, currency: it.currency,
+          amountBase: toBase(e.remaining, it.currency, settings, asOf), overdue: e.dueDate < asOf,
+        });
       }
     }
   }
   upcoming.sort((a, b) => compareISO(a.date, b.date) || String(a.debt.person).localeCompare(String(b.debt.person), 'ar'));
 
-  return { items, owedToMe, iOwe, totals, upcoming };
+  return { items, owedToMe, iOwe, totals, upcoming, currency: baseCurrency(settings) };
 }

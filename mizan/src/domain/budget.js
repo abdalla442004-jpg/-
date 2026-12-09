@@ -1,6 +1,7 @@
 // Monthly budget: limits vs spending, daily allowance, suggestions, 50/30/20 split. Pure functions.
 import { addMonthKey, daysInMonth, monthEnd, monthKey, monthStart } from '../core/dates.js';
 import { allocateProportional, roundMinor } from '../core/money.js';
+import { baseCurrency } from '../core/fx.js';
 import { firstActivityDate, monthlySummary, summarizeRange } from './ledger.js';
 
 const SUGGEST_STEP = 5000; // 50 EGP
@@ -21,6 +22,10 @@ function daysLeftIn(month, asOf) {
   return total - Number(asOf.slice(8, 10)) + 1;
 }
 
+/**
+ * Budgets are limits in the base currency; spending comes from monthlySummary, which converts each expense at the
+ * rate of its own date (flow rule). The result carries `currency` (the base currency).
+ */
 export function computeBudget(state, month, asOf) {
   const summary = monthlySummary(state, month);
   const spentBy = summary.byCategory;
@@ -49,6 +54,7 @@ export function computeBudget(state, month, asOf) {
   const daysLeft = daysLeftIn(month, asOf);
   return {
     month,
+    currency: baseCurrency(state.settings),
     items,
     totals: { budget: tBudget, spent: tSpent, remaining, pct: tBudget > 0 ? (tSpent / tBudget) * 100 : 0 },
     unbudgetedSpent,
@@ -58,7 +64,8 @@ export function computeBudget(state, month, asOf) {
 }
 
 /**
- * Average of the last 3 complete months per expense category, rounded up to 50 EGP; zeros omitted.
+ * Average of the last 3 complete months per expense category (base currency, flows at their own dates), rounded
+ * up to 50 units of it; zeros omitted.
  * Months before tracking are left out, and so is the first tracked month when tracking started
  * after its 5th day (a partial month), like averageMonthlyExpenses. {} until a full month exists.
  */

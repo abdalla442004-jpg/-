@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fixture, egp } from './_helpers.js';
+import { fixture, egp, sar, sarRates } from './_helpers.js';
 import { buildInstallments, computeDebts } from '../../src/domain/debts.js';
 
 test('buildInstallments splits exactly and as equally as possible', () => {
@@ -67,7 +67,7 @@ test('repayments apply to installments in dueDate order with statuses', () => {
   assert.deepEqual(it.schedule.map((s) => s.status), ['paid', 'due_soon', 'upcoming']);
   assert.equal(it.schedule[1].paid, egp(500));
   assert.equal(it.schedule[1].remaining, egp(500));
-  assert.deepEqual(it.nextDue, { date: '2026-12-20', amount: egp(500) });
+  assert.deepEqual(it.nextDue, { date: '2026-12-20', amount: egp(500), currency: 'EGP', amountBase: egp(500) });
   assert.equal(it.isOverdue, false);
   assert.equal(owedToMe.length, 1);
   assert.equal(totals.receivable, egp(1500));
@@ -137,7 +137,7 @@ test('unscheduled remainder without dueDate has no due date', () => {
   const it = r.items[0];
   assert.equal(it.schedule[1].dueDate, null);
   assert.equal(it.schedule[1].status, 'upcoming');
-  assert.deepEqual(it.nextDue, { date: '2027-03-01', amount: 600 });
+  assert.deepEqual(it.nextDue, { date: '2027-03-01', amount: 600, currency: 'EGP', amountBase: 600 });
   assert.equal(r.upcoming.length, 0);
 });
 
@@ -232,6 +232,39 @@ test('installments adding up to more than the debt: the excess comes off the las
     ['2026-11-05', egp(500), egp(500), 'overdue'],
   ]);
   assert.equal(it.overdueAmount, egp(500));
-  assert.deepEqual(it.nextDue, { date: '2026-11-05', amount: egp(500) });
+  assert.deepEqual(it.nextDue, { date: '2026-11-05', amount: egp(500), currency: 'EGP', amountBase: egp(500) });
   assert.equal(it.schedule.reduce((s, e) => s + e.amount, 0), it.principal);
+});
+
+// --- multi-currency (SPEC 13.4) -------------------------------------------------------------------------
+
+test('a SAR debt keeps native figures, totals convert at the rate of asOf', () => {
+  const f = fixture({ settings: { fxRates: sarRates() } });
+  const d = f.debt({ direction: 'i_owe', person: 'سعد', openingAmount: sar(1000), date: '2026-10-05', currency: 'SAR', dueDate: '2026-12-20' });
+  const r = computeDebts(f.state, f.today);
+  const [it] = r.iOwe;
+  assert.equal(it.debt.id, d.id);
+  assert.equal(it.currency, 'SAR');
+  assert.equal(it.outstanding, sar(1000)); // native
+  assert.equal(it.outstandingBase, Math.round(sar(1000) * 14.33)); // 12/07 rate, not the 10/05 one
+  assert.equal(r.totals.payable, it.outstandingBase);
+  assert.equal(r.currency, 'EGP');
+  assert.deepEqual(it.nextDue, { date: '2026-12-20', amount: sar(1000), currency: 'SAR', amountBase: it.outstandingBase });
+  assert.equal(r.upcoming[0].currency, 'SAR');
+  assert.equal(r.upcoming[0].amount, sar(1000));
+  assert.equal(r.upcoming[0].amountBase, it.outstandingBase);
+});
+
+test('overdue totals are in base and mixed currencies add up in base', () => {
+  const f = fixture({ settings: { fxRates: sarRates() } });
+  f.debt({ direction: 'owed_to_me', person: 'أ', openingAmount: sar(100), date: '2026-10-05', currency: 'SAR', dueDate: '2026-12-01', collectible: true });
+  f.debt({ direction: 'owed_to_me', person: 'ب', openingAmount: egp(500), date: '2026-10-05', dueDate: '2026-12-01', collectible: true });
+  const r = computeDebts(f.state, f.today);
+  const sarBase = Math.round(sar(100) * 14.33);
+  assert.equal(r.totals.receivable, sarBase + egp(500));
+  assert.equal(r.totals.overdueReceivable, sarBase + egp(500));
+  assert.equal(r.totals.collectibleReceivable, sarBase + egp(500));
+  const sarItem = r.items.find((x) => x.currency === 'SAR');
+  assert.equal(sarItem.overdueAmount, sar(100));
+  assert.equal(sarItem.overdueAmountBase, sarBase);
 });

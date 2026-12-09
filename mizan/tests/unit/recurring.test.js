@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fixture, egp } from './_helpers.js';
+import { fixture, egp, sar, sarRates } from './_helpers.js';
 import {
   nextOccurrence, dueOccurrences, pendingRecurring, upcomingRecurring, materializeRecurring,
 } from '../../src/domain/recurring.js';
@@ -129,4 +129,48 @@ test('materializeRecurring builds tx data by type', () => {
   assert.equal(p.recurringId, rp.id);
   const inc = rule(f, { template: { type: 'income', amount: 100, accountId: 'a', categoryId: 'inc_salary' } });
   assert.equal(materializeRecurring(inc, '2026-12-01').categoryId, 'inc_salary');
+});
+
+// --- multi-currency (SPEC 13.4) -------------------------------------------------------------------------
+
+test('upcoming and pending carry the template currency and the base value at the occurrence date', () => {
+  const f = fixture({ settings: { fxRates: sarRates() } });
+  const acc = f.account({ type: 'bank', currency: 'SAR', openingBalance: sar(5000), openingDate: '2026-01-01' });
+  const r = f.recurring({
+    name: 'إيجار', template: { type: 'expense', amount: sar(1000), accountId: acc.id, categoryId: 'exp_housing' },
+    frequency: 'monthly', interval: 1, startDate: '2026-11-15', nextDate: '2026-11-15',
+  });
+  const pending = pendingRecurring(f.state, '2026-12-09');
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].currency, 'SAR');
+  assert.equal(pending[0].amount, sar(1000));
+  assert.equal(pending[0].amountBase, Math.round(sar(1000) * 14.2)); // 11/15 rate
+  const up = upcomingRecurring(f.state, '2026-12-09', 30);
+  assert.equal(up[0].date, '2026-12-15');
+  assert.equal(up[0].currency, 'SAR');
+  assert.equal(up[0].amount, sar(1000));
+  assert.equal(up[0].amountBase, Math.round(sar(1000) * 14.33));
+  assert.equal(r.template.amount, sar(1000));
+});
+
+test('materializeRecurring fills toAmount for a cross-currency transfer at the posting date', () => {
+  const f = fixture({ settings: { fxRates: sarRates() } });
+  const from = f.account({ type: 'bank', currency: 'SAR', openingBalance: sar(5000), openingDate: '2026-01-01' });
+  const to = f.account({ type: 'bank', openingBalance: 0, openingDate: '2026-01-01' });
+  const r = f.recurring({
+    name: 'تحويل', template: { type: 'transfer', amount: sar(1000), accountId: from.id, toAccountId: to.id },
+    frequency: 'monthly', interval: 1, startDate: '2026-11-15',
+  });
+  const tx = materializeRecurring(r, '2026-11-20', f.state);
+  assert.equal(tx.toAmount, Math.round(sar(1000) * 14.2));
+  assert.equal(materializeRecurring(r, '2026-12-20', f.state).toAmount, Math.round(sar(1000) * 14.33));
+  // without state the old behaviour: no toAmount
+  assert.equal('toAmount' in materializeRecurring(r, '2026-11-20'), false);
+  // a template toAmount wins
+  const fixed = { ...r, template: { ...r.template, toAmount: egp(14500) } };
+  assert.equal(materializeRecurring(fixed, '2026-11-20', f.state).toAmount, egp(14500));
+  // same currency: nothing is added
+  const same = f.account({ type: 'bank', currency: 'SAR', openingBalance: 0, openingDate: '2026-01-01' });
+  const r2 = { ...r, template: { ...r.template, toAccountId: same.id } };
+  assert.equal('toAmount' in materializeRecurring(r2, '2026-11-20', f.state), false);
 });

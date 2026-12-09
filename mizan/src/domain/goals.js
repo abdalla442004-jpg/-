@@ -1,6 +1,7 @@
 // Savings goals: progress, required monthly saving, horizon and pacing status. Pure functions.
 import { diffDays, diffMonths } from '../core/dates.js';
 import { roundMinor } from '../core/money.js';
+import { baseCurrency, convert, itemCurrency, toBase } from '../core/fx.js';
 import { accountBalances, holdingPositions } from './ledger.js';
 
 export function horizonFor(monthsLeft) {
@@ -34,20 +35,36 @@ function cmpGoals(a, b) {
   return String(a.goal.createdAt).localeCompare(String(b.goal.createdAt));
 }
 
+/**
+ * Progress is in the goal's own currency (`currency`): linked accounts and holdings convert into it at the rate of
+ * asOf (stock rule). Linked rows keep their native `balance` / `value` and add `currency` and `balanceInGoal` /
+ * `valueInGoal`. currentBase / remainingBase / targetBase are the same figures in the base currency.
+ */
 export function computeGoals(state, asOf) {
+  const settings = state.settings;
   const balances = accountBalances(state, asOf);
   const positions = holdingPositions(state, asOf);
   const out = [];
   for (const goal of state.goals || []) {
     if (goal.archived) continue;
+    const currency = itemCurrency(goal, settings);
+    const inGoal = (minor, from) => convert(minor, from, currency, settings, asOf);
     const linkedAccounts = (state.accounts || [])
       .filter((a) => a.goalId === goal.id)
-      .map((account) => ({ account, balance: balances[account.id] || 0 }));
+      .map((account) => {
+        const balance = balances[account.id] || 0;
+        const accCurrency = itemCurrency(account, settings);
+        return { account, balance, currency: accCurrency, balanceInGoal: inGoal(balance, accCurrency) };
+      });
     const linkedHoldings = (state.holdings || [])
       .filter((h) => h.goalId === goal.id)
-      .map((holding) => ({ holding, value: positions[holding.id]?.value || 0 }));
-    const current = linkedAccounts.reduce((s, x) => s + x.balance, 0)
-      + linkedHoldings.reduce((s, x) => s + x.value, 0);
+      .map((holding) => {
+        const value = positions[holding.id]?.value || 0;
+        const holdCurrency = positions[holding.id]?.currency || itemCurrency(holding, settings);
+        return { holding, value, currency: holdCurrency, valueInGoal: inGoal(value, holdCurrency) };
+      });
+    const current = linkedAccounts.reduce((s, x) => s + x.balanceInGoal, 0)
+      + linkedHoldings.reduce((s, x) => s + x.valueInGoal, 0);
     const target = goal.targetAmount || 0;
     const remaining = Math.max(0, target - current);
     const progressPct = target > 0 ? Math.max(0, Math.min(100, (current / target) * 100)) : 100;
@@ -55,9 +72,16 @@ export function computeGoals(state, asOf) {
     // No target date: there is no monthly pace to keep (null), not the whole remaining amount.
     let monthlyRequired = 0;
     if (remaining > 0) monthlyRequired = monthsLeft === null ? null : roundMinor(remaining / Math.max(1, monthsLeft));
+    const inBase = (minor) => toBase(minor, currency, settings, asOf);
     out.push({
       goal,
+      currency,
+      baseCurrency: baseCurrency(settings),
       current,
+      currentBase: inBase(current),
+      targetBase: inBase(target),
+      remainingBase: inBase(remaining),
+      monthlyRequiredBase: monthlyRequired === null ? null : inBase(monthlyRequired),
       remaining,
       progressPct,
       monthsLeft,

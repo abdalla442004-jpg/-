@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fixture, egp } from './_helpers.js';
+import { fixture, egp, sar, sarRates } from './_helpers.js';
 import { netWorth } from '../../src/domain/ledger.js';
+import { makeSnapshot } from '../../src/core/schema.js';
 import { buildDemoState } from '../../src/data/demo.js';
 import {
   cashflowSeries, categoryBreakdown, netWorthSeries, topExpenses, periodTotals, makeMonthSnapshot, givingSummary,
@@ -141,7 +142,7 @@ test('makeMonthSnapshot: month of asOf, values at asOf', () => {
   const snap = makeMonthSnapshot(f.state, TODAY);
   const nw = netWorth(f.state, TODAY);
   assert.deepEqual(snap, {
-    month: '2026-12', date: TODAY, netWorth: nw.total, cash: nw.cash,
+    month: '2026-12', date: TODAY, currency: 'EGP', netWorth: nw.total, cash: nw.cash,
     investments: nw.investments, receivables: nw.receivables, liabilities: nw.liabilities,
   });
 });
@@ -153,8 +154,8 @@ test('givingSummary splits zakat, charity and purification', () => {
   f.tx({ type: 'charity', amount: egp(100), accountId: bank.id, date: '2026-12-02' });
   f.tx({ type: 'charity', amount: egp(50), accountId: bank.id, purification: true, date: '2026-12-03' });
   f.tx({ type: 'charity', amount: egp(999), accountId: bank.id, date: '2027-01-03' });
-  assert.deepEqual(givingSummary(f.state, '2026-12-01', '2026-12-31'), { zakat: egp(300), charity: egp(100), purification: egp(50), total: egp(450) });
-  assert.deepEqual(givingSummary(f.state, '2020-01-01', '2020-12-31'), { zakat: 0, charity: 0, purification: 0, total: 0 });
+  assert.deepEqual(givingSummary(f.state, '2026-12-01', '2026-12-31'), { currency: 'EGP', zakat: egp(300), charity: egp(100), purification: egp(50), total: egp(450) });
+  assert.deepEqual(givingSummary(f.state, '2020-01-01', '2020-12-31'), { currency: 'EGP', zakat: 0, charity: 0, purification: 0, total: 0 });
 });
 
 test('reports never mutate the state and work on the demo', () => {
@@ -169,4 +170,58 @@ test('reports never mutate the state and work on the demo', () => {
   assert.equal(nw[11].netWorth, netWorth(s, TODAY).total);
   assert.ok(makeMonthSnapshot(s, TODAY).netWorth > 0);
   assert.ok(givingSummary(s, '2026-01-01', '2026-12-31').total > 0);
+});
+
+// --- multi-currency (SPEC 13.4) -------------------------------------------------------------------------
+
+function sarSetup() {
+  const f = fixture({ today: TODAY, settings: { fxRates: sarRates() } });
+  const acc = f.account({ type: 'bank', currency: 'SAR', openingBalance: sar(10000), openingDate: '2026-01-01' });
+  f.tx({ type: 'expense', amount: sar(100), accountId: acc.id, categoryId: 'exp_food', date: '2026-10-05' }); // 14
+  f.tx({ type: 'expense', amount: sar(100), accountId: acc.id, categoryId: 'exp_food', date: '2026-11-05' }); // 14.2
+  f.tx({ type: 'expense', amount: sar(300), accountId: acc.id, categoryId: 'exp_housing', date: '2026-11-06' }); // 14.2
+  return { f, acc };
+}
+
+test('cashflowSeries, categoryBreakdown and topExpenses convert each transaction at its own date', () => {
+  const { f } = sarSetup();
+  const cf = cashflowSeries(f.state, TODAY, 3);
+  assert.equal(cf[0].currency, 'EGP');
+  assert.equal(cf[0].expenses, Math.round(sar(100) * 14));
+  assert.equal(cf[1].expenses, Math.round(sar(100) * 14.2) + Math.round(sar(300) * 14.2));
+  const rows = categoryBreakdown(f.state, '2026-10-01', '2026-11-30');
+  assert.equal(rows[0].category.id, 'exp_housing');
+  assert.equal(rows[0].amount, Math.round(sar(300) * 14.2));
+  assert.equal(rows[0].currency, 'EGP');
+  const food = rows.find((r) => r.category.id === 'exp_food');
+  assert.equal(food.amount, Math.round(sar(100) * 14) + Math.round(sar(100) * 14.2));
+  assert.equal(rows.reduce((s, r) => s + r.pct, 0).toFixed(6), '100.000000');
+  const top = topExpenses(f.state, '2026-10-01', '2026-11-30', 2);
+  assert.deepEqual(top.map((t) => t.amount), [sar(300), sar(100)]); // native amounts kept
+  assert.equal(top[0].currency, 'SAR');
+  assert.equal(top[0].amountBase, Math.round(sar(300) * 14.2));
+  assert.equal(periodTotals(f.state, '2026-11-01', '2026-11-30').currency, 'EGP');
+  assert.equal(givingSummary(f.state, '2026-11-01', '2026-11-30').currency, 'EGP');
+});
+
+test('topExpenses ranks by base value: a smaller SAR amount can beat a larger EGP one', () => {
+  const { f } = sarSetup();
+  const cash = f.account({ type: 'cash', openingBalance: egp(10000), openingDate: '2026-01-01' });
+  f.tx({ type: 'expense', amount: egp(1500), accountId: cash.id, categoryId: 'exp_food', date: '2026-11-07' });
+  const top = topExpenses(f.state, '2026-11-01', '2026-11-30', 3);
+  assert.equal(top[0].amount, sar(300)); // 4,260 EGP
+  assert.equal(top[1].amount, egp(1500)); // 1,500 > 100 SAR (1,420)
+});
+
+test('netWorthSeries converts a snapshot made in another currency at the snapshot date', () => {
+  const { f } = sarSetup();
+  f.state.snapshots.push(makeSnapshot({ month: '2026-10', date: '2026-10-31', currency: 'SAR', netWorth: sar(1000), cash: sar(800), investments: sar(200) }));
+  f.state.snapshots.push(makeSnapshot({ month: '2026-11', date: '2026-11-30', currency: 'EGP', netWorth: egp(5000), cash: egp(5000), investments: 0 }));
+  const s = netWorthSeries(f.state, TODAY, 3);
+  assert.equal(s[0].currency, 'EGP');
+  assert.equal(s[0].netWorth, Math.round(sar(1000) * 14)); // 10/31 -> the 10/01 rate
+  assert.equal(s[0].cash, Math.round(sar(800) * 14));
+  assert.equal(s[1].netWorth, egp(5000));
+  assert.equal(s[2].netWorth, netWorth(f.state, TODAY).total); // live month
+  assert.equal(makeMonthSnapshot(f.state, TODAY).currency, 'EGP');
 });

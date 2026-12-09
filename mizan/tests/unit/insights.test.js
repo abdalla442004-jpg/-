@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fixture, egp } from './_helpers.js';
+import { fixture, egp, sar, sarRates } from './_helpers.js';
 import { makeZakatRecord } from '../../src/core/schema.js';
 import { buildDemoState } from '../../src/data/demo.js';
 import { computeInsights } from '../../src/domain/insights.js';
@@ -437,4 +437,52 @@ test('passing a derive() object gives identical results and reuses its computati
   const viaD = computeInsights(s, TODAY, d);
   assert.deepEqual(viaD, computeInsights(s, TODAY));
   assert.deepEqual(d.insights, viaD);
+});
+
+// --- multi-currency (SPEC 13.4) -------------------------------------------------------------------------
+
+test('a currency in use with no saved rate: warning pointing at the fx settings', () => {
+  const { f } = healthy();
+  f.account({ type: 'bank', currency: 'SAR', name: 'الراجحي', openingBalance: sar(100), openingDate: '2026-01-01' });
+  const list = run(f);
+  const it = byId(list, 'fx-missing:SAR');
+  assert.ok(it);
+  assert.equal(it.severity, 'warning');
+  assert.ok(it.message.includes('حدد سعر الريال بالجنيه عشان الحسابات تبقى مظبوطة'));
+  assert.deepEqual(it.action.route, 'settings');
+  assert.deepEqual(it.action.params, { section: 'fx' });
+  assert.equal(byId(list, 'fx-stale:SAR'), undefined);
+  assert.equal(byId(list, 'all-good'), undefined);
+});
+
+test('a stale rate: info; a fresh rate or an unused currency: nothing', () => {
+  const { f } = healthy({ fxRates: [{ date: '2026-11-01', currency: 'SAR', rate: 14.2 }] });
+  f.account({ type: 'bank', currency: 'SAR', openingBalance: sar(100), openingDate: '2026-01-01' });
+  const it = byId(run(f), 'fx-stale:SAR');
+  assert.ok(it);
+  assert.equal(it.severity, 'info');
+  assert.equal(it.action.route, 'settings');
+  assert.deepEqual(it.action.params, { section: 'fx' });
+  assert.equal(byId(run(f), 'fx-missing:SAR'), undefined);
+  const fresh = healthy({ fxRates: [{ date: '2026-12-05', currency: 'SAR', rate: 14.3 }] });
+  fresh.f.account({ type: 'bank', currency: 'SAR', openingBalance: sar(100), openingDate: '2026-01-01' });
+  assert.deepEqual(ids(run(fresh.f)).filter((i) => i.startsWith('fx-')), []);
+  const unused = healthy();
+  assert.deepEqual(ids(run(unused.f)), ['all-good']);
+});
+
+test('idle money held in another currency is named in the idle insight', () => {
+  const { f } = healthy({ fxRates: sarRates() });
+  const riyal = f.account({ type: 'bank', currency: 'SAR', name: 'الراجحي', openingBalance: sar(2000), openingDate: '2026-01-01' });
+  f.tx({ type: 'expense', amount: sar(1), accountId: riyal.id, categoryId: 'exp_food', date: '2026-12-08' });
+  const idle = byId(run(f), 'idle-money');
+  assert.ok(idle);
+  assert.match(idle.message, /ر\.س/);
+  assert.match(idle.message, /بـريال/);
+});
+
+test('single-currency idle copy is unchanged (no currency mention)', () => {
+  const { f, bank } = healthy();
+  f.tx({ type: 'income', amount: egp(25000), accountId: bank.id, categoryId: 'inc_freelance', date: '2026-12-08' });
+  assert.doesNotMatch(byId(run(f), 'idle-money').message, /منها|ر\.س/);
 });

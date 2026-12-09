@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fixture, egp } from './_helpers.js';
+import { fixture, egp, sar, sarRates } from './_helpers.js';
 import { computeGoals, horizonFor } from '../../src/domain/goals.js';
 
 test('horizonFor boundaries', () => {
@@ -110,4 +110,43 @@ test('goal with zero target is done and does not divide by zero', () => {
   const [r] = computeGoals(f.state, f.today);
   assert.equal(r.status, 'done');
   assert.equal(r.progressPct, 100);
+});
+
+// --- multi-currency (SPEC 13.4) -------------------------------------------------------------------------
+
+test('goal in SAR: linked EGP and SAR accounts convert into the goal currency at asOf', () => {
+  const f = fixture({ settings: { fxRates: sarRates() } });
+  const egpAcc = f.account({ type: 'savings', openingBalance: egp(14330), openingDate: '2026-01-01' });
+  const sarAcc = f.account({ type: 'savings', currency: 'SAR', openingBalance: sar(500), openingDate: '2026-01-01' });
+  const g = f.goal({ name: 'عمرة', currency: 'SAR', targetAmount: sar(3000) });
+  egpAcc.goalId = g.id;
+  sarAcc.goalId = g.id;
+  const [r] = computeGoals(f.state, f.today);
+  assert.equal(r.currency, 'SAR');
+  assert.equal(r.current, sar(1500)); // 14,330 EGP / 14.33 = 1,000 SAR
+  assert.equal(r.remaining, sar(1500));
+  assert.equal(r.progressPct, 50);
+  assert.equal(r.currentBase, Math.round(sar(1500) * 14.33));
+  const egpRow = r.linkedAccounts.find((x) => x.account.id === egpAcc.id);
+  assert.equal(egpRow.balance, egp(14330)); // native stays native
+  assert.equal(egpRow.currency, 'EGP');
+  assert.equal(egpRow.balanceInGoal, sar(1000));
+});
+
+test('EGP goal funded by a SAR account and a SAR holding', () => {
+  const f = fixture({ settings: { fxRates: sarRates() } });
+  const acc = f.account({ type: 'savings', currency: 'SAR', openingBalance: sar(100), openingDate: '2026-01-01' });
+  const h = f.holding({ assetClass: 'fund', currency: 'SAR', price: sar(10), openingQuantity: 10, openingCost: sar(100), openingDate: '2026-01-01' });
+  const g = f.goal({ name: 'x', targetAmount: egp(10000) });
+  acc.goalId = g.id;
+  h.goalId = g.id;
+  const [r] = computeGoals(f.state, f.today);
+  assert.equal(r.currency, 'EGP');
+  assert.equal(r.current, Math.round(sar(100) * 14.33) + Math.round(sar(100) * 14.33));
+  assert.equal(r.linkedHoldings[0].value, sar(100));
+  assert.equal(r.linkedHoldings[0].currency, 'SAR');
+  assert.equal(r.linkedHoldings[0].valueInGoal, Math.round(sar(100) * 14.33));
+  // an old date uses the old rate (stock rule: asOf decides)
+  const [old] = computeGoals(f.state, '2026-10-15');
+  assert.equal(old.linkedAccounts[0].balanceInGoal, Math.round(sar(100) * 14));
 });

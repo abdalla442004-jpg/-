@@ -27,7 +27,8 @@ export function quoted(name) {
  * Text helpers bound to the user's digits and base currency:
  * - money(minor, currency = base): whole units (piasters are noise in a one-line tip), via formatMoney;
  * - num(n, decimals = 0), pct(n) ("12.5%", one decimal);
- * - count(n, [one, two, few, many]): Arabic counting (1, 2, 3–10, 11+); months(n) uses شهر / شهرين / شهور.
+ * - count(n, [one, two, few, many]): Arabic counting (1, 2, 3–10, 11+); months(n) uses شهر / شهرين / شهور;
+ *   points(n) counts percentage points.
  */
 export function investText(settings) {
   const digits = settings?.digits === 'arab' ? 'arab' : 'latn';
@@ -42,7 +43,10 @@ export function investText(settings) {
     return `${num(n)} ${n >= 3 && n <= 10 ? few : many}`;
   };
   const months = (n) => count(n, ['شهر', 'شهرين', 'شهور', 'شهر']);
-  return { digits, base, money, num, pct, count, months };
+  /** Percentage points: whole numbers are counted (5 نقاط, 20 نقطة); fractions keep one decimal. */
+  const points = (n) => (Number.isInteger(n)
+    ? count(n, ['نقطة واحدة', 'نقطتين', 'نقاط', 'نقطة']) : `${num(n, 1)} نقطة`);
+  return { digits, base, money, num, pct, count, months, points };
 }
 
 /**

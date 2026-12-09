@@ -122,7 +122,7 @@ function rebalanceAdvice(rb, ct, t) {
   const worst = largestDrift(rb.before.drift);
   const under = rb.before.drift.filter((r) => r.inTarget && r.diffPct < -1e-9).map((r) => r.label);
   const parts = [
-    `${worst.label}: ${t.pct(worst.currentPct)} من محفظتك الطويلة والمستهدف ${t.pct(worst.targetPct)} (الفرق ${t.num(Math.abs(worst.diffPct), 1)} نقطة والحد المسموح ${t.num(rb.bandPct, 1)}).`,
+    `${worst.label}: ${t.pct(worst.currentPct)} من محفظتك الطويلة والمستهدف ${t.pct(worst.targetPct)} (الفرق ${t.points(Math.round(Math.abs(worst.diffPct) * 10) / 10)} والحد المسموح ${t.num(rb.bandPct, 1)}).`,
   ];
   if (under.length) parts.push(`وجّه فلوسك الجديدة لـ ${joinLabels(under)}.`);
   const months = ct.monthsToBand.months;

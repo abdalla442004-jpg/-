@@ -250,8 +250,9 @@ function buildAction(a, settings, ctx) {
  * { accountId, currency, amount (native), amountBase } whose amountBase add up to its amount. The native amount
  * follows the base amount at the rate of asOf, worked out on the running total taken from the account so the
  * pieces never drift from its idle native amount and never go above it; the piece that empties a source takes
- * exactly what is left of it. A piece worth less than one minor unit of the account currency moves nothing and
- * is not listed (only possible between currencies: its base value, a few piasters, stays unassigned).
+ * exactly what is left of it. A piece worth less than one minor unit of the account currency (native amount 0)
+ * moves nothing and is not listed. That happens only when the account's minor unit is worth more than the base
+ * one (riyals in an EGP plan), and the piece's base value, a few piasters at most, is then missing from the rows.
  */
 function assignSources(actions, byAccount, ctx) {
   const queue = (byAccount || []).map((s) => ({
