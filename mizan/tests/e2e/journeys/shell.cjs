@@ -134,7 +134,10 @@ async function claudeMode({ openApp, assert }) {
   assert.ok(accountsDoc.items.some((a) => a.name === 'حساب Claude'));
   await page.reload({ waitUntil: 'load' });
   await page.waitForSelector('html[data-ready]', { state: 'attached' });
-  await h.waitView('dashboard');
+  try { await h.waitView('dashboard'); } catch (e) {
+    const info = await page.evaluate(() => JSON.stringify({ view: document.querySelector('main') && document.querySelector('main').dataset.view, hash: location.hash, status: window.__mizan.store.status(), keys: Object.keys(window.__fakeClaude.data), writes: window.__fakeClaude.writes.map((w) => w.op + ' ' + w.path.replace(/.*users\/[^/]+\//, '')), text: document.body.innerText.slice(0, 200) }));
+    throw new Error(`dashboard not shown after reload: ${info}`);
+  }
   assert.ok((await h.state()).accounts.some((a) => a.name === 'حساب Claude'), 'account still there after reload');
 
   // An inbox item queued by Claude is applied, with a toast and an undo.

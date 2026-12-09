@@ -396,19 +396,49 @@ body.hide-amounts .chart-ylabel { filter: blur(4px); }
 .sidebar-foot .save-status { padding: var(--space-2) var(--space-3); }
 @keyframes save-pulse { 50% { opacity: 0.4; } }
 
-/* External-change banner */
+/* Status banners (local-only, read-only, stale): fixed stack at the top; --banner-h is measured by app.js */
+.app-banners { position: fixed; inset-inline: 0; top: 0; z-index: 90; display: flex; flex-direction: column; }
 .app-banner {
-  position: fixed; inset-inline: 0; top: 0; z-index: 90; min-height: 56px; padding: 6px var(--space-4);
-  padding-top: calc(6px + var(--safe-top));
-  display: flex; align-items: center; justify-content: center; gap: var(--space-3);
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: var(--space-2) var(--space-3);
+  min-height: 48px; padding: 8px var(--space-4); padding-top: calc(8px + var(--safe-top));
   background: var(--warning-soft); color: var(--warning); border-block-end: 1px solid var(--warning); font-weight: 700;
 }
-.app-banner-text { color: var(--text); }
-body.has-banner { padding-top: calc(56px + var(--safe-top)); }
-body.has-banner .app-topbar { top: calc(56px + var(--safe-top)); }
-@media (min-width: 960px) {
-  body.has-banner .app-sidebar { top: calc(56px + var(--safe-top)); height: calc(100dvh - 56px - var(--safe-top)); }
+.app-banner + .app-banner { padding-top: 8px; }
+.app-banner > .btn { grid-column: 1 / -1; justify-self: stretch; }
+@media (min-width: 640px) {
+  .app-banner { display: flex; justify-content: center; }
+  .app-banner > .btn { justify-self: auto; }
 }
+.app-banner-info { background: var(--info-soft); color: var(--info); border-block-end-color: var(--info); }
+.app-banner-text { color: var(--text); font-size: 0.875rem; line-height: 1.6; flex: 0 1 640px; min-width: 0; text-align: start; }
+body.has-banner { padding-top: var(--banner-h, 0px); }
+body.has-banner .app-topbar { top: var(--banner-h, 0px); }
+@media (min-width: 960px) {
+  body.has-banner .app-sidebar { top: var(--banner-h, 0px); height: calc(100dvh - var(--banner-h, 0px)); }
+}
+
+/* Claude boot: loading screen */
+.boot-loading {
+  min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: var(--space-4);
+  align-content: center; justify-items: center; gap: var(--space-4); text-align: center; color: var(--text-2);
+}
+.boot-loading .brand-mark { width: 64px; height: 64px; border-radius: 20px; }
+.boot-loading .brand-mark svg { width: 38px; height: 38px; }
+.boot-loading-text { font-weight: 700; font-size: 1.0625rem; line-height: 1.7; max-width: 320px; }
+.boot-spinner {
+  width: 28px; height: 28px; border-radius: 50%; border: 3px solid var(--border-strong); border-top-color: var(--primary);
+  animation: boot-spin 0.9s linear infinite;
+}
+@keyframes boot-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .boot-spinner { animation-duration: 3s; } }
+
+/* Kit extension: currency switch inside amountInput({ currencies }) */
+.currency-switch { display: inline-flex; gap: 2px; padding: 3px; border-radius: 999px; background: var(--surface-3); flex: none; }
+.currency-switch-item {
+  min-width: 44px; min-height: 36px; padding: 0 10px; border: 0; border-radius: 999px; background: none; color: var(--text-2);
+  font-weight: 700; font-size: 0.8125rem; white-space: nowrap; transition: background 0.15s, color 0.15s;
+}
+.currency-switch-item.is-active { background: var(--surface); color: var(--primary-fg); box-shadow: var(--shadow-1); }
 
 /* Fatal error panel + boot failure screen */
 .fatal-panel, .boot-error {
@@ -433,6 +463,11 @@ body.has-banner .app-topbar { top: calc(56px + var(--safe-top)); }
 }
 
 @media (min-width: 960px) {
+  /* a compact sidebar so every route plus the footer fit in a 800px tall window */
+  .app-sidebar { padding-block: var(--space-4) var(--space-3); }
+  .sidebar-brand { padding-block-end: var(--space-3); }
+  .sidebar-link { min-height: 40px; }
+  .sidebar-foot { padding-block-start: var(--space-2); }
   .app-topbar { min-height: 64px; }
   .topbar-title { display: none; }
   .topbar-date { display: block; }
@@ -1725,7 +1760,7 @@ function money(minor, opts = {}) {
 function moneySigned(minor, opts = {}) { return money(minor, { sign: true, ...opts }); }
 function moneyCompact(minor, opts = {}) { return money(minor, { compact: true, ...opts }); }
 /** Amount without the currency suffix. */
-function moneyPlain(minor, opts = {}) { return money(minor, { currency: false, ...opts }); }
+function moneyPlain(minor, opts = {}) { return money(minor, { ...opts, currency: false }); }
 
 function num(n, decimals = 2) {
   return formatNumber(n, { digits: options.digits, decimals });
@@ -2102,6 +2137,136 @@ function closeAllModals() {
   while (stack.length) stack[stack.length - 1].close();
 }
 return { openModal, confirmDialog, closeAllModals };
+})();
+// ---- src/claude/runtime.js
+__m["src/claude/runtime.js"] = (function () {
+// Thin, safe wrappers around the Claude artifact runtime (SPEC 14.1).
+// Everything here is safe in Node and in plain browsers: nothing throws and nothing
+// touches `window.claude` members other than `use`.
+
+const DEFAULT_TIMEOUT_MS = 20000;
+
+// Memoized capability promises, per window object (WeakMap so windows can be collected).
+const memo = new WeakMap();
+
+function hostWindow(win) {
+  if (win !== undefined && win !== null) return win;
+  return typeof globalThis === 'undefined' ? null : globalThis;
+}
+
+/** True only when the page runs inside Claude (window.claude.use is a function). */
+function isClaudeHost(win = globalThis) {
+  try {
+    return typeof win?.claude?.use === 'function';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves a capability namespace (db, user, sample, dictation, downloads, ...) or null on
+ * absence, rejection or timeout. Memoized per name per window object. Never throws.
+ */
+function useCapability(name, { timeoutMs = DEFAULT_TIMEOUT_MS, win } = {}) {
+  const w = hostWindow(win);
+  if (!w || typeof w !== 'object' || !isClaudeHost(w)) return Promise.resolve(null);
+  let byName = memo.get(w);
+  if (!byName) { byName = new Map(); memo.set(w, byName); }
+  if (byName.has(name)) return byName.get(name);
+
+  const promise = new Promise((resolve) => {
+    let done = false;
+    const finish = (value) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(value === undefined ? null : value);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    try {
+      Promise.resolve(w.claude.use(name)).then(finish, () => finish(null));
+    } catch {
+      finish(null);
+    }
+  });
+  byName.set(name, promise);
+  return promise;
+}
+
+const GENERIC_MESSAGE = 'حصلت مشكلة غير متوقعة مع Claude. جرّب تاني بعد شوية.';
+
+const MESSAGES = {
+  // db
+  not_granted: 'ميزان محتاج إذن للوصول لبياناتك في Claude. وافق على الإذن وجرّب تاني.',
+  rate_limited: 'الطلبات كترت شوية. استنى لحظات وجرّب تاني.',
+  quota_exceeded: 'مساحة بيانات ميزان في Claude اتملت. امسح نسخ احتياطية قديمة أو بيانات مش محتاجها وجرّب تاني.',
+  resource_exhausted: 'الخدمة مشغولة أو الحد المسموح خلص مؤقتًا. جرّب تاني بعد شوية.',
+  revoked: 'الإذن اتسحب، فالبيانات بقت للقراءة بس. فعّل الإذن من إعدادات Claude عشان تقدر تحفظ.',
+  unavailable: 'خدمة التخزين في Claude مش متاحة دلوقتي. جرّب تاني بعد شوية.',
+  session_expired: 'الجلسة خلصت. افتح الصفحة تاني من Claude وسجّل دخولك.',
+  refused: 'Claude رفض الطلب. راجع الإذن وجرّب تاني.',
+  invalid_json: 'الرد اللي رجع من Claude مش بصيغة صحيحة. جرّب تاني.',
+  invalid_argument: 'البيانات المطلوب حفظها مش صالحة أو حجمها كبير أوي.',
+  permission_denied: 'مفيش صلاحية للوصول لده. راجع الإذن في Claude.',
+  unauthenticated: 'لازم تسجّل دخولك في Claude الأول.',
+  not_found: 'مش لاقي البيانات المطلوبة.',
+  already_exists: 'البيانات دي موجودة بالفعل.',
+  aborted: 'العملية اتقطعت بسبب تعديل متزامن. جرّب تاني.',
+  deadline_exceeded: 'الطلب أخد وقت أطول من اللازم. جرّب تاني.',
+  failed_precondition: 'الحالة الحالية للبيانات مش بتسمح بالعملية دي.',
+  offline: 'مفيش اتصال بالإنترنت. هتتحفظ بياناتك أول ما الاتصال يرجع.',
+  network: 'مشكلة في الاتصال. اتأكد من الإنترنت وجرّب تاني.',
+  timeout: 'الطلب أخد وقت أطول من اللازم. جرّب تاني.',
+  // sample
+  sampling_disabled: 'ميزة الذكاء الاصطناعي مقفولة في الحساب ده.',
+  sample_failed: 'Claude مقدرش يرد دلوقتي. جرّب تاني.',
+  cancelled: 'اتلغت العملية.',
+  canceled: 'اتلغت العملية.',
+  aborted_by_user: 'اتلغت العملية.',
+  too_large: 'المحتوى كبير أوي. قلّل الكلام أو قسّمه وجرّب تاني.',
+  context_length_exceeded: 'المحادثة بقت طويلة أوي. ابدأ محادثة جديدة.',
+  // dictation
+  dictation_unavailable: 'الإملاء الصوتي مش متاح على الجهاز ده.',
+  mic_denied: 'مفيش إذن للميكروفون. فعّله من إعدادات المتصفح وجرّب تاني.',
+  microphone_denied: 'مفيش إذن للميكروفون. فعّله من إعدادات المتصفح وجرّب تاني.',
+  no_speech: 'مسمعتش حاجة. قرّب من الميكروفون وجرّب تاني.',
+  audio_capture: 'الميكروفون مش شغال. اتأكد إنه متوصل وجرّب تاني.',
+  language_not_supported: 'اللغة دي مش مدعومة في الإملاء الصوتي.',
+  // downloads
+  download_failed: 'التنزيل فشل. جرّب تاني.',
+  downloads_unavailable: 'التنزيل مش متاح هنا. جرّب تفتح الصفحة من Claude.',
+  invalid_filename: 'اسم الملف مش صالح.',
+  invalid_data: 'بيانات الملف مش صالحة.',
+};
+
+/** Arabic sentence for a Claude runtime error code (or an error-like object with `.code`). */
+function claudeErrorMessage(code) {
+  let key = code;
+  if (key && typeof key === 'object') key = key.code;
+  if (typeof key !== 'string') return GENERIC_MESSAGE;
+  return Object.prototype.hasOwnProperty.call(MESSAGES, key) ? MESSAGES[key] : GENERIC_MESSAGE;
+}
+
+/** Codes that have a dedicated Arabic message (exported for tests and callers). */
+const CLAUDE_ERROR_CODES = Object.keys(MESSAGES);
+
+/**
+ * Saves a file through the `downloads` capability. Only call it from an explicit user click.
+ * Returns { ok: true } or { ok: false, error } (Arabic). Never throws.
+ */
+async function saveDownload({ filename, data } = {}, { win, timeoutMs } = {}) {
+  try {
+    const downloads = await useCapability('downloads', { win, timeoutMs });
+    if (!downloads || typeof downloads.save !== 'function') {
+      return { ok: false, error: claudeErrorMessage('downloads_unavailable') };
+    }
+    await downloads.save({ filename, data });
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: claudeErrorMessage(e && e.code) };
+  }
+}
+return { isClaudeHost, useCapability, claudeErrorMessage, CLAUDE_ERROR_CODES, saveDownload };
 })();
 // ---- src/core/constants.js
 __m["src/core/constants.js"] = (function () {
@@ -2614,494 +2779,6 @@ const DEFAULT_SETTINGS = {
   lastBackupAt: null, // ISO timestamp
 };
 return { APP_NAME, APP_TAGLINE, APP_VERSION, SCHEMA_VERSION, CURRENCY, NISAB_GOLD_GRAMS, NISAB_SILVER_GRAMS, ZAKAT_RATE_HIJRI, ZAKAT_RATE_GREGORIAN, ZAKAT_JEWELRY_OPTIONS, ACCOUNT_TYPES, TX_TYPES, DEBT_DIRECTIONS, DEBT_KINDS, RECURRING_FREQUENCIES, DEFAULT_CATEGORIES, FALLBACK_CATEGORY, UNITS, PRICE_SOURCES, LIQUIDITY_LEVELS, SHARIA_STATUS, BUCKETS, ASSET_CLASSES, DEFAULT_EXPECTED_RETURNS, EMERGENCY_ALLOCATION, HORIZONS, RISK_PROFILES, RISK_QUESTIONS, RISK_THRESHOLDS, PROHIBITED_INSTRUMENTS, SHARIA_DISCLAIMER, EGYPT_IFTA_NOTE, INDICATIVE_METAL_PRICES, DEFAULT_SETTINGS };
-})();
-// ---- src/domain/ledger.js
-__m["src/domain/ledger.js"] = (function () {
-// Ledger: the single source of truth for every derived number.
-// Pure functions over the state. `asOf` (ISO date, inclusive) ignores anything dated later.
-
-const { TX_TYPES, PRICE_SOURCES } = __m["src/core/constants.js"];
-const { roundMinor, roundQty } = __m["src/core/money.js"];
-const { monthKey, monthStart, monthEnd, addMonthKey, daysInMonth } = __m["src/core/dates.js"];
-
-const END_OF_TIME = '9999-12-31';
-
-/** Map id -> item. */
-function indexById(items) {
-  const m = new Map();
-  for (const it of items || []) m.set(it.id, it);
-  return m;
-}
-
-/** Chronological order: date, then createdAt, then id. Returns a new array. */
-function sortTransactions(txs) {
-  return [...txs].sort((a, b) => {
-    if (a.date !== b.date) return a.date < b.date ? -1 : 1;
-    const ca = a.createdAt || ''; const cb = b.createdAt || '';
-    if (ca !== cb) return ca < cb ? -1 : 1;
-    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-  });
-}
-
-/** Cash effect of one transaction: [{ accountId, delta }] (delta in minor units). */
-function txAccountDeltas(tx) {
-  const def = TX_TYPES[tx.type];
-  if (!def) return [];
-  const amt = Number(tx.amount) || 0;
-  switch (def.flow) {
-    case 'in': return [{ accountId: tx.accountId, delta: amt }];
-    case 'out': return [{ accountId: tx.accountId, delta: -amt }];
-    case 'move': return [{ accountId: tx.accountId, delta: -amt }, { accountId: tx.toAccountId, delta: amt }];
-    case 'signed': return [{ accountId: tx.accountId, delta: tx.direction === 'out' ? -amt : amt }];
-    default: return [];
-  }
-}
-
-/** { [accountId]: balance } as of a date (inclusive). Includes archived accounts. */
-function accountBalances(state, asOf = END_OF_TIME) {
-  const bal = {};
-  for (const a of state.accounts || []) {
-    bal[a.id] = (a.openingDate || '') <= asOf ? (a.openingBalance || 0) : 0;
-  }
-  for (const tx of state.transactions || []) {
-    if (tx.date > asOf) continue;
-    for (const { accountId, delta } of txAccountDeltas(tx)) {
-      if (accountId in bal) bal[accountId] += delta;
-    }
-  }
-  return bal;
-}
-
-function accountBalance(state, accountId, asOf = END_OF_TIME) {
-  return accountBalances(state, asOf)[accountId] || 0;
-}
-
-/** 'goal' | 'emergency' | 'operating' */
-function resolveAccountBucket(account) {
-  if (account.goalId) return 'goal';
-  if (account.isEmergencyFund) return 'emergency';
-  return 'operating';
-}
-
-/** 'goal' | 'emergency' | 'long' */
-function resolveHoldingBucket(holding) {
-  if (holding.goalId) return 'goal';
-  if (holding.bucket === 'emergency') return 'emergency';
-  return 'long';
-}
-
-/**
- * Price per unit (minor units, may be fractional) for valuing a holding.
- * Metal-linked holdings use settings.metalPrices; manual ones use the latest
- * price on or before asOf (price history), else holding.price. null when unknown.
- */
-function resolveHoldingPrice(holding, settings, asOf = END_OF_TIME) {
-  const metal = PRICE_SOURCES[holding.priceSource]?.metal;
-  if (metal) {
-    const p = settings?.metalPrices?.[metal];
-    if (p > 0) return p;
-  }
-  if (asOf !== END_OF_TIME && Array.isArray(holding.prices) && holding.prices.length) {
-    let best = null;
-    for (const p of holding.prices) {
-      if (p.date <= asOf && (!best || p.date >= best.date)) best = p;
-    }
-    if (best && best.price > 0) return best.price;
-  }
-  return holding.price > 0 ? holding.price : null;
-}
-
-/**
- * Positions per holding using the average-cost method.
- * Position = { holdingId, quantity, costBasis, avgCost, realizedGain, income,
- *   invested, proceeds, price, value, unrealizedGain, firstDate, lastDate, events }
- * events: chronological cash flows for return math [{ date, amount }] (negative = money in).
- */
-function holdingPositions(state, asOf = END_OF_TIME) {
-  const out = {};
-  const byHolding = new Map();
-  for (const h of state.holdings || []) byHolding.set(h.id, []);
-  for (const tx of sortTransactions(state.transactions || [])) {
-    if (tx.date > asOf) continue;
-    if ((tx.type === 'buy' || tx.type === 'sell' || tx.type === 'profit') && byHolding.has(tx.holdingId)) {
-      byHolding.get(tx.holdingId).push(tx);
-    }
-  }
-  for (const h of state.holdings || []) {
-    let quantity = 0;
-    let costBasis = 0;
-    let realizedGain = 0;
-    let income = 0;
-    let invested = 0;
-    let proceeds = 0;
-    let firstDate = null;
-    let lastDate = null;
-    const events = [];
-    const hasOpening = (h.openingQuantity > 0 || h.openingCost > 0) && (h.openingDate || '') <= asOf;
-    if (hasOpening) {
-      quantity = roundQty(h.openingQuantity || 0);
-      costBasis = h.openingCost || 0;
-      invested += costBasis;
-      firstDate = h.openingDate;
-      lastDate = h.openingDate;
-      if (costBasis > 0) events.push({ date: h.openingDate, amount: -costBasis });
-    }
-    for (const tx of byHolding.get(h.id)) {
-      if (!firstDate) firstDate = tx.date;
-      lastDate = tx.date;
-      if (tx.type === 'buy') {
-        quantity = roundQty(quantity + (Number(tx.quantity) || 0));
-        costBasis += tx.amount;
-        invested += tx.amount;
-        events.push({ date: tx.date, amount: -tx.amount });
-      } else if (tx.type === 'sell') {
-        const q = Number(tx.quantity) || 0;
-        let costPortion;
-        if (quantity <= 0) costPortion = 0;
-        else if (q >= quantity - 1e-9) costPortion = costBasis;
-        else costPortion = roundMinor((costBasis * q) / quantity);
-        realizedGain += tx.amount - costPortion;
-        costBasis -= costPortion;
-        quantity = roundQty(Math.max(0, quantity - q));
-        if (quantity === 0) costBasis = 0;
-        proceeds += tx.amount;
-        events.push({ date: tx.date, amount: tx.amount });
-      } else if (tx.type === 'profit') {
-        income += tx.amount;
-        events.push({ date: tx.date, amount: tx.amount });
-      }
-    }
-    const price = resolveHoldingPrice(h, state.settings, asOf);
-    let value = 0;
-    if (quantity > 0) value = price == null ? costBasis : roundMinor(quantity * price);
-    out[h.id] = {
-      holdingId: h.id,
-      quantity,
-      costBasis,
-      avgCost: quantity > 0 ? costBasis / quantity : 0,
-      realizedGain,
-      income,
-      invested,
-      proceeds,
-      price,
-      value,
-      unrealizedGain: value - costBasis,
-      firstDate,
-      lastDate,
-      events,
-    };
-  }
-  return out;
-}
-
-/**
- * Debt balances: principal = openingAmount + lend/borrow transactions,
- * repaid = repay_in/repay_out transactions, outstanding = principal - repaid.
- */
-function debtBalances(state, asOf = END_OF_TIME) {
-  const out = {};
-  for (const d of state.debts || []) {
-    out[d.id] = { debtId: d.id, principal: (d.date || '') <= asOf ? (d.openingAmount || 0) : 0, repaid: 0, outstanding: 0 };
-  }
-  for (const tx of state.transactions || []) {
-    if (tx.date > asOf || !tx.debtId || !out[tx.debtId]) continue;
-    if (tx.type === 'lend' || tx.type === 'borrow') out[tx.debtId].principal += tx.amount;
-    else if (tx.type === 'repay_in' || tx.type === 'repay_out') out[tx.debtId].repaid += tx.amount;
-  }
-  for (const id of Object.keys(out)) out[id].outstanding = out[id].principal - out[id].repaid;
-  return out;
-}
-
-/** { cash, investments, receivables, liabilities, total } */
-function netWorth(state, asOf = END_OF_TIME) {
-  const bal = accountBalances(state, asOf);
-  const pos = holdingPositions(state, asOf);
-  const debts = debtBalances(state, asOf);
-  let cash = 0;
-  for (const id of Object.keys(bal)) cash += bal[id];
-  let investments = 0;
-  for (const id of Object.keys(pos)) investments += pos[id].value;
-  let receivables = 0;
-  let liabilities = 0;
-  for (const d of state.debts || []) {
-    if (d.closed) continue;
-    const o = Math.max(0, debts[d.id]?.outstanding || 0);
-    if (d.direction === 'owed_to_me') receivables += o;
-    else liabilities += o;
-  }
-  return { cash, investments, receivables, liabilities, total: cash + investments + receivables - liabilities };
-}
-
-/** Report group of a transaction (see TX_TYPES.group). */
-function txGroup(tx) {
-  return TX_TYPES[tx.type]?.group || 'other';
-}
-
-/**
- * Totals for a date range (inclusive).
- * - income excludes categories flagged `dispose` (riba interest to be given away) -> disposeIncome
- * - charity flagged `purification` is disposal, not your giving -> purification
- * totalIn = income + investIncome ; totalOut = expenses + zakat + charity ; net = totalIn - totalOut
- */
-function summarizeRange(state, from, to) {
-  const disposeCats = new Set((state.categories || []).filter((c) => c.dispose).map((c) => c.id));
-  const r = {
-    from, to,
-    income: 0, investIncome: 0, disposeIncome: 0,
-    expenses: 0, zakat: 0, charity: 0, purification: 0,
-    byCategory: {}, incomeByCategory: {}, count: 0,
-  };
-  for (const tx of state.transactions || []) {
-    if (tx.date < from || tx.date > to) continue;
-    r.count += 1;
-    switch (tx.type) {
-      case 'income':
-        if (disposeCats.has(tx.categoryId)) r.disposeIncome += tx.amount;
-        else {
-          r.income += tx.amount;
-          const k = tx.categoryId || 'inc_other';
-          r.incomeByCategory[k] = (r.incomeByCategory[k] || 0) + tx.amount;
-        }
-        break;
-      case 'profit': r.investIncome += tx.amount; break;
-      case 'expense': {
-        r.expenses += tx.amount;
-        const k = tx.categoryId || 'exp_other';
-        r.byCategory[k] = (r.byCategory[k] || 0) + tx.amount;
-        break;
-      }
-      case 'zakat': r.zakat += tx.amount; break;
-      case 'charity':
-        if (tx.purification) r.purification += tx.amount;
-        else r.charity += tx.amount;
-        break;
-      default: break;
-    }
-  }
-  r.giving = r.zakat + r.charity;
-  r.totalIn = r.income + r.investIncome;
-  r.totalOut = r.expenses + r.zakat + r.charity;
-  r.net = r.totalIn - r.totalOut;
-  r.savingsRate = r.totalIn > 0 ? (r.net / r.totalIn) * 100 : 0;
-  return r;
-}
-
-function monthlySummary(state, key) {
-  return { month: key, ...summarizeRange(state, monthStart(key), monthEnd(key)) };
-}
-
-/** Earliest date with any recorded activity (transaction), or null. */
-function firstActivityDate(state) {
-  let first = null;
-  for (const tx of state.transactions || []) if (!first || tx.date < first) first = tx.date;
-  return first;
-}
-
-/**
- * Average monthly spending (expenses + regular charity; zakat excluded because it is yearly)
- * over the last N complete months before asOf's month.
- * A month counts only if it has at least one expense, and the very first tracked month is
- * skipped when tracking started after its 5th day (partial month).
- * When fewer than N months exist and an estimate is set, the larger of the two is used (safer).
- * Returns { amount, monthsUsed, source: 'history'|'estimate'|'partial'|'none', months: [keys] }.
- */
-function averageMonthlyExpenses(state, asOf, months) {
-  const window = Math.max(1, months || state.settings?.avgMonthsWindow || 3);
-  const estimate = state.settings?.estimatedMonthlyExpenses || 0;
-  const curKey = monthKey(asOf);
-  const first = firstActivityDate(state);
-  const spend = (s) => s.expenses + s.charity;
-  const used = [];
-  let total = 0;
-  for (let i = 1; i <= window; i += 1) {
-    const key = addMonthKey(curKey, -i);
-    if (first && key === monthKey(first) && Number(first.slice(8, 10)) > 5) continue;
-    const s = summarizeRange(state, monthStart(key), monthEnd(key));
-    if (s.expenses <= 0) continue;
-    used.push(key);
-    total += spend(s);
-  }
-  if (used.length) {
-    const avg = roundMinor(total / used.length);
-    const amount = used.length < window && estimate > avg ? estimate : avg;
-    return { amount, monthsUsed: used.length, source: 'history', months: used };
-  }
-  if (estimate > 0) return { amount: estimate, monthsUsed: 0, source: 'estimate', months: [] };
-  const cur = summarizeRange(state, monthStart(curKey), asOf);
-  if (cur.expenses > 0) {
-    const day = Number(asOf.slice(8, 10));
-    const [y, m] = curKey.split('-').map(Number);
-    const scaled = day >= 7 ? roundMinor((spend(cur) * daysInMonth(y, m)) / day) : spend(cur);
-    return { amount: scaled, monthsUsed: 0, source: 'partial', months: [] };
-  }
-  return { amount: 0, monthsUsed: 0, source: 'none', months: [] };
-}
-
-/**
- * Filter + sort (newest first). filters: { from, to, types: [], accountId, categoryId,
- * holdingId, debtId, search, minAmount, maxAmount }
- */
-function filterTransactions(state, filters = {}) {
-  const {
-    from, to, types, accountId, categoryId, holdingId, debtId, search, minAmount, maxAmount,
-  } = filters;
-  const typeSet = types && types.length ? new Set(types) : null;
-  const cats = indexById(state.categories);
-  const q = search ? String(search).trim().toLowerCase() : '';
-  const res = (state.transactions || []).filter((tx) => {
-    if (from && tx.date < from) return false;
-    if (to && tx.date > to) return false;
-    if (typeSet && !typeSet.has(tx.type)) return false;
-    if (accountId && tx.accountId !== accountId && tx.toAccountId !== accountId) return false;
-    if (categoryId && tx.categoryId !== categoryId) return false;
-    if (holdingId && tx.holdingId !== holdingId) return false;
-    if (debtId && tx.debtId !== debtId) return false;
-    if (minAmount != null && tx.amount < minAmount) return false;
-    if (maxAmount != null && tx.amount > maxAmount) return false;
-    if (q) {
-      const hay = `${tx.note || ''} ${cats.get(tx.categoryId)?.name || ''} ${TX_TYPES[tx.type]?.label || ''} ${(tx.amount / 100)}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    return true;
-  });
-  return sortTransactions(res).reverse();
-}
-return { END_OF_TIME, indexById, sortTransactions, txAccountDeltas, accountBalances, accountBalance, resolveAccountBucket, resolveHoldingBucket, resolveHoldingPrice, holdingPositions, debtBalances, netWorth, txGroup, summarizeRange, monthlySummary, firstActivityDate, averageMonthlyExpenses, filterTransactions };
-})();
-// ---- src/domain/debts.js
-__m["src/domain/debts.js"] = (function () {
-// Debts: installment schedules, repayment application, due/overdue status. Pure functions.
-const { addDays, addMonths, compareISO, parseISO } = __m["src/core/dates.js"];
-const { allocateProportional } = __m["src/core/money.js"];
-const { debtBalances } = __m["src/domain/ledger.js"];
-
-const DUE_SOON_DAYS = 30;
-
-/**
- * Split `total` into `count` installments (exact sum, amounts as equal as possible).
- * Monthly dates anchor on the first due date's day; weekly dates are +7 days.
- */
-function buildInstallments({ total, count, firstDueDate, frequency = 'monthly' }, uid) {
-  const t = Math.round(Number(total) || 0);
-  let n = Math.floor(Number(count) || 0);
-  if (t <= 0 || n < 1 || !firstDueDate) return [];
-  n = Math.min(n, t); // never produce zero-amount installments
-  const amounts = allocateProportional(t, Array(n).fill(1));
-  const anchor = parseISO(firstDueDate).getUTCDate();
-  return amounts.map((amount, i) => ({
-    id: uid('inst'),
-    dueDate: frequency === 'weekly' ? addDays(firstDueDate, 7 * i) : addMonths(firstDueDate, i, anchor),
-    amount,
-  }));
-}
-
-function byDueDate(a, b) {
-  if (a.dueDate === b.dueDate) return 0;
-  if (!a.dueDate) return 1;
-  if (!b.dueDate) return -1;
-  return compareISO(a.dueDate, b.dueDate);
-}
-
-function statusOf(entry, asOf, soonLimit) {
-  if (entry.remaining <= 0) return 'paid';
-  if (entry.dueDate) {
-    if (entry.dueDate < asOf) return 'overdue';
-    if (entry.dueDate <= soonLimit) return 'due_soon';
-  }
-  return entry.paid > 0 ? 'partial' : 'upcoming';
-}
-
-/** Scheduled amounts (installments + unscheduled remainder), before applying repayments. */
-function scheduledEntries(debt, principal) {
-  const insts = [...(debt.installments || [])]
-    .map((i) => ({ id: i.id, dueDate: i.dueDate, amount: i.amount }))
-    .sort(byDueDate);
-  if (!insts.length) {
-    if (!debt.dueDate || principal <= 0) return [];
-    return [{ id: `${debt.id}:due`, dueDate: debt.dueDate, amount: principal }];
-  }
-  const sum = insts.reduce((s, i) => s + i.amount, 0);
-  if (principal > sum) {
-    insts.push({ id: `${debt.id}:rest`, dueDate: debt.dueDate || null, amount: principal - sum });
-    insts.sort(byDueDate);
-  }
-  return insts;
-}
-
-function buildItem(debt, bal, asOf, soonLimit) {
-  const { principal, repaid, outstanding } = bal;
-  let pool = Math.max(0, repaid);
-  const schedule = scheduledEntries(debt, principal).map((e) => {
-    const paid = Math.min(pool, e.amount);
-    pool -= paid;
-    const entry = { ...e, paid, remaining: e.amount - paid };
-    entry.status = statusOf(entry, asOf, soonLimit);
-    return entry;
-  });
-  let overdueAmount = 0;
-  let nextDue = null;
-  if (!debt.closed) {
-    for (const e of schedule) {
-      if (e.status === 'overdue') overdueAmount += e.remaining;
-      if (!nextDue && e.remaining > 0 && e.dueDate) nextDue = { date: e.dueDate, amount: e.remaining };
-    }
-  }
-  return {
-    debt,
-    principal,
-    repaid,
-    outstanding,
-    progressPct: principal > 0 ? Math.max(0, Math.min(100, (repaid / principal) * 100)) : 0,
-    schedule,
-    nextDue,
-    overdueAmount,
-    isOverdue: overdueAmount > 0,
-  };
-}
-
-function nextDueOrder(a, b) {
-  const da = a.nextDue?.date;
-  const db = b.nextDue?.date;
-  if (da !== db) {
-    if (!da) return 1;
-    if (!db) return -1;
-    return compareISO(da, db);
-  }
-  return String(a.debt.person).localeCompare(String(b.debt.person), 'ar');
-}
-
-function computeDebts(state, asOf) {
-  const balances = debtBalances(state, asOf);
-  const soonLimit = addDays(asOf, DUE_SOON_DAYS);
-  const items = (state.debts || []).map((d) => buildItem(d, balances[d.id], asOf, soonLimit));
-  const open = items.filter((it) => !it.debt.closed);
-  const owedToMe = open.filter((it) => it.debt.direction === 'owed_to_me').sort(nextDueOrder);
-  const iOwe = open.filter((it) => it.debt.direction === 'i_owe').sort(nextDueOrder);
-
-  const pos = (it) => Math.max(0, it.outstanding);
-  const sum = (arr, fn) => arr.reduce((s, it) => s + fn(it), 0);
-  const totals = {
-    receivable: sum(owedToMe, pos),
-    payable: sum(iOwe, pos),
-    collectibleReceivable: sum(owedToMe.filter((it) => it.debt.collectible), pos),
-    overdueReceivable: sum(owedToMe, (it) => it.overdueAmount),
-    overduePayable: sum(iOwe, (it) => it.overdueAmount),
-  };
-
-  const upcoming = [];
-  for (const it of open) {
-    for (const e of it.schedule) {
-      if (e.remaining <= 0 || !e.dueDate) continue;
-      if (e.dueDate <= soonLimit) {
-        upcoming.push({ debt: it.debt, date: e.dueDate, amount: e.remaining, overdue: e.dueDate < asOf });
-      }
-    }
-  }
-  upcoming.sort((a, b) => compareISO(a.date, b.date) || String(a.debt.person).localeCompare(String(b.debt.person), 'ar'));
-
-  return { items, owedToMe, iOwe, totals, upcoming };
-}
-return { buildInstallments, computeDebts };
 })();
 // ---- src/core/schema.js
 __m["src/core/schema.js"] = (function () {
@@ -3728,6 +3405,805 @@ function validateState(state) {
   return { ok: errors.length === 0, errors, warnings };
 }
 return { MAX_MINOR, MAX_QUANTITY, createEmptyState, makeAccount, makeCategory, makeTransaction, makeHolding, makeGoal, makeDebt, makeRecurring, makeZakatRecord, makeSnapshot, migrate, settingsPatchErrors, ledgerViolations, validateState, SCHEMA_VERSION };
+})();
+// ---- src/data/backup.js
+__m["src/data/backup.js"] = (function () {
+// Backup files: JSON wrapper, optional password encryption (WebCrypto), CSV export, download helper.
+
+const { migrate, validateState } = __m["src/core/schema.js"];
+const { TX_TYPES } = __m["src/core/constants.js"];
+
+const BACKUP_APP = 'mizan';
+const BACKUP_FORMAT = 1;
+const KDF_ITERATIONS = 600000; // OWASP guidance for PBKDF2-HMAC-SHA256 (files store their own count)
+const MIN_PASSWORD_LENGTH = 8;
+const MAX_KDF_ITERATIONS = 2000000; // a hostile file must not be able to stall decryption
+
+const ERR = {
+  notJson: 'الملف ليس ملف نسخة احتياطية صالحًا (JSON).',
+  notMizan: 'هذا الملف ليس نسخة احتياطية من ميزان.',
+  newer: 'هذه النسخة الاحتياطية من إصدار أحدث من التطبيق. حدّث التطبيق أولًا.',
+  encrypted: 'النسخة مشفّرة. اكتب كلمة السر لفتحها.',
+  badPassword: 'كلمة السر غير صحيحة',
+  badEncrypted: 'الملف المشفّر تالف أو غير مكتمل.',
+  noCrypto: 'التشفير غير مدعوم في هذا المتصفح. افتح التطبيق من اتصال آمن أو استخدم متصفحًا حديثًا.',
+  noPassword: 'اكتب كلمة سر للتشفير.',
+  shortPassword: 'كلمة السر لازم تكون 8 حروف على الأقل.',
+};
+
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+// ---------------------------------------------------------------------------
+// Plain backup
+// ---------------------------------------------------------------------------
+
+/** JSON text of the backup wrapper. `now` is an ISO timestamp (defaults to the current time). */
+function serializeBackup(state, now = new Date().toISOString()) {
+  return JSON.stringify({
+    app: BACKUP_APP,
+    format: BACKUP_FORMAT,
+    exportedAt: now,
+    schemaVersion: state.schemaVersion,
+    state,
+  }, null, 2);
+}
+
+const looksLikeState = (o) => isObj(o) && isObj(o.settings) && Array.isArray(o.accounts) && Array.isArray(o.transactions);
+
+/**
+ * Parses a backup file. Accepts the wrapper, a raw state object, or (rejects with encrypted: true)
+ * an encrypted wrapper. Always runs migrate() then validateState().
+ * Returns { ok: true, state, warnings: string[] } or { ok: false, error, encrypted? }.
+ */
+function parseBackup(text) {
+  if (typeof text !== 'string') return { ok: false, error: ERR.notJson };
+  let obj;
+  try { obj = JSON.parse(text.replace(/^﻿/, '')); } catch { return { ok: false, error: ERR.notJson }; }
+  if (!isObj(obj)) return { ok: false, error: ERR.notMizan };
+
+  let raw;
+  if (obj.app === BACKUP_APP) {
+    if (obj.encrypted) return { ok: false, encrypted: true, error: ERR.encrypted };
+    if (Number.isInteger(obj.format) && obj.format > BACKUP_FORMAT) return { ok: false, error: ERR.newer };
+    if (!isObj(obj.state)) return { ok: false, error: ERR.notMizan };
+    raw = obj.state;
+  } else if (looksLikeState(obj)) {
+    raw = obj;
+  } else {
+    return { ok: false, error: ERR.notMizan };
+  }
+
+  let state;
+  try { state = migrate(raw); } catch (e) { return { ok: false, error: e.message || ERR.notMizan }; }
+  const v = validateState(state);
+  if (!v.ok) {
+    const first = v.errors.slice(0, 3).map((e) => e.message).join('، ');
+    return { ok: false, error: `النسخة الاحتياطية تالفة: ${first}` };
+  }
+  return { ok: true, state, warnings: v.warnings.map((w) => w.message) };
+}
+
+// ---------------------------------------------------------------------------
+// Encryption: PBKDF2-SHA256 -> AES-GCM 256
+// ---------------------------------------------------------------------------
+
+function toBase64(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+function fromBase64(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function subtle() {
+  const c = globalThis.crypto;
+  if (!c || !c.subtle || typeof c.getRandomValues !== 'function') throw new Error(ERR.noCrypto);
+  return c;
+}
+
+const DIGITS = { '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4', '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9',
+  '۰': '0', '۱': '1', '۲': '2', '۳': '3', '۴': '4', '۵': '5', '۶': '6', '۷': '7', '۸': '8', '۹': '9' };
+
+/** Same password typed with different keyboards/digit sets: NFKC + Arabic-Indic and Persian digits to ASCII. */
+function normalizePassword(password) {
+  return String(password).normalize('NFKC').replace(/[٠-٩۰-۹]/g, (d) => DIGITS[d]);
+}
+
+/** Header bound to the ciphertext as AES-GCM additional data (files with pwNorm: 1), in a fixed key order. */
+function headerAad(h) {
+  return new TextEncoder().encode(JSON.stringify({
+    app: h.app,
+    format: h.format,
+    encrypted: true,
+    kdf: { name: h.kdf.name, hash: h.kdf.hash, iterations: h.kdf.iterations },
+    pwNorm: 1,
+    iv: h.iv,
+    salt: h.salt,
+  }));
+}
+
+async function deriveKey(c, password, salt, iterations, usage) {
+  const material = await c.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
+  return c.subtle.deriveKey(
+    { name: 'PBKDF2', hash: 'SHA-256', salt, iterations },
+    material,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    [usage],
+  );
+}
+
+/** Encrypts backup text with a password. Resolves with the JSON text of the encrypted wrapper. */
+async function encryptBackup(text, password) {
+  if (!password) throw new Error(ERR.noPassword);
+  if ([...String(password)].length < MIN_PASSWORD_LENGTH) throw new Error(ERR.shortPassword);
+  const c = subtle();
+  const salt = c.getRandomValues(new Uint8Array(16));
+  const iv = c.getRandomValues(new Uint8Array(12));
+  const header = {
+    app: BACKUP_APP,
+    format: BACKUP_FORMAT,
+    encrypted: true,
+    kdf: { name: 'PBKDF2', hash: 'SHA-256', iterations: KDF_ITERATIONS },
+    pwNorm: 1, // password normalized and header authenticated (older files have neither)
+    iv: toBase64(iv),
+    salt: toBase64(salt),
+  };
+  const key = await deriveKey(c, normalizePassword(password), salt, KDF_ITERATIONS, 'encrypt');
+  const cipher = new Uint8Array(await c.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData: headerAad(header) }, key, new TextEncoder().encode(text),
+  ));
+  return JSON.stringify({ ...header, data: toBase64(cipher) });
+}
+
+/** Resolves { ok: true, text } or { ok: false, error } (wrong password, damaged or not encrypted). */
+async function decryptBackup(text, password) {
+  let obj;
+  try { obj = JSON.parse(String(text).replace(/^﻿/, '')); } catch { return { ok: false, error: ERR.notJson }; }
+  if (!isObj(obj) || obj.app !== BACKUP_APP) return { ok: false, error: ERR.notMizan };
+  if (!obj.encrypted) return { ok: false, error: ERR.badEncrypted };
+  const iterations = obj.kdf?.iterations;
+  if (obj.kdf?.name !== 'PBKDF2' || obj.kdf?.hash !== 'SHA-256' || !Number.isInteger(iterations)
+    || iterations < 1000 || iterations > MAX_KDF_ITERATIONS
+    || typeof obj.iv !== 'string' || typeof obj.salt !== 'string' || typeof obj.data !== 'string') {
+    return { ok: false, error: ERR.badEncrypted };
+  }
+  let c;
+  try { c = subtle(); } catch (e) { return { ok: false, error: e.message }; }
+  let iv; let salt; let data;
+  try { iv = fromBase64(obj.iv); salt = fromBase64(obj.salt); data = fromBase64(obj.data); } catch { return { ok: false, error: ERR.badEncrypted }; }
+  if (iv.length !== 12 || salt.length < 8 || data.length < 16) return { ok: false, error: ERR.badEncrypted };
+  try {
+    const modern = obj.pwNorm === 1;
+    const pw = String(password ?? '');
+    const key = await deriveKey(c, modern ? normalizePassword(pw) : pw, salt, iterations, 'decrypt');
+    const params = modern ? { name: 'AES-GCM', iv, additionalData: headerAad(obj) } : { name: 'AES-GCM', iv };
+    const plain = await c.subtle.decrypt(params, key, data);
+    return { ok: true, text: new TextDecoder().decode(plain) };
+  } catch {
+    return { ok: false, error: ERR.badPassword }; // AES-GCM authentication failed
+  }
+}
+
+// ---------------------------------------------------------------------------
+// CSV export
+// ---------------------------------------------------------------------------
+
+const CSV_HEADERS = ['التاريخ', 'النوع', 'المبلغ', 'الحساب', 'إلى حساب', 'التصنيف', 'الاستثمار', 'الكمية', 'ملاحظة'];
+
+/** Minor units -> "1250.50" (integer math, no float rounding). */
+function poundsText(minor) {
+  const n = Math.round(Number(minor) || 0);
+  const abs = Math.abs(n);
+  return `${n < 0 ? '-' : ''}${Math.floor(abs / 100)}.${String(abs % 100).padStart(2, '0')}`;
+}
+
+/** Escapes one CSV cell and neutralizes spreadsheet formulas (=, +, -, @, tab, CR at the start). */
+function csvCell(value) {
+  let s = value === null || value === undefined ? '' : String(value);
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+function newestFirst(a, b) {
+  if (a.date !== b.date) return a.date < b.date ? 1 : -1;
+  const ca = a.createdAt || ''; const cb = b.createdAt || '';
+  if (ca !== cb) return ca < cb ? 1 : -1;
+  return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+}
+
+/** CSV text (UTF-8 BOM, CRLF) of transactions, newest first. `txs` defaults to all transactions. */
+function transactionsToCSV(state, txs = state.transactions || []) {
+  const names = (list) => new Map((list || []).map((x) => [x.id, x.name]));
+  const accounts = names(state.accounts);
+  const categories = names(state.categories);
+  const holdings = names(state.holdings);
+  const rows = [CSV_HEADERS.map(csvCell).join(',')];
+  for (const t of [...txs].sort(newestFirst)) {
+    rows.push([
+      t.date,
+      TX_TYPES[t.type]?.label || t.type,
+      poundsText(t.amount),
+      accounts.get(t.accountId) || '',
+      t.type === 'transfer' ? accounts.get(t.toAccountId) || '' : '',
+      t.categoryId ? categories.get(t.categoryId) || '' : '',
+      t.holdingId ? holdings.get(t.holdingId) || '' : '',
+      typeof t.quantity === 'number' ? String(t.quantity) : '',
+      t.note || '',
+    ].map(csvCell).join(','));
+  }
+  return `﻿${rows.join('\r\n')}\r\n`;
+}
+
+// ---------------------------------------------------------------------------
+// Files
+// ---------------------------------------------------------------------------
+
+/** "mizan-backup-2026-12-09.json" (".enc.json" for encrypted backups). */
+function backupFileName(today, { encrypted = false } = {}) {
+  return `mizan-backup-${today}${encrypted ? '.enc' : ''}.json`;
+}
+
+/** Triggers a browser download. Returns false outside a browser. */
+function downloadText(filename, text, mime = 'application/json') {
+  const doc = globalThis.document;
+  if (!doc || typeof Blob === 'undefined' || !globalThis.URL?.createObjectURL) return false;
+  const url = URL.createObjectURL(new Blob([text], { type: mime.includes(';') ? mime : `${mime};charset=utf-8` }));
+  const a = doc.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.style.display = 'none';
+  doc.body.appendChild(a);
+  a.click();
+  a.remove();
+  const timer = setTimeout(() => URL.revokeObjectURL(url), 10000);
+  if (typeof timer === 'object' && typeof timer.unref === 'function') timer.unref();
+  return true;
+}
+return { BACKUP_APP, BACKUP_FORMAT, KDF_ITERATIONS, MIN_PASSWORD_LENGTH, serializeBackup, parseBackup, encryptBackup, decryptBackup, CSV_HEADERS, csvCell, transactionsToCSV, backupFileName, downloadText };
+})();
+// ---- src/ui/files.js
+__m["src/ui/files.js"] = (function () {
+// File export: one entry point for every download in the app (backups, CSV, reports).
+// Inside Claude the page runs in a sandboxed frame where <a download> does nothing, so the `downloads`
+// capability is used; elsewhere a normal browser download. Never throws.
+const { isClaudeHost, useCapability, claudeErrorMessage } = __m["src/claude/runtime.js"];
+const { downloadText } = __m["src/data/backup.js"];
+
+const MSG_NO_FILE = 'مقدرناش نجهّز الملف ده. جرّب تاني.';
+const MSG_NO_DOWNLOAD = 'التنزيل مش متاح هنا. جرّب تفتح ميزان في نافذة المتصفح العادية.';
+
+function blobDownload(filename, data, mime) {
+  const doc = globalThis.document;
+  if (!doc || typeof Blob === 'undefined' || !globalThis.URL?.createObjectURL) return false;
+  const url = URL.createObjectURL(new Blob([data], { type: mime }));
+  const a = doc.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.style.display = 'none';
+  doc.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  return true;
+}
+
+/**
+ * saveFile({ filename, data, mime }) -> Promise<{ ok: true } | { ok: false, error }> (error is Arabic).
+ * `data` is a string (text/CSV/JSON) or a Blob/ArrayBuffer/typed array (outside Claude only).
+ * Call it from an explicit user click (the Claude downloads capability requires one).
+ * Options (tests): { claude: boolean, downloads: capability|null }.
+ */
+async function saveFile({ filename, data, mime = 'application/json' } = {}, opts = {}) {
+  try {
+    if (!filename || typeof filename !== 'string' || data === undefined || data === null) return { ok: false, error: MSG_NO_FILE };
+    const inClaude = opts.claude !== undefined ? opts.claude : isClaudeHost();
+    if (inClaude) {
+      const downloads = opts.downloads !== undefined ? opts.downloads : await useCapability('downloads');
+      if (!downloads || typeof downloads.save !== 'function') return { ok: false, error: claudeErrorMessage('downloads_unavailable') };
+      await downloads.save({ filename, data });
+      return { ok: true };
+    }
+    const ok = typeof data === 'string' ? downloadText(filename, data, mime) : blobDownload(filename, data, mime);
+    return ok ? { ok: true } : { ok: false, error: MSG_NO_DOWNLOAD };
+  } catch (e) {
+    return { ok: false, error: claudeErrorMessage(e && e.code) };
+  }
+}
+return { saveFile };
+})();
+// ---- src/domain/ledger.js
+__m["src/domain/ledger.js"] = (function () {
+// Ledger: the single source of truth for every derived number.
+// Pure functions over the state. `asOf` (ISO date, inclusive) ignores anything dated later.
+
+const { TX_TYPES, PRICE_SOURCES } = __m["src/core/constants.js"];
+const { roundMinor, roundQty } = __m["src/core/money.js"];
+const { monthKey, monthStart, monthEnd, addMonthKey, daysInMonth } = __m["src/core/dates.js"];
+
+const END_OF_TIME = '9999-12-31';
+
+/** Map id -> item. */
+function indexById(items) {
+  const m = new Map();
+  for (const it of items || []) m.set(it.id, it);
+  return m;
+}
+
+/** Chronological order: date, then createdAt, then id. Returns a new array. */
+function sortTransactions(txs) {
+  return [...txs].sort((a, b) => {
+    if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+    const ca = a.createdAt || ''; const cb = b.createdAt || '';
+    if (ca !== cb) return ca < cb ? -1 : 1;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+}
+
+/** Cash effect of one transaction: [{ accountId, delta }] (delta in minor units). */
+function txAccountDeltas(tx) {
+  const def = TX_TYPES[tx.type];
+  if (!def) return [];
+  const amt = Number(tx.amount) || 0;
+  switch (def.flow) {
+    case 'in': return [{ accountId: tx.accountId, delta: amt }];
+    case 'out': return [{ accountId: tx.accountId, delta: -amt }];
+    case 'move': return [{ accountId: tx.accountId, delta: -amt }, { accountId: tx.toAccountId, delta: amt }];
+    case 'signed': return [{ accountId: tx.accountId, delta: tx.direction === 'out' ? -amt : amt }];
+    default: return [];
+  }
+}
+
+/** { [accountId]: balance } as of a date (inclusive). Includes archived accounts. */
+function accountBalances(state, asOf = END_OF_TIME) {
+  const bal = {};
+  for (const a of state.accounts || []) {
+    bal[a.id] = (a.openingDate || '') <= asOf ? (a.openingBalance || 0) : 0;
+  }
+  for (const tx of state.transactions || []) {
+    if (tx.date > asOf) continue;
+    for (const { accountId, delta } of txAccountDeltas(tx)) {
+      if (accountId in bal) bal[accountId] += delta;
+    }
+  }
+  return bal;
+}
+
+function accountBalance(state, accountId, asOf = END_OF_TIME) {
+  return accountBalances(state, asOf)[accountId] || 0;
+}
+
+/** 'goal' | 'emergency' | 'operating' */
+function resolveAccountBucket(account) {
+  if (account.goalId) return 'goal';
+  if (account.isEmergencyFund) return 'emergency';
+  return 'operating';
+}
+
+/** 'goal' | 'emergency' | 'long' */
+function resolveHoldingBucket(holding) {
+  if (holding.goalId) return 'goal';
+  if (holding.bucket === 'emergency') return 'emergency';
+  return 'long';
+}
+
+/**
+ * Price per unit (minor units, may be fractional) for valuing a holding.
+ * Metal-linked holdings use settings.metalPrices; manual ones use the latest
+ * price on or before asOf (price history), else holding.price. null when unknown.
+ */
+function resolveHoldingPrice(holding, settings, asOf = END_OF_TIME) {
+  const metal = PRICE_SOURCES[holding.priceSource]?.metal;
+  if (metal) {
+    const p = settings?.metalPrices?.[metal];
+    if (p > 0) return p;
+  }
+  if (asOf !== END_OF_TIME && Array.isArray(holding.prices) && holding.prices.length) {
+    let best = null;
+    for (const p of holding.prices) {
+      if (p.date <= asOf && (!best || p.date >= best.date)) best = p;
+    }
+    if (best && best.price > 0) return best.price;
+  }
+  return holding.price > 0 ? holding.price : null;
+}
+
+/**
+ * Positions per holding using the average-cost method.
+ * Position = { holdingId, quantity, costBasis, avgCost, realizedGain, income,
+ *   invested, proceeds, price, value, unrealizedGain, firstDate, lastDate, events }
+ * events: chronological cash flows for return math [{ date, amount }] (negative = money in).
+ */
+function holdingPositions(state, asOf = END_OF_TIME) {
+  const out = {};
+  const byHolding = new Map();
+  for (const h of state.holdings || []) byHolding.set(h.id, []);
+  for (const tx of sortTransactions(state.transactions || [])) {
+    if (tx.date > asOf) continue;
+    if ((tx.type === 'buy' || tx.type === 'sell' || tx.type === 'profit') && byHolding.has(tx.holdingId)) {
+      byHolding.get(tx.holdingId).push(tx);
+    }
+  }
+  for (const h of state.holdings || []) {
+    let quantity = 0;
+    let costBasis = 0;
+    let realizedGain = 0;
+    let income = 0;
+    let invested = 0;
+    let proceeds = 0;
+    let firstDate = null;
+    let lastDate = null;
+    const events = [];
+    const hasOpening = (h.openingQuantity > 0 || h.openingCost > 0) && (h.openingDate || '') <= asOf;
+    if (hasOpening) {
+      quantity = roundQty(h.openingQuantity || 0);
+      costBasis = h.openingCost || 0;
+      invested += costBasis;
+      firstDate = h.openingDate;
+      lastDate = h.openingDate;
+      if (costBasis > 0) events.push({ date: h.openingDate, amount: -costBasis });
+    }
+    for (const tx of byHolding.get(h.id)) {
+      if (!firstDate) firstDate = tx.date;
+      lastDate = tx.date;
+      if (tx.type === 'buy') {
+        quantity = roundQty(quantity + (Number(tx.quantity) || 0));
+        costBasis += tx.amount;
+        invested += tx.amount;
+        events.push({ date: tx.date, amount: -tx.amount });
+      } else if (tx.type === 'sell') {
+        const q = Number(tx.quantity) || 0;
+        let costPortion;
+        if (quantity <= 0) costPortion = 0;
+        else if (q >= quantity - 1e-9) costPortion = costBasis;
+        else costPortion = roundMinor((costBasis * q) / quantity);
+        realizedGain += tx.amount - costPortion;
+        costBasis -= costPortion;
+        quantity = roundQty(Math.max(0, quantity - q));
+        if (quantity === 0) costBasis = 0;
+        proceeds += tx.amount;
+        events.push({ date: tx.date, amount: tx.amount });
+      } else if (tx.type === 'profit') {
+        income += tx.amount;
+        events.push({ date: tx.date, amount: tx.amount });
+      }
+    }
+    const price = resolveHoldingPrice(h, state.settings, asOf);
+    let value = 0;
+    if (quantity > 0) value = price == null ? costBasis : roundMinor(quantity * price);
+    out[h.id] = {
+      holdingId: h.id,
+      quantity,
+      costBasis,
+      avgCost: quantity > 0 ? costBasis / quantity : 0,
+      realizedGain,
+      income,
+      invested,
+      proceeds,
+      price,
+      value,
+      unrealizedGain: value - costBasis,
+      firstDate,
+      lastDate,
+      events,
+    };
+  }
+  return out;
+}
+
+/**
+ * Debt balances: principal = openingAmount + lend/borrow transactions,
+ * repaid = repay_in/repay_out transactions, outstanding = principal - repaid.
+ */
+function debtBalances(state, asOf = END_OF_TIME) {
+  const out = {};
+  for (const d of state.debts || []) {
+    out[d.id] = { debtId: d.id, principal: (d.date || '') <= asOf ? (d.openingAmount || 0) : 0, repaid: 0, outstanding: 0 };
+  }
+  for (const tx of state.transactions || []) {
+    if (tx.date > asOf || !tx.debtId || !out[tx.debtId]) continue;
+    if (tx.type === 'lend' || tx.type === 'borrow') out[tx.debtId].principal += tx.amount;
+    else if (tx.type === 'repay_in' || tx.type === 'repay_out') out[tx.debtId].repaid += tx.amount;
+  }
+  for (const id of Object.keys(out)) out[id].outstanding = out[id].principal - out[id].repaid;
+  return out;
+}
+
+/** { cash, investments, receivables, liabilities, total } */
+function netWorth(state, asOf = END_OF_TIME) {
+  const bal = accountBalances(state, asOf);
+  const pos = holdingPositions(state, asOf);
+  const debts = debtBalances(state, asOf);
+  let cash = 0;
+  for (const id of Object.keys(bal)) cash += bal[id];
+  let investments = 0;
+  for (const id of Object.keys(pos)) investments += pos[id].value;
+  let receivables = 0;
+  let liabilities = 0;
+  for (const d of state.debts || []) {
+    if (d.closed) continue;
+    const o = Math.max(0, debts[d.id]?.outstanding || 0);
+    if (d.direction === 'owed_to_me') receivables += o;
+    else liabilities += o;
+  }
+  return { cash, investments, receivables, liabilities, total: cash + investments + receivables - liabilities };
+}
+
+/** Report group of a transaction (see TX_TYPES.group). */
+function txGroup(tx) {
+  return TX_TYPES[tx.type]?.group || 'other';
+}
+
+/**
+ * Totals for a date range (inclusive).
+ * - income excludes categories flagged `dispose` (riba interest to be given away) -> disposeIncome
+ * - charity flagged `purification` is disposal, not your giving -> purification
+ * totalIn = income + investIncome ; totalOut = expenses + zakat + charity ; net = totalIn - totalOut
+ */
+function summarizeRange(state, from, to) {
+  const disposeCats = new Set((state.categories || []).filter((c) => c.dispose).map((c) => c.id));
+  const r = {
+    from, to,
+    income: 0, investIncome: 0, disposeIncome: 0,
+    expenses: 0, zakat: 0, charity: 0, purification: 0,
+    byCategory: {}, incomeByCategory: {}, count: 0,
+  };
+  for (const tx of state.transactions || []) {
+    if (tx.date < from || tx.date > to) continue;
+    r.count += 1;
+    switch (tx.type) {
+      case 'income':
+        if (disposeCats.has(tx.categoryId)) r.disposeIncome += tx.amount;
+        else {
+          r.income += tx.amount;
+          const k = tx.categoryId || 'inc_other';
+          r.incomeByCategory[k] = (r.incomeByCategory[k] || 0) + tx.amount;
+        }
+        break;
+      case 'profit': r.investIncome += tx.amount; break;
+      case 'expense': {
+        r.expenses += tx.amount;
+        const k = tx.categoryId || 'exp_other';
+        r.byCategory[k] = (r.byCategory[k] || 0) + tx.amount;
+        break;
+      }
+      case 'zakat': r.zakat += tx.amount; break;
+      case 'charity':
+        if (tx.purification) r.purification += tx.amount;
+        else r.charity += tx.amount;
+        break;
+      default: break;
+    }
+  }
+  r.giving = r.zakat + r.charity;
+  r.totalIn = r.income + r.investIncome;
+  r.totalOut = r.expenses + r.zakat + r.charity;
+  r.net = r.totalIn - r.totalOut;
+  r.savingsRate = r.totalIn > 0 ? (r.net / r.totalIn) * 100 : 0;
+  return r;
+}
+
+function monthlySummary(state, key) {
+  return { month: key, ...summarizeRange(state, monthStart(key), monthEnd(key)) };
+}
+
+/** Earliest date with any recorded activity (transaction), or null. */
+function firstActivityDate(state) {
+  let first = null;
+  for (const tx of state.transactions || []) if (!first || tx.date < first) first = tx.date;
+  return first;
+}
+
+/**
+ * Average monthly spending (expenses + regular charity; zakat excluded because it is yearly)
+ * over the last N complete months before asOf's month.
+ * A month counts only if it has at least one expense, and the very first tracked month is
+ * skipped when tracking started after its 5th day (partial month).
+ * When fewer than N months exist and an estimate is set, the larger of the two is used (safer).
+ * Returns { amount, monthsUsed, source: 'history'|'estimate'|'partial'|'none', months: [keys] }.
+ */
+function averageMonthlyExpenses(state, asOf, months) {
+  const window = Math.max(1, months || state.settings?.avgMonthsWindow || 3);
+  const estimate = state.settings?.estimatedMonthlyExpenses || 0;
+  const curKey = monthKey(asOf);
+  const first = firstActivityDate(state);
+  const spend = (s) => s.expenses + s.charity;
+  const used = [];
+  let total = 0;
+  for (let i = 1; i <= window; i += 1) {
+    const key = addMonthKey(curKey, -i);
+    if (first && key === monthKey(first) && Number(first.slice(8, 10)) > 5) continue;
+    const s = summarizeRange(state, monthStart(key), monthEnd(key));
+    if (s.expenses <= 0) continue;
+    used.push(key);
+    total += spend(s);
+  }
+  if (used.length) {
+    const avg = roundMinor(total / used.length);
+    const amount = used.length < window && estimate > avg ? estimate : avg;
+    return { amount, monthsUsed: used.length, source: 'history', months: used };
+  }
+  if (estimate > 0) return { amount: estimate, monthsUsed: 0, source: 'estimate', months: [] };
+  const cur = summarizeRange(state, monthStart(curKey), asOf);
+  if (cur.expenses > 0) {
+    const day = Number(asOf.slice(8, 10));
+    const [y, m] = curKey.split('-').map(Number);
+    const scaled = day >= 7 ? roundMinor((spend(cur) * daysInMonth(y, m)) / day) : spend(cur);
+    return { amount: scaled, monthsUsed: 0, source: 'partial', months: [] };
+  }
+  return { amount: 0, monthsUsed: 0, source: 'none', months: [] };
+}
+
+/**
+ * Filter + sort (newest first). filters: { from, to, types: [], accountId, categoryId,
+ * holdingId, debtId, search, minAmount, maxAmount }
+ */
+function filterTransactions(state, filters = {}) {
+  const {
+    from, to, types, accountId, categoryId, holdingId, debtId, search, minAmount, maxAmount,
+  } = filters;
+  const typeSet = types && types.length ? new Set(types) : null;
+  const cats = indexById(state.categories);
+  const q = search ? String(search).trim().toLowerCase() : '';
+  const res = (state.transactions || []).filter((tx) => {
+    if (from && tx.date < from) return false;
+    if (to && tx.date > to) return false;
+    if (typeSet && !typeSet.has(tx.type)) return false;
+    if (accountId && tx.accountId !== accountId && tx.toAccountId !== accountId) return false;
+    if (categoryId && tx.categoryId !== categoryId) return false;
+    if (holdingId && tx.holdingId !== holdingId) return false;
+    if (debtId && tx.debtId !== debtId) return false;
+    if (minAmount != null && tx.amount < minAmount) return false;
+    if (maxAmount != null && tx.amount > maxAmount) return false;
+    if (q) {
+      const hay = `${tx.note || ''} ${cats.get(tx.categoryId)?.name || ''} ${TX_TYPES[tx.type]?.label || ''} ${(tx.amount / 100)}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  return sortTransactions(res).reverse();
+}
+return { END_OF_TIME, indexById, sortTransactions, txAccountDeltas, accountBalances, accountBalance, resolveAccountBucket, resolveHoldingBucket, resolveHoldingPrice, holdingPositions, debtBalances, netWorth, txGroup, summarizeRange, monthlySummary, firstActivityDate, averageMonthlyExpenses, filterTransactions };
+})();
+// ---- src/domain/debts.js
+__m["src/domain/debts.js"] = (function () {
+// Debts: installment schedules, repayment application, due/overdue status. Pure functions.
+const { addDays, addMonths, compareISO, parseISO } = __m["src/core/dates.js"];
+const { allocateProportional } = __m["src/core/money.js"];
+const { debtBalances } = __m["src/domain/ledger.js"];
+
+const DUE_SOON_DAYS = 30;
+
+/**
+ * Split `total` into `count` installments (exact sum, amounts as equal as possible).
+ * Monthly dates anchor on the first due date's day; weekly dates are +7 days.
+ */
+function buildInstallments({ total, count, firstDueDate, frequency = 'monthly' }, uid) {
+  const t = Math.round(Number(total) || 0);
+  let n = Math.floor(Number(count) || 0);
+  if (t <= 0 || n < 1 || !firstDueDate) return [];
+  n = Math.min(n, t); // never produce zero-amount installments
+  const amounts = allocateProportional(t, Array(n).fill(1));
+  const anchor = parseISO(firstDueDate).getUTCDate();
+  return amounts.map((amount, i) => ({
+    id: uid('inst'),
+    dueDate: frequency === 'weekly' ? addDays(firstDueDate, 7 * i) : addMonths(firstDueDate, i, anchor),
+    amount,
+  }));
+}
+
+function byDueDate(a, b) {
+  if (a.dueDate === b.dueDate) return 0;
+  if (!a.dueDate) return 1;
+  if (!b.dueDate) return -1;
+  return compareISO(a.dueDate, b.dueDate);
+}
+
+function statusOf(entry, asOf, soonLimit) {
+  if (entry.remaining <= 0) return 'paid';
+  if (entry.dueDate) {
+    if (entry.dueDate < asOf) return 'overdue';
+    if (entry.dueDate <= soonLimit) return 'due_soon';
+  }
+  return entry.paid > 0 ? 'partial' : 'upcoming';
+}
+
+/** Scheduled amounts (installments + unscheduled remainder), before applying repayments. */
+function scheduledEntries(debt, principal) {
+  const insts = [...(debt.installments || [])]
+    .map((i) => ({ id: i.id, dueDate: i.dueDate, amount: i.amount }))
+    .sort(byDueDate);
+  if (!insts.length) {
+    if (!debt.dueDate || principal <= 0) return [];
+    return [{ id: `${debt.id}:due`, dueDate: debt.dueDate, amount: principal }];
+  }
+  const sum = insts.reduce((s, i) => s + i.amount, 0);
+  if (principal > sum) {
+    insts.push({ id: `${debt.id}:rest`, dueDate: debt.dueDate || null, amount: principal - sum });
+    insts.sort(byDueDate);
+  }
+  return insts;
+}
+
+function buildItem(debt, bal, asOf, soonLimit) {
+  const { principal, repaid, outstanding } = bal;
+  let pool = Math.max(0, repaid);
+  const schedule = scheduledEntries(debt, principal).map((e) => {
+    const paid = Math.min(pool, e.amount);
+    pool -= paid;
+    const entry = { ...e, paid, remaining: e.amount - paid };
+    entry.status = statusOf(entry, asOf, soonLimit);
+    return entry;
+  });
+  let overdueAmount = 0;
+  let nextDue = null;
+  if (!debt.closed) {
+    for (const e of schedule) {
+      if (e.status === 'overdue') overdueAmount += e.remaining;
+      if (!nextDue && e.remaining > 0 && e.dueDate) nextDue = { date: e.dueDate, amount: e.remaining };
+    }
+  }
+  return {
+    debt,
+    principal,
+    repaid,
+    outstanding,
+    progressPct: principal > 0 ? Math.max(0, Math.min(100, (repaid / principal) * 100)) : 0,
+    schedule,
+    nextDue,
+    overdueAmount,
+    isOverdue: overdueAmount > 0,
+  };
+}
+
+function nextDueOrder(a, b) {
+  const da = a.nextDue?.date;
+  const db = b.nextDue?.date;
+  if (da !== db) {
+    if (!da) return 1;
+    if (!db) return -1;
+    return compareISO(da, db);
+  }
+  return String(a.debt.person).localeCompare(String(b.debt.person), 'ar');
+}
+
+function computeDebts(state, asOf) {
+  const balances = debtBalances(state, asOf);
+  const soonLimit = addDays(asOf, DUE_SOON_DAYS);
+  const items = (state.debts || []).map((d) => buildItem(d, balances[d.id], asOf, soonLimit));
+  const open = items.filter((it) => !it.debt.closed);
+  const owedToMe = open.filter((it) => it.debt.direction === 'owed_to_me').sort(nextDueOrder);
+  const iOwe = open.filter((it) => it.debt.direction === 'i_owe').sort(nextDueOrder);
+
+  const pos = (it) => Math.max(0, it.outstanding);
+  const sum = (arr, fn) => arr.reduce((s, it) => s + fn(it), 0);
+  const totals = {
+    receivable: sum(owedToMe, pos),
+    payable: sum(iOwe, pos),
+    collectibleReceivable: sum(owedToMe.filter((it) => it.debt.collectible), pos),
+    overdueReceivable: sum(owedToMe, (it) => it.overdueAmount),
+    overduePayable: sum(iOwe, (it) => it.overdueAmount),
+  };
+
+  const upcoming = [];
+  for (const it of open) {
+    for (const e of it.schedule) {
+      if (e.remaining <= 0 || !e.dueDate) continue;
+      if (e.dueDate <= soonLimit) {
+        upcoming.push({ debt: it.debt, date: e.dueDate, amount: e.remaining, overdue: e.dueDate < asOf });
+      }
+    }
+  }
+  upcoming.sort((a, b) => compareISO(a.date, b.date) || String(a.debt.person).localeCompare(String(b.debt.person), 'ar'));
+
+  return { items, owedToMe, iOwe, totals, upcoming };
+}
+return { buildInstallments, computeDebts };
 })();
 // ---- src/domain/zakat.js
 __m["src/domain/zakat.js"] = (function () {
@@ -7394,6 +7870,23 @@ const view = {
 };
 return { view };
 })();
+// ---- src/ui/views/assistant.js
+__m["src/ui/views/assistant.js"] = (function () {
+// Placeholder: replaced by the claude-features agent (keep the export name and the view id).
+const { h } = __m["src/ui/dom.js"];
+const { pageHeader, emptyState } = __m["src/ui/components/widgets.js"];
+
+const view = {
+  id: 'assistant',
+  title: 'اسأل ميزان',
+  icon: 'sparkles',
+  render(ctx) {
+    return h('div.page', pageHeader({ title: 'اسأل ميزان' }),
+      emptyState({ icon: 'sparkles', title: 'قريبًا', message: 'هتقدر تسأل ميزان عن فلوسك بكلامك العادي. لسه بنجهّزها.' }));
+  },
+};
+return { view };
+})();
 // ---- src/ui/views/settings.js
 __m["src/ui/views/settings.js"] = (function () {
 // Placeholder view: replaced by the agent that owns this screen.
@@ -7438,6 +7931,8 @@ const { iconButton, alertBox, button, pageHeader } = __m["src/ui/components/widg
 const { openModal, confirmDialog } = __m["src/ui/components/modal.js"];
 const { toast } = __m["src/ui/components/toast.js"];
 const { todayISO } = __m["src/core/dates.js"];
+const { isClaudeHost, useCapability } = __m["src/claude/runtime.js"];
+const { saveFile: saveFileImpl } = __m["src/ui/files.js"];
 const { APP_NAME } = __m["src/core/constants.js"];
 const { getDerived } = __m["src/domain/derive.js"];
 const { ValidationError } = __m["src/state/reducer.js"];
@@ -7453,12 +7948,25 @@ const { view: goals } = __m["src/ui/views/goals.js"];
 const { view: debts } = __m["src/ui/views/debts.js"];
 const { view: reports } = __m["src/ui/views/reports.js"];
 const { view: learn } = __m["src/ui/views/learn.js"];
+const { view: assistant } = __m["src/ui/views/assistant.js"];
 const { view: settings } = __m["src/ui/views/settings.js"];
 const { view: onboarding } = __m["src/ui/views/onboarding.js"];
 
-const NAV_VIEWS = [dashboard, transactions, plan, investments, accounts, budget, zakat, goals, debts, reports, learn, settings];
-const VIEWS = {};
-for (const v of [...NAV_VIEWS, onboarding]) VIEWS[v.id] = v;
+// Order of the sidebar and the more sheet. `assistant` only exists inside Claude (see routesFor).
+const BASE_VIEWS = [dashboard, transactions, plan, investments, accounts, budget, zakat, goals, debts, reports, learn, settings];
+const ALL_VIEWS = { onboarding, assistant };
+for (const v of BASE_VIEWS) ALL_VIEWS[v.id] = v;
+
+function routesFor(host) {
+  if (!host) return BASE_VIEWS;
+  const out = [...BASE_VIEWS];
+  out.splice(out.indexOf(plan) + 1, 0, assistant);
+  return out;
+}
+
+/** claude.ai reserves the hashes settings, sidebar, customize, upgrade, downloads and comment-*: in Claude mode `settings` is written as `preferences`, no other route uses one. */
+const CLAUDE_HASH_OF = { settings: 'preferences' };
+const ROUTE_OF_CLAUDE_HASH = { preferences: 'settings' };
 
 /** Labels used in the navigation when they differ from the view title. */
 const NAV_LABELS = { plan: 'وزّع فلوسك' };
@@ -7473,6 +7981,7 @@ function prefersDark() {
   return typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches;
 }
 
+/** Reads '#route', '#/route' and '#/route?k=v' (any mode). Claude's 'preferences' hash maps back to settings. */
 function parseHash(hash) {
   let raw = String(hash || '').replace(/^#\/?/, '');
   const q = raw.indexOf('?');
@@ -7480,10 +7989,13 @@ function parseHash(hash) {
   if (q >= 0) raw = raw.slice(0, q);
   const params = {};
   for (const [k, v] of new URLSearchParams(query)) params[k] = v;
-  return { id: raw.replace(/\/+$/, ''), params };
+  const id = raw.replace(/\/+$/, '');
+  return { id: ROUTE_OF_CLAUDE_HASH[id] || id, params, hasQuery: q >= 0 };
 }
 
-function buildHash(route, params) {
+/** Normal mode: '#/route?k=v'. Claude mode: a plain '#route' (params are kept in memory by the router). */
+function buildHash(route, params, host = false) {
+  if (host) return `#${CLAUDE_HASH_OF[route] || route}`;
   const qs = new URLSearchParams();
   for (const [k, v] of Object.entries(params || {})) if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
   const s = qs.toString();
@@ -7515,24 +8027,48 @@ function focusKeyOf(el) {
 
 const sel = (k) => `[${k.attr}="${CSS.escape(k.value)}"]`;
 
-/** startApp({ store, root }) -> { navigate, rerender, destroy } */
-function startApp({ store, root }) {
+const MSG_LOCAL_ONLY = 'البيانات محفوظة على الجهاز ده بس — سجّل دخولك في Claude عشان تتحفظ في حسابك';
+const MSG_STALE_DEVICE = 'البيانات اتعدلت من جهاز تاني';
+const MSG_STALE_TAB = 'البيانات اتعدلت في نافذة تانية';
+const MSG_READONLY = 'البيانات مفتوحة للقراءة بس، ومش هنحفظ أي تعديل لحد ما المشكلة تتحل.';
+const MSG_RELOAD_FAILED = 'لسه مقدرناش نوصل لبياناتك. اتأكد من الاتصال وجرّب تاني بعد شوية.';
+const MSG_RELOADED = 'اتحمّلت بياناتك';
+
+/**
+ * startApp({ store, root, claude? }) -> { navigate, rerender, destroy }
+ * claude: { host, storage } from main.js (defaults: host = isClaudeHost(), storage = 'local').
+ */
+function startApp({ store, root, claude: claudeOpt } = {}) {
+  const host = claudeOpt && claudeOpt.host !== undefined ? !!claudeOpt.host : isClaudeHost();
+  const claude = {
+    host,
+    storage: (claudeOpt && claudeOpt.storage) || 'local',
+    sample: null,
+    dictation: null,
+    downloads: null,
+    saveFile: (args) => saveFileImpl(args, { claude: host }),
+  };
+  const NAV_VIEWS = routesFor(host);
+  const VIEWS = { onboarding };
+  for (const v of NAV_VIEWS) VIEWS[v.id] = v;
+
   const viewStates = {};
   const cleanups = [];
   const statusEls = [];
-  let shell = null; // { mode, main, ... }
+  let shell = null; // { mode, main, el }
   let lastRouteId = null;
   let lastHash = null;
   let raf = 0;
   let firstRender = true;
   let destroyed = false;
-  let externalBanner = null;
+  let externalSeen = false;
   let topbarTitle = null;
   let topbarDate = null;
   const navEls = []; // { id, els: [] }
   let eyeBtns = [];
   let moreBtn = null;
   let moreModal = null;
+  let mem = { route: null, params: {} }; // Claude mode keeps route params here (the hash is a plain '#route')
 
   // ----- ctx helpers --------------------------------------------------------
 
@@ -7547,8 +8083,12 @@ function startApp({ store, root }) {
     }
   }
 
+  const hashFor = (route, params) => buildHash(route, params, host);
+
   function navigate(route, params) {
-    const hash = buildHash(route, params);
+    const target = VIEWS[route] ? route : 'dashboard';
+    if (host) mem = { route: target, params: params || {} };
+    const hash = hashFor(target, params);
     if (location.hash === hash) render();
     else location.hash = hash;
   }
@@ -7556,11 +8096,67 @@ function startApp({ store, root }) {
   // ----- theme / settings ---------------------------------------------------
 
   function applySettings(s) {
-    setFormatOptions({ digits: s.digits });
+    setFormatOptions({ digits: s.digits, currency: s.currency });
     const resolved = s.theme === 'dark' || s.theme === 'light' ? s.theme : (prefersDark() ? 'dark' : 'light');
     document.documentElement.dataset.theme = resolved;
-    try { localStorage.setItem(THEME_KEY, resolved); } catch { /* storage may be unavailable */ }
+    try { localStorage.setItem(THEME_KEY, resolved); } catch { /* storage may be unavailable (sandboxed frame) */ }
     document.body.classList.toggle('hide-amounts', !!s.hideAmounts);
+  }
+
+  // ----- banners (local-only, read-only, stale) ------------------------------
+
+  const bannerBox = h('div.app-banners');
+  document.body.appendChild(bannerBox);
+  const bannerEls = new Map(); // key -> { el, sig }
+
+  function measureBanners() {
+    const px = bannerBox.offsetHeight || 0;
+    document.body.style.setProperty('--banner-h', `${px}px`);
+    document.body.classList.toggle('has-banner', px > 0);
+  }
+
+  function setBanner(key, spec) {
+    const cur = bannerEls.get(key);
+    if (!spec) {
+      if (cur) { cur.el.remove(); bannerEls.delete(key); }
+      return;
+    }
+    const sig = JSON.stringify([spec.text, spec.action && spec.action.label, spec.tone]);
+    if (cur && cur.sig === sig) return;
+    if (cur) cur.el.remove();
+    const el = h('div.app-banner', { role: 'status', class: `app-banner-${spec.tone || 'warning'}`, dataset: { banner: key } },
+      icon(spec.icon || 'alert', { size: 20 }),
+      h('span.app-banner-text', spec.text),
+      spec.action ? button(spec.action.label, { size: 'sm', variant: 'primary', onClick: spec.action.onClick }) : null);
+    bannerBox.appendChild(el);
+    bannerEls.set(key, { el, sig });
+  }
+
+  async function reloadStore() {
+    let ok = false;
+    try { ok = await store.reload(); } catch { ok = false; }
+    if (ok) toast(MSG_RELOADED, { type: 'success' });
+    else toast(MSG_RELOAD_FAILED, { type: 'warning' });
+    return ok;
+  }
+
+  function updateBanners() {
+    const st = store.status();
+    setBanner('local', host && claude.storage === 'local' ? { text: MSG_LOCAL_ONLY, tone: 'info', icon: 'info' } : null);
+    setBanner('readonly', st.readOnly
+      ? { text: `${MSG_READONLY}${st.error ? ` ${String(st.error.message || st.error)}` : ''}`, tone: 'warning', action: { label: 'إعادة المحاولة', onClick: reloadStore } }
+      : null);
+    const stale = st.stale && !st.readOnly;
+    if (host) {
+      setBanner('stale', stale ? { text: MSG_STALE_DEVICE, tone: 'warning', action: { label: 'تحديث', onClick: reloadStore } } : null);
+      setBanner('external', null);
+    } else {
+      setBanner('stale', null);
+      setBanner('external', externalSeen || stale
+        ? { text: MSG_STALE_TAB, tone: 'warning', action: { label: 'تحديث', onClick: () => location.reload() } }
+        : null);
+    }
+    measureBanners();
   }
 
   // ----- shell building -----------------------------------------------------
@@ -7599,8 +8195,8 @@ function startApp({ store, root }) {
       size: 'md',
       onClose: () => { moreModal = null; },
       body: h('div.more-sheet', items.map((v) => h('a.more-item', {
-        href: buildHash(v.id), class: { 'is-active': v.id === current }, attrs: v.id === current ? { 'aria-current': 'page' } : {},
-        onClick: () => { if (moreModal) moreModal.close(); },
+        href: hashFor(v.id), class: { 'is-active': v.id === current }, attrs: v.id === current ? { 'aria-current': 'page' } : {},
+        onClick: () => { if (host) mem = { route: v.id, params: {} }; if (moreModal) moreModal.close(); },
       }, icon(v.icon, { size: 26 }), h('span', navLabel(v)))),
       ),
     });
@@ -7629,7 +8225,7 @@ function startApp({ store, root }) {
     const sidebar = h('aside.app-sidebar',
       h('div.sidebar-brand', brandMark(), h('div', h('div.sidebar-brand-name', APP_NAME), h('div.sidebar-brand-tag', 'إدارة فلوسك بالحلال'))),
       h('nav.sidebar-nav', { ariaLabel: 'التنقل الرئيسي' }, NAV_VIEWS.map((v) => {
-        const a = h('a.sidebar-link', { href: buildHash(v.id) }, icon(v.icon, { size: 20 }), h('span', navLabel(v)));
+        const a = h('a.sidebar-link', { href: hashFor(v.id) }, icon(v.icon, { size: 20 }), h('span', navLabel(v)));
         registerNav(v.id, a);
         return a;
       })),
@@ -7641,13 +8237,13 @@ function startApp({ store, root }) {
     const eyeTop = iconButton('eye', { label: 'إخفاء المبالغ', onClick: toggleHide, variant: 'ghost', cls: 'eye-btn' });
     eyeBtns.push({ el: eyeTop, side: false });
     const topbar = h('header.app-topbar',
-      h('a.topbar-brand', { href: buildHash('dashboard'), ariaLabel: APP_NAME }, brandMark()),
+      h('a.topbar-brand', { href: hashFor('dashboard'), ariaLabel: APP_NAME }, brandMark()),
       topbarTitle, topbarDate,
       h('div.topbar-actions', statusNode(true), eyeTop));
 
     // bottom nav
     const navItem = (v, label) => {
-      const a = h('a.bottom-nav-item', { href: buildHash(v.id) }, icon(v.icon, { size: 22 }), h('span', label));
+      const a = h('a.bottom-nav-item', { href: hashFor(v.id) }, icon(v.icon, { size: 22 }), h('span', label));
       registerNav(v.id, a);
       return a;
     };
@@ -7690,17 +8286,19 @@ function startApp({ store, root }) {
   // ----- routing + render ---------------------------------------------------
 
   function currentRouteInfo() {
-    const { id, params } = parseHash(location.hash);
+    const { id, params, hasQuery } = parseHash(location.hash);
     const onboarded = !!store.getState().meta.onboarded;
     let routeId = id;
     if (!onboarded) routeId = 'onboarding';
     else if (id === 'onboarding' || !VIEWS[id]) {
       routeId = 'dashboard';
       if (id === 'onboarding' || (id && id !== 'dashboard')) {
-        try { history.replaceState(null, '', buildHash('dashboard')); } catch { /* ignore */ }
+        try { history.replaceState(null, '', hashFor('dashboard')); } catch { /* sandboxed frames may refuse */ }
       }
     }
-    return { routeId, params: routeId === id ? params : {} };
+    let p = routeId === id ? params : {};
+    if (host && routeId === id && !hasQuery) p = mem.route === id ? mem.params : {};
+    return { routeId, params: p };
   }
 
   const currentRouteId = () => currentRouteInfo().routeId;
@@ -7710,7 +8308,7 @@ function startApp({ store, root }) {
       state, today, params,
       get d() { return getDerived(state, today); },
       store, dispatch, navigate, rerender: () => render(),
-      viewState: null, toast, openModal, confirm: confirmDialog,
+      viewState: null, toast, openModal, confirm: confirmDialog, claude,
     };
   }
 
@@ -7770,6 +8368,7 @@ function startApp({ store, root }) {
     shell.main.dataset.view = routeId;
     shell.main.replaceChildren(node);
     updateChrome(routeId, v.title, state.settings, today);
+    updateBanners();
     document.title = `${v.title} · ${APP_NAME}`;
     if (routeChanged) window.scrollTo(0, 0); else window.scrollTo(0, scrollY);
     if (!routeChanged && !hashChanged) restoreFocus(focus);
@@ -7784,32 +8383,27 @@ function startApp({ store, root }) {
     raf = requestAnimationFrame(() => { raf = 0; render(); });
   }
 
-  // ----- banner: another tab saved -----------------------------------------
-
-  function showExternalBanner() {
-    if (externalBanner) return;
-    externalBanner = h('div.app-banner', { role: 'alert' },
-      icon('alert', { size: 20 }), h('span.app-banner-text', 'البيانات اتعدلت في نافذة تانية'),
-      button('تحديث', { size: 'sm', variant: 'primary', onClick: () => location.reload() }));
-    document.body.appendChild(externalBanner);
-    document.body.classList.add('has-banner');
-  }
-
   // ----- wiring --------------------------------------------------------------
 
   const listen = (target, type, fn) => { target.addEventListener(type, fn); cleanups.push(() => target.removeEventListener(type, fn)); };
 
   cleanups.push(store.subscribe(() => schedule()));
-  cleanups.push(store.onStatus(() => updateStatus()));
+  cleanups.push(store.onStatus(() => { updateStatus(); updateBanners(); }));
   listen(window, 'hashchange', () => render());
+  listen(window, 'resize', () => measureBanners());
   listen(document, 'visibilitychange', () => { if (document.visibilityState === 'visible') render(); });
   if (typeof matchMedia === 'function') {
     const mq = matchMedia('(prefers-color-scheme: dark)');
     const onScheme = () => { applySettings(store.getState().settings); };
     if (mq.addEventListener) listen(mq, 'change', onScheme);
   }
-  if (store.storage && typeof store.storage.onExternalSave === 'function') {
-    cleanups.push(store.storage.onExternalSave(showExternalBanner));
+  if (!host && store.storage && typeof store.storage.onExternalSave === 'function') {
+    cleanups.push(store.storage.onExternalSave(() => { externalSeen = true; updateBanners(); }));
+  }
+  if (host) {
+    for (const name of ['sample', 'dictation', 'downloads']) {
+      useCapability(name).then((cap) => { if (cap && !destroyed) { claude[name] = cap; schedule(); } }, () => {});
+    }
   }
 
   render();
@@ -7821,13 +8415,37 @@ function startApp({ store, root }) {
       destroyed = true;
       if (raf) cancelAnimationFrame(raf);
       for (const fn of cleanups.splice(0)) { try { fn(); } catch { /* ignore */ } }
-      if (externalBanner) externalBanner.remove();
+      bannerBox.remove();
+      document.body.style.removeProperty('--banner-h');
       document.body.classList.remove('has-banner');
       root.replaceChildren();
     },
   };
 }
 return { startApp };
+})();
+// ---- src/core/ids.js
+__m["src/core/ids.js"] = (function () {
+// Unique id generation. Ids look like "tx_lq3k9a01x7f2" (prefix + time + counter + random).
+
+let counter = 0;
+
+function uid(prefix = 'id') {
+  counter = (counter + 1) % 1296;
+  const time = Date.now().toString(36);
+  const rand = Math.random().toString(36).slice(2, 8).padEnd(6, '0');
+  return `${prefix}_${time}${counter.toString(36).padStart(2, '0')}${rand}`;
+}
+
+/** Deterministic id factory for tests and demo data: makeSeqUid('t') -> t_1, t_2 ... */
+function makeSeqUid(seed = '') {
+  let n = 0;
+  return (prefix = 'id') => {
+    n += 1;
+    return `${prefix}_${seed}${n}`;
+  };
+}
+return { uid, makeSeqUid };
 })();
 // ---- src/data/storage.js
 __m["src/data/storage.js"] = (function () {
@@ -8285,28 +8903,580 @@ async function openStorage({
 const STORAGE_MESSAGES = { degraded: MSG_DEGRADED };
 return { MAX_BACKUPS, BACKUP_QUOTAS, idbRun, openIdb, createMemoryStorage, openStorage, STORAGE_MESSAGES };
 })();
-// ---- src/core/ids.js
-__m["src/core/ids.js"] = (function () {
-// Unique id generation. Ids look like "tx_lq3k9a01x7f2" (prefix + time + counter + random).
+// ---- src/data/dbstorage.js
+__m["src/data/dbstorage.js"] = (function () {
+// Storage adapter on top of the Claude artifact `db` capability (SPEC 14.2).
+//
+// The state is spread over small documents under `data/users/<uid>`:
+//   profile                      -> { app, format, schemaVersion, meta, settings, budgets, savedAt, writer, docs }
+//   accounts, categories, ...    -> { items, savedAt, writer }              (8 entity docs)
+//   lists/tx/<YYYY-MM[_n]>       -> { month, items, savedAt, writer }       (transactions, one doc per month, chunked)
+//   lists/backups/<id>           -> { kind: 'meta', ... } and <id>.<n> -> { kind: 'chunk', part, text }
+// `profile.docs` maps every data doc id to the savedAt of its last write. The profile is written LAST, so a reader can
+// tell a half-finished save of another device (a doc newer than the map) from a consistent state.
+//
+// Invariants: never write during load(), never from a snapshot callback, never write unchanged content, one write
+// at a time (each awaited).
 
-let counter = 0;
+const PROFILE_FORMAT = 1;
+const DOC_MAX_BYTES = 200000; // chunk threshold (the platform limit is 256 KiB per body)
+const LOAD_TIMEOUT_MS = 15000;
+const ENTITY_DOCS = ['accounts', 'categories', 'holdings', 'recurring', 'goals', 'debts', 'zakatRecords', 'snapshots'];
+const BACKUP_QUOTAS = { auto: 2, 'before-replace': 2, 'before-reset': 2, corrupt: 2 };
+const BACKUP_QUOTA_OTHER = 3;
 
-function uid(prefix = 'id') {
-  counter = (counter + 1) % 1296;
-  const time = Date.now().toString(36);
-  const rand = Math.random().toString(36).slice(2, 8).padEnd(6, '0');
-  return `${prefix}_${time}${counter.toString(36).padStart(2, '0')}${rand}`;
+const MSG = {
+  quota: 'مساحة بيانات ميزان في Claude اتملت. امسح نسخ احتياطية قديمة أو نزّل نسخة من بياناتك وحاول مرة ثانية.',
+  readOnly: 'صلاحية حفظ بياناتك في حسابك في Claude اتسحبت أو مش متاحة دلوقتي، فالتطبيق بيشتغل للقراءة بس. افتحه تاني من Claude وامنح الصلاحية.',
+  unavailable: 'تعذّر الاتصال بحسابك في Claude دلوقتي. اتأكد من الإنترنت وهنحاول تاني.',
+  rate: 'طلبات الحفظ كتير في وقت قصير. استنى شوية وهنحاول تاني.',
+  tooBig: 'حجم جزء من بياناتك أكبر من الحد المسموح في Claude فتعذّر حفظه. نزّل نسخة احتياطية وامسح البيانات القديمة اللي مش محتاجها.',
+  save: 'تعذّر حفظ البيانات في حسابك في Claude.',
+  read: 'تعذّر قراءة بياناتك من حسابك في Claude.',
+  timeout: 'فتح بياناتك من Claude أخد وقت أطول من اللازم. جرّب مرة ثانية.',
+  cache: 'لسه مجاش رد من خادم Claude، فمش هنفترض إن مفيش بيانات محفوظة. جرّب مرة ثانية.',
+  corrupt: 'البيانات المحفوظة في حسابك تالفة وتعذّرت قراءتها. استعد من نسخة احتياطية.',
+};
+const DB_MESSAGES = MSG;
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+/** Maps a db error `{ code, message }` (or anything thrown) to an Arabic Error. `fallback` is the generic message. */
+function mapDbError(e, fallback = MSG.save) {
+  if (e instanceof Error && e.arabic) return e;
+  const code = e && typeof e === 'object' ? e.code : undefined;
+  let message = fallback;
+  const flags = {};
+  if (code === 'quota_exceeded') { message = MSG.quota; flags.quota = true; }
+  else if (code === 'revoked' || code === 'not_granted') { message = MSG.readOnly; flags.readOnly = true; }
+  else if (code === 'resource_exhausted') { message = MSG.rate; flags.transient = true; }
+  else if (code === 'unavailable') { message = MSG.unavailable; flags.transient = true; }
+  else if (code === 'invalid_argument') { message = MSG.tooBig; flags.tooLarge = true; }
+  else flags.transient = true;
+  const err = new Error(message);
+  Object.assign(err, flags, { arabic: true, code, cause: e });
+  return err;
 }
 
-/** Deterministic id factory for tests and demo data: makeSeqUid('t') -> t_1, t_2 ... */
-function makeSeqUid(seed = '') {
-  let n = 0;
-  return (prefix = 'id') => {
-    n += 1;
-    return `${prefix}_${seed}${n}`;
+function transientError(message, cause) {
+  return Object.assign(new Error(message), { arabic: true, transient: true, cause });
+}
+
+function corruptError(raw) {
+  let rawJson = null;
+  try { rawJson = typeof raw === 'string' ? raw : JSON.stringify(raw); } catch { /* keep null */ }
+  return Object.assign(new Error(MSG.corrupt), { arabic: true, corrupt: true, rawJson });
+}
+
+// ---------------------------------------------------------------------------
+// Pure helpers (exported for tests)
+// ---------------------------------------------------------------------------
+
+const encoder = new TextEncoder();
+const byteLength = (s) => encoder.encode(s).length;
+const clone = (v) => JSON.parse(JSON.stringify(v));
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+const MONTH_RE = /^\d{4}-\d{2}/;
+const monthOfTx = (tx) => (tx && typeof tx.date === 'string' && MONTH_RE.test(tx.date) ? tx.date.slice(0, 7) : 'unknown');
+
+function txOrder(a, b) {
+  if (a.date !== b.date) return String(a.date) < String(b.date) ? -1 : 1;
+  const ca = String(a.createdAt || '');
+  const cb = String(b.createdAt || '');
+  return ca === cb ? 0 : ca < cb ? -1 : 1;
+}
+
+/** Groups transactions by month of `date`; items sorted by (date, createdAt) (stable). -> [{ month, items }] by month. */
+function splitTransactionsByMonth(transactions) {
+  const byMonth = new Map();
+  for (const tx of transactions || []) {
+    const m = monthOfTx(tx);
+    if (!byMonth.has(m)) byMonth.set(m, []);
+    byMonth.get(m).push(tx);
+  }
+  return [...byMonth.keys()].sort().map((month) => ({ month, items: byMonth.get(month).slice().sort(txOrder) }));
+}
+
+/**
+ * Splits one month into docs whose serialized body stays within `maxBytes`.
+ * -> [{ id: 'YYYY-MM' | 'YYYY-MM_2' | ..., month, items }]. A month that fits yields a single doc; an empty month none.
+ */
+function chunkMonth(month, items, { maxBytes = DOC_MAX_BYTES, writer = '' } = {}) {
+  if (!items.length) return [];
+  const overhead = byteLength(JSON.stringify({ month, items: [], savedAt: '0000-00-00T00:00:00.000Z', writer: String(writer) })) + 64;
+  const out = [];
+  let current = [];
+  let size = overhead;
+  for (const item of items) {
+    const bytes = byteLength(JSON.stringify(item)) + 1;
+    if (current.length && size + bytes > maxBytes) {
+      out.push(current);
+      current = [];
+      size = overhead;
+    }
+    current.push(item);
+    size += bytes;
+  }
+  out.push(current);
+  return out.map((chunk, i) => ({ id: i === 0 ? month : `${month}_${i + 1}`, month, items: chunk }));
+}
+
+/** Position of a tx doc id inside its month: 'YYYY-MM' -> 1, 'YYYY-MM_3' -> 3. */
+function partOf(id) {
+  const m = /_(\d+)$/.exec(id);
+  return m ? Number(m[1]) : 1;
+}
+const txMonthOfDocId = (id) => id.replace(/_\d+$/, '');
+
+/** Assembles the state object (top-level keys exactly as SPEC section 4). */
+function assembleState({ profile, entities = {}, txDocs = [] }) {
+  const docs = txDocs.slice().sort((a, b) => {
+    const ma = txMonthOfDocId(a.id);
+    const mb = txMonthOfDocId(b.id);
+    if (ma !== mb) return ma < mb ? -1 : 1;
+    return partOf(a.id) - partOf(b.id);
+  });
+  const transactions = [];
+  for (const d of docs) for (const item of d.items) transactions.push(item);
+  return {
+    schemaVersion: profile.schemaVersion,
+    meta: profile.meta,
+    settings: profile.settings,
+    accounts: entities.accounts || [],
+    categories: entities.categories || [],
+    transactions,
+    holdings: entities.holdings || [],
+    budgets: profile.budgets,
+    recurring: entities.recurring || [],
+    goals: entities.goals || [],
+    debts: entities.debts || [],
+    zakatRecords: entities.zakatRecords || [],
+    snapshots: entities.snapshots || [],
   };
 }
-return { uid, makeSeqUid };
+
+/** UTF-8 bytes a UTF-16 unit adds inside a JSON string literal. */
+function jsonCost(c) {
+  if (c === 34 || c === 92) return 2;
+  if (c < 0x20) return c === 8 || c === 9 || c === 10 || c === 12 || c === 13 ? 2 : 6;
+  if (c < 0x80) return 1;
+  if (c < 0x800) return 2;
+  return 3;
+}
+
+/**
+ * Splits text into pieces whose JSON-string form stays within `maxBytes` (the platform limit is on serialized bytes,
+ * and Arabic text takes 2 bytes per letter, quotes double). Never cuts a surrogate pair. Empty text -> [''].
+ */
+function splitText(text, maxBytes = DOC_MAX_BYTES - 200) {
+  const pieces = [];
+  let start = 0;
+  let size = 0;
+  let i = 0;
+  while (i < text.length) {
+    const c = text.charCodeAt(i);
+    const pair = c >= 0xd800 && c <= 0xdbff && i + 1 < text.length
+      && text.charCodeAt(i + 1) >= 0xdc00 && text.charCodeAt(i + 1) <= 0xdfff;
+    const cost = pair ? 4 : jsonCost(c);
+    if (size + cost > maxBytes && i > start) {
+      pieces.push(text.slice(start, i));
+      start = i;
+      size = 0;
+    }
+    size += cost;
+    i += pair ? 2 : 1;
+  }
+  pieces.push(text.slice(start));
+  return pieces;
+}
+
+// ---------------------------------------------------------------------------
+// The adapter
+// ---------------------------------------------------------------------------
+
+const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+function newBackupId(createdAt, deviceId) {
+  const time = Date.parse(createdAt);
+  const rand = Math.random().toString(36).slice(2, 6).padEnd(4, '0');
+  return `b${(Number.isNaN(time) ? Date.now() : time).toString(36)}${rand}${String(deviceId || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 4)}`;
+}
+
+function newestFirst(a, b) {
+  if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt ? 1 : -1;
+  return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+}
+
+/**
+ * openDbStorage({ db, uid, deviceId, now, chunkBytes, loadTimeoutMs, retryDelayMs, loadTries, debounceMs }) -> Promise<Storage>
+ * Resolves at once (nothing is read here). The tuning options exist for tests.
+ */
+async function openDbStorage({
+  db, uid, deviceId = 'dev', now = () => new Date().toISOString(),
+  chunkBytes = DOC_MAX_BYTES, loadTimeoutMs = LOAD_TIMEOUT_MS, retryDelayMs = 400, loadTries = 5, debounceMs = 300,
+} = {}) {
+  if (!db || typeof db.doc !== 'function') throw new TypeError('openDbStorage: db is required');
+  if (!uid) throw new TypeError('openDbStorage: uid is required');
+  const P = `data/users/${uid}`;
+  const profileRef = db.doc(`${P}/profile`);
+  const txCollection = db.collection(`${P}/lists/tx`);
+  const backupCollection = db.collection(`${P}/lists/backups`);
+  const writer = String(deviceId);
+
+  // What this adapter last loaded or wrote. `known === null` means "no baseline yet" (nothing loaded or saved).
+  let known = null; // { docs: Map(id -> savedAt), json: Map(id -> content json), profileSig }
+  let knownSavedAt; // undefined = never seen; null = nothing stored; string = profile.savedAt we loaded/wrote
+  let saveChain = Promise.resolve();
+
+  const entityRef = (name) => db.doc(`${P}/${name}`);
+  const pathOfDoc = (id) => (id.startsWith('tx:') ? `${P}/lists/tx/${id.slice(3)}` : `${P}/${id}`);
+
+  // ----- reading -------------------------------------------------------------
+
+  const readCall = async (fn) => {
+    try { return await fn(); } catch (e) { throw mapDbError(e, MSG.read); }
+  };
+
+  function checkProfile(data) {
+    const ok = isObj(data) && data.app === 'mizan' && data.format === PROFILE_FORMAT && Number.isFinite(data.schemaVersion)
+      && isObj(data.meta) && isObj(data.settings) && isObj(data.budgets) && typeof data.savedAt === 'string'
+      && (data.docs === undefined || isObj(data.docs));
+    if (!ok) throw corruptError(data);
+    return { ...clone(data), docs: data.docs ? clone(data.docs) : {} };
+  }
+
+  function checkItems(data) {
+    if (!isObj(data) || !Array.isArray(data.items) || data.items.some((x) => !isObj(x))) throw corruptError(data);
+    return clone(data);
+  }
+
+  /** One pass: profile, entity docs, tx collection. -> { empty: true } | { profile, docs: Map(id -> { body, savedAt }), sawCache } */
+  async function readOnce() {
+    const pSnap = await readCall(() => profileRef.get());
+    if (!pSnap.exists) {
+      if (pSnap.metadata && pSnap.metadata.fromCache) throw transientError(MSG.cache);
+      return { empty: true };
+    }
+    const profile = checkProfile(pSnap.data());
+    const [entitySnaps, txSnap] = await Promise.all([
+      Promise.all(ENTITY_DOCS.map((n) => readCall(() => entityRef(n).get()))),
+      readCall(() => txCollection.get()),
+    ]);
+    let sawCache = !!(pSnap.metadata && pSnap.metadata.fromCache) || !!(txSnap.metadata && txSnap.metadata.fromCache);
+    const docs = new Map();
+    entitySnaps.forEach((s, i) => {
+      if (s.metadata && s.metadata.fromCache) sawCache = true;
+      if (s.exists) docs.set(ENTITY_DOCS[i], checkItems(s.data()));
+    });
+    for (const s of txSnap.docs) {
+      if (s.exists) docs.set(`tx:${s.id}`, checkItems(s.data()));
+    }
+    return { profile, docs, sawCache };
+  }
+
+  /** Doc ids on which the profile map and what was read disagree (either direction). */
+  function inconsistencies({ profile, docs }) {
+    const bad = [];
+    const ids = new Set([...Object.keys(profile.docs), ...docs.keys()]);
+    for (const id of ids) {
+      const want = profile.docs[id];
+      const got = docs.get(id);
+      if (want === undefined || got === undefined || got.savedAt !== want) bad.push(id);
+    }
+    return bad;
+  }
+
+  async function loadInner(isCancelled) {
+    let pass;
+    for (let attempt = 1; attempt <= loadTries; attempt += 1) {
+      pass = await readOnce();
+      if (pass.empty) break;
+      if (!inconsistencies(pass).length) break;
+      if (attempt < loadTries) await sleep(retryDelayMs);
+      if (isCancelled()) return undefined;
+    }
+    if (isCancelled()) return undefined;
+    if (pass.empty) {
+      known = { docs: new Map(), json: new Map(), profileSig: null };
+      knownSavedAt = null;
+      return null;
+    }
+    const { profile, docs } = pass;
+    const bad = inconsistencies(pass);
+    // docs the profile lists but that read as missing, while the answer may come from a cache: do not invent an empty list
+    if (pass.sawCache && bad.some((id) => profile.docs[id] !== undefined && !docs.has(id))) throw transientError(MSG.cache);
+    // use what was read, but only docs the profile knows (anything else is an unfinished write or an orphan)
+    const used = new Map([...docs].filter(([id]) => profile.docs[id] !== undefined));
+    const entities = {};
+    for (const name of ENTITY_DOCS) entities[name] = used.has(name) ? used.get(name).items : [];
+    const txDocs = [...used].filter(([id]) => id.startsWith('tx:')).map(([id, body]) => ({ id: id.slice(3), items: body.items }));
+    const state = assembleState({ profile, entities, txDocs });
+    const json = new Map();
+    const map = new Map();
+    for (const [id, body] of used) { json.set(id, JSON.stringify(body.items)); map.set(id, profile.docs[id]); }
+    known = { docs: map, json, profileSig: profileSig(profile, map) };
+    knownSavedAt = profile.savedAt;
+    return state;
+  }
+
+  function profileSig(p, docsMap) {
+    return JSON.stringify([p.schemaVersion, p.meta, p.settings, p.budgets, [...docsMap].sort((a, b) => (a[0] < b[0] ? -1 : 1))]);
+  }
+
+  // ----- writing -------------------------------------------------------------
+
+  /** Everything the state needs as docs: Map(id -> { items, json, month? }). Empty lists need no doc. */
+  function planDocs(state) {
+    const plan = new Map();
+    for (const name of ENTITY_DOCS) {
+      const items = Array.isArray(state[name]) ? state[name] : [];
+      if (items.length) plan.set(name, { items, json: JSON.stringify(items) });
+    }
+    for (const { month, items } of splitTransactionsByMonth(state.transactions)) {
+      for (const chunk of chunkMonth(month, items, { maxBytes: chunkBytes, writer })) {
+        plan.set(`tx:${chunk.id}`, { items: chunk.items, json: JSON.stringify(chunk.items), month: chunk.month });
+      }
+    }
+    return plan;
+  }
+
+  async function baselineFromRemote() {
+    const snap = await readCall(() => profileRef.get());
+    if (!snap.exists) {
+      if (snap.metadata && snap.metadata.fromCache) throw transientError(MSG.cache);
+      return { docs: new Map(), json: new Map(), profileSig: null, savedAt: null };
+    }
+    const data = snap.data();
+    const docs = new Map(isObj(data) && isObj(data.docs) ? Object.entries(data.docs) : []);
+    return { docs, json: new Map(), profileSig: null, savedAt: isObj(data) ? data.savedAt || null : null };
+  }
+
+  function nextSavedAt() {
+    let at = String(now());
+    const prev = knownSavedAt;
+    if (typeof prev === 'string' && at <= prev) {
+      const t = Date.parse(prev);
+      at = Number.isNaN(t) ? `${prev}~` : new Date(t + 1).toISOString();
+    }
+    return at;
+  }
+
+  async function saveInner(state) {
+    if (!known) {
+      const base = await baselineFromRemote();
+      known = base;
+      if (knownSavedAt === undefined) knownSavedAt = base.savedAt;
+    }
+    const plan = planDocs(state);
+    const savedAt = nextSavedAt();
+    const changed = [...plan].filter(([id, d]) => known.json.get(id) !== d.json);
+    const removed = [...known.docs.keys()].filter((id) => !plan.has(id));
+
+    const sigNow = (docsMap) => profileSig({ schemaVersion: state.schemaVersion, meta: state.meta, settings: state.settings, budgets: state.budgets }, docsMap);
+    if (!changed.length && !removed.length && known.profileSig === sigNow(known.docs)) return knownSavedAt || savedAt;
+
+    for (const [id, d] of changed) {
+      const body = id.startsWith('tx:')
+        ? { month: d.month, items: d.items, savedAt, writer }
+        : { items: d.items, savedAt, writer };
+      await pathSet(pathOfDoc(id), body);
+      known.docs.set(id, savedAt);
+      known.json.set(id, d.json);
+    }
+    for (const id of removed) {
+      await pathDelete(pathOfDoc(id));
+      known.docs.delete(id);
+      known.json.delete(id);
+    }
+    const docsObj = Object.fromEntries([...known.docs].sort((a, b) => (a[0] < b[0] ? -1 : 1)));
+    const profile = {
+      app: 'mizan', format: PROFILE_FORMAT, schemaVersion: state.schemaVersion,
+      meta: state.meta, settings: state.settings, budgets: state.budgets, savedAt, writer, docs: docsObj,
+    };
+    const before = knownSavedAt;
+    knownSavedAt = savedAt; // set first: our own confirmed snapshot may arrive before the write promise resolves
+    try { await pathSet(`${P}/profile`, profile); } catch (e) { knownSavedAt = before; throw e; }
+    known.profileSig = sigNow(known.docs);
+    return savedAt;
+  }
+
+  const pathSet = (path, body) => db.doc(path).set(JSON.parse(JSON.stringify(body)));
+  const pathDelete = (path) => db.doc(path).delete();
+
+  // ----- backups ---------------------------------------------------------------
+
+  const backupMetaPath = (id) => `${P}/lists/backups/${id}`;
+
+  async function listMetas() {
+    const snap = await backupCollection.where('kind', '==', 'meta').get();
+    return snap.docs.filter((d) => d.exists).map((d) => {
+      const m = d.data();
+      const meta = { id: d.id, createdAt: String(m.createdAt || ''), reason: String(m.reason || ''), size: Number(m.size) || 0 };
+      if (m.day) meta.day = String(m.day);
+      meta.chunks = Number.isInteger(m.chunks) ? m.chunks : 0;
+      return meta;
+    });
+  }
+
+  async function removeBackupDocs(id, chunks) {
+    await db.doc(backupMetaPath(id)).delete(); // meta first: a listed backup is always complete
+    for (let i = 0; i < chunks; i += 1) await db.doc(`${backupMetaPath(id)}.${i}`).delete();
+  }
+
+  async function pruneBackups(reason) {
+    const group = Object.prototype.hasOwnProperty.call(BACKUP_QUOTAS, reason) ? reason : null;
+    const limit = group ? BACKUP_QUOTAS[group] : BACKUP_QUOTA_OTHER;
+    const list = (await listMetas())
+      .filter((m) => (group ? m.reason === group : !Object.prototype.hasOwnProperty.call(BACKUP_QUOTAS, m.reason)))
+      .sort(newestFirst);
+    for (const old of list.slice(limit)) await removeBackupDocs(old.id, old.chunks);
+  }
+
+  async function storeBackup(text, reason, day) {
+    const createdAt = String(now());
+    const id = newBackupId(createdAt, writer);
+    const pieces = splitText(text);
+    const meta = { kind: 'meta', createdAt, reason: String(reason || ''), size: text.length, chunks: pieces.length };
+    if (day) meta.day = String(day);
+    try {
+      for (let i = 0; i < pieces.length; i += 1) await pathSet(`${backupMetaPath(id)}.${i}`, { kind: 'chunk', part: i, text: pieces[i] });
+      await pathSet(backupMetaPath(id), meta); // meta last
+      await pruneBackups(meta.reason);
+    } catch (e) { throw mapDbError(e, MSG.save); }
+    return id;
+  }
+
+  async function readBackupText(id) {
+    const metaSnap = await readCall(() => db.doc(backupMetaPath(id)).get());
+    if (!metaSnap.exists) return null;
+    const chunks = metaSnap.data().chunks;
+    if (!Number.isInteger(chunks) || chunks < 1) return null;
+    const parts = await Promise.all(Array.from({ length: chunks }, (_, i) => readCall(() => db.doc(`${backupMetaPath(id)}.${i}`).get())));
+    let text = '';
+    for (const s of parts) {
+      if (!s.exists || typeof s.data().text !== 'string') return null;
+      text += s.data().text;
+    }
+    return text;
+  }
+
+  // ----- external saves --------------------------------------------------------
+
+  function watchProfile(fn) {
+    let timer = null;
+    let latest = null;
+    let disposed = false;
+    const fire = () => {
+      timer = null;
+      if (disposed || latest === null || latest === knownSavedAt) return;
+      fn({ savedAt: latest });
+    };
+    const unsubscribe = profileRef.onSnapshot((snap) => {
+      if (disposed || !snap.metadata || snap.metadata.hasPendingWrites) return;
+      const data = snap.exists ? snap.data() : null;
+      const savedAt = data && typeof data.savedAt === 'string' ? data.savedAt : null;
+      if (knownSavedAt === undefined) { knownSavedAt = savedAt; return; } // first sight: this is the baseline
+      if (savedAt === null || savedAt === knownSavedAt) return; // own echo, or nothing stored
+      latest = savedAt;
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(fire, debounceMs);
+      if (typeof timer.unref === 'function') timer.unref();
+    }, () => { /* listener errors are not actionable: the next save compares lastSavedAt anyway */ });
+    return () => {
+      disposed = true;
+      if (timer !== null) clearTimeout(timer);
+      try { unsubscribe(); } catch { /* ignore */ }
+    };
+  }
+
+  // ----- the Storage interface -------------------------------------------------
+
+  return {
+    kind: 'claude',
+    degraded: false,
+    fallbackReason: null,
+
+    /** State object, or null when the server says nothing is stored. Throws transient / corrupt errors (never writes). */
+    async load() {
+      let cancelled = false;
+      let timer;
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => { cancelled = true; reject(transientError(MSG.timeout)); }, loadTimeoutMs);
+      });
+      try {
+        return await Promise.race([loadInner(() => cancelled), timeout]);
+      } finally { clearTimeout(timer); }
+    },
+
+    /** One profile get. null when no profile exists. */
+    async lastSavedAt() {
+      const snap = await readCall(() => profileRef.get());
+      if (!snap.exists) {
+        if (snap.metadata && snap.metadata.fromCache) throw transientError(MSG.cache);
+        return null;
+      }
+      const at = snap.data().savedAt;
+      return typeof at === 'string' ? at : null;
+    },
+
+    /** Writes only changed docs, profile last. Resolves with savedAt. */
+    save(state) {
+      const run = async () => {
+        try { return await saveInner(state); } catch (e) { throw mapDbError(e, MSG.save); }
+      };
+      const p = saveChain.then(run, run);
+      saveChain = p.then(() => undefined, () => undefined);
+      return p;
+    },
+
+    async saveBackup(state, reason = '', opts = {}) { return storeBackup(JSON.stringify(state), reason, opts && opts.day); },
+    async saveRawBackup(text, reason = '') { return storeBackup(String(text), reason); },
+
+    async listBackups() {
+      try {
+        return (await listMetas()).map(({ chunks, ...m }) => m).sort(newestFirst);
+      } catch (e) { throw mapDbError(e, MSG.read); }
+    },
+
+    async loadBackup(id) {
+      const text = await readBackupText(id);
+      if (text === null) return null;
+      try { return JSON.parse(text); } catch { return null; }
+    },
+
+    async loadRawBackup(id) { return readBackupText(id); },
+
+    async deleteBackup(id) {
+      try {
+        const snap = await db.doc(backupMetaPath(id)).get();
+        if (!snap.exists) return;
+        await removeBackupDocs(id, snap.data().chunks || 0);
+      } catch (e) { throw mapDbError(e, MSG.save); }
+    },
+
+    /** Deletes everything of this uid: profile, entity docs, tx docs, backups. The profile goes first. */
+    async clear() {
+      try {
+        await profileRef.delete();
+        for (const name of ENTITY_DOCS) await entityRef(name).delete();
+        for (const col of [txCollection, backupCollection]) {
+          const snap = await col.get();
+          for (const d of snap.docs) await col.doc(d.id).delete();
+        }
+        known = { docs: new Map(), json: new Map(), profileSig: null };
+        knownSavedAt = null;
+      } catch (e) { throw mapDbError(e, MSG.save); }
+    },
+
+    async requestPersistence() { return true; },
+
+    onExternalSave(fn) { return watchProfile(fn); },
+  };
+}
+return { PROFILE_FORMAT, DOC_MAX_BYTES, LOAD_TIMEOUT_MS, ENTITY_DOCS, BACKUP_QUOTAS, BACKUP_QUOTA_OTHER, DB_MESSAGES, mapDbError, byteLength, splitTransactionsByMonth, chunkMonth, assembleState, splitText, openDbStorage };
 })();
 // ---- src/state/store.js
 __m["src/state/store.js"] = (function () {
@@ -9117,266 +10287,447 @@ function buildDemoState({ today = '2026-12-09' } = {}) {
 }
 return { buildDemoState };
 })();
-// ---- src/data/backup.js
-__m["src/data/backup.js"] = (function () {
-// Backup files: JSON wrapper, optional password encryption (WebCrypto), CSV export, download helper.
+// ---- src/claude/inbox.js
+__m["src/claude/inbox.js"] = (function () {
+// Chat inbox processor (SPEC 14.3): applies queued actions that Claude wrote to
+// data/users/<uid>/lists/inbox through the store (full validation), then marks each doc.
 
-const { migrate, validateState } = __m["src/core/schema.js"];
-const { TX_TYPES } = __m["src/core/constants.js"];
+const { ValidationError } = __m["src/state/reducer.js"];
 
-const BACKUP_APP = 'mizan';
-const BACKUP_FORMAT = 1;
-const KDF_ITERATIONS = 600000; // OWASP guidance for PBKDF2-HMAC-SHA256 (files store their own count)
-const MIN_PASSWORD_LENGTH = 8;
-const MAX_KDF_ITERATIONS = 2000000; // a hostile file must not be able to stall decryption
+/** Reducer actions Claude may queue. (`fx/setRate` of SPEC 13 does not exist in the reducer yet.) */
+const INBOX_ACTIONS = [
+  'tx/add', 'tx/update', 'tx/delete',
+  'account/add', 'account/update',
+  'holding/add', 'holding/update', 'holding/setPrice',
+  'goal/add', 'goal/update',
+  'debt/add', 'debt/update',
+  'recurring/add', 'recurring/update',
+  'budget/set',
+  'settings/update',
+];
 
-const ERR = {
-  notJson: 'الملف ليس ملف نسخة احتياطية صالحًا (JSON).',
-  notMizan: 'هذا الملف ليس نسخة احتياطية من ميزان.',
-  newer: 'هذه النسخة الاحتياطية من إصدار أحدث من التطبيق. حدّث التطبيق أولًا.',
-  encrypted: 'النسخة مشفّرة. اكتب كلمة السر لفتحها.',
-  badPassword: 'كلمة السر غير صحيحة',
-  badEncrypted: 'الملف المشفّر تالف أو غير مكتمل.',
-  noCrypto: 'التشفير غير مدعوم في هذا المتصفح. افتح التطبيق من اتصال آمن أو استخدم متصفحًا حديثًا.',
-  noPassword: 'اكتب كلمة سر للتشفير.',
-  shortPassword: 'كلمة السر لازم تكون 8 حروف على الأقل.',
+/** The only settings keys an inbox `settings/update` may touch. */
+const INBOX_SETTINGS_KEYS = ['metalPrices', 'metalPricesUpdatedAt'];
+
+// Add actions and the state collection that receives the new entity.
+const ADD_COLLECTION = {
+  'tx/add': 'transactions',
+  'account/add': 'accounts',
+  'holding/add': 'holdings',
+  'goal/add': 'goals',
+  'debt/add': 'debts',
+  'recurring/add': 'recurring',
 };
+
+const PRUNE_AFTER_MS = 30 * 24 * 3600 * 1000;
+const PRUNE_MAX_PER_RUN = 20;
+const PRUNE_EVERY_MS = 10 * 60 * 1000;
+const RETRY_DELAY_MS = 3000;
+
+const MSG_BAD_ITEM = 'الطلب مش مكتمل: مفيش عملية صالحة جواه';
+const MSG_NOT_ALLOWED = 'نوع العملية دي مش مسموح بيه من Claude';
+const MSG_BAD_PAYLOAD = 'بيانات الطلب مش صالحة';
+const MSG_SETTINGS_KEYS = 'الإعدادات المسموح بيها من Claude هي أسعار المعادن وتاريخ تحديثها بس';
+const MSG_GENERIC = 'الطلب مقدرش يتنفذ';
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
-// ---------------------------------------------------------------------------
-// Plain backup
-// ---------------------------------------------------------------------------
-
-/** JSON text of the backup wrapper. `now` is an ISO timestamp (defaults to the current time). */
-function serializeBackup(state, now = new Date().toISOString()) {
-  return JSON.stringify({
-    app: BACKUP_APP,
-    format: BACKUP_FORMAT,
-    exportedAt: now,
-    schemaVersion: state.schemaVersion,
-    state,
-  }, null, 2);
+function toMs(v) {
+  if (typeof v === 'number') return v;
+  if (typeof v === 'string') { const t = Date.parse(v); return Number.isNaN(t) ? NaN : t; }
+  if (v && typeof v.toMillis === 'function') return v.toMillis();
+  return NaN;
 }
 
-const looksLikeState = (o) => isObj(o) && isObj(o.settings) && Array.isArray(o.accounts) && Array.isArray(o.transactions);
-
-/**
- * Parses a backup file. Accepts the wrapper, a raw state object, or (rejects with encrypted: true)
- * an encrypted wrapper. Always runs migrate() then validateState().
- * Returns { ok: true, state, warnings: string[] } or { ok: false, error, encrypted? }.
- */
-function parseBackup(text) {
-  if (typeof text !== 'string') return { ok: false, error: ERR.notJson };
-  let obj;
-  try { obj = JSON.parse(text.replace(/^﻿/, '')); } catch { return { ok: false, error: ERR.notJson }; }
-  if (!isObj(obj)) return { ok: false, error: ERR.notMizan };
-
-  let raw;
-  if (obj.app === BACKUP_APP) {
-    if (obj.encrypted) return { ok: false, encrypted: true, error: ERR.encrypted };
-    if (Number.isInteger(obj.format) && obj.format > BACKUP_FORMAT) return { ok: false, error: ERR.newer };
-    if (!isObj(obj.state)) return { ok: false, error: ERR.notMizan };
-    raw = obj.state;
-  } else if (looksLikeState(obj)) {
-    raw = obj;
-  } else {
-    return { ok: false, error: ERR.notMizan };
-  }
-
-  let state;
-  try { state = migrate(raw); } catch (e) { return { ok: false, error: e.message || ERR.notMizan }; }
-  const v = validateState(state);
-  if (!v.ok) {
-    const first = v.errors.slice(0, 3).map((e) => e.message).join('، ');
-    return { ok: false, error: `النسخة الاحتياطية تالفة: ${first}` };
-  }
-  return { ok: true, state, warnings: v.warnings.map((w) => w.message) };
-}
-
-// ---------------------------------------------------------------------------
-// Encryption: PBKDF2-SHA256 -> AES-GCM 256
-// ---------------------------------------------------------------------------
-
-function toBase64(bytes) {
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
-}
-
-function fromBase64(b64) {
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+const docsOf = (snap) => {
+  if (!snap) return [];
+  if (Array.isArray(snap.docs)) return snap.docs;
+  const out = [];
+  if (typeof snap.forEach === 'function') snap.forEach((d) => out.push(d));
   return out;
+};
+
+/** Returns { action } (a reducer action) or { error } (Arabic) for a raw inbox action. */
+function buildAction(raw) {
+  if (!isObj(raw) || typeof raw.type !== 'string') return { error: MSG_BAD_ITEM };
+  if (!INBOX_ACTIONS.includes(raw.type)) return { error: MSG_NOT_ALLOWED };
+  const payload = raw.payload === undefined ? {} : raw.payload;
+  if (!isObj(payload)) return { error: MSG_BAD_PAYLOAD };
+  if (raw.type === 'settings/update') {
+    if (Object.keys(payload).some((k) => k !== 'patch') || !isObj(payload.patch)) return { error: MSG_BAD_PAYLOAD };
+    const keys = Object.keys(payload.patch);
+    if (!keys.length || keys.some((k) => !INBOX_SETTINGS_KEYS.includes(k))) return { error: MSG_SETTINGS_KEYS };
+  }
+  return { action: { ...payload, type: raw.type } };
 }
 
-function subtle() {
-  const c = globalThis.crypto;
-  if (!c || !c.subtle || typeof c.getRandomValues !== 'function') throw new Error(ERR.noCrypto);
-  return c;
+function newEntityId(type, before, after) {
+  const key = ADD_COLLECTION[type];
+  if (!key || !Array.isArray(after?.[key])) return null;
+  const known = new Set((before?.[key] || []).map((e) => e.id));
+  const created = after[key].find((e) => !known.has(e.id));
+  return created ? created.id : null;
 }
 
-const DIGITS = { '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4', '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9',
-  '۰': '0', '۱': '1', '۲': '2', '۳': '3', '۴': '4', '۵': '5', '۶': '6', '۷': '7', '۸': '8', '۹': '9' };
+function createInboxProcessor({ db, uid, store, onApplied, now = () => new Date().toISOString(), retryDelayMs = RETRY_DELAY_MS } = {}) {
+  const collectionPath = `data/users/${uid}/lists/inbox`;
+  const handledIds = new Set();
+  const writeChains = new Map(); // doc id -> promise (one write at a time per doc)
+  const retries = new Map(); // doc id -> patch whose first write failed
+  let pending = []; // latest pending docs from the snapshot: [{ id, data }]
+  let unsubscribe = null;
+  let offStatus = null;
+  let retryTimer = null;
+  let running = null;
+  let rerun = false;
+  let lastPrune = null;
 
-/** Same password typed with different keyboards/digit sets: NFKC + Arabic-Indic and Persian digits to ASCII. */
-function normalizePassword(password) {
-  return String(password).normalize('NFKC').replace(/[٠-٩۰-۹]/g, (d) => DIGITS[d]);
+  const nowIso = () => { const n = now(); return n instanceof Date ? n.toISOString() : n; };
+  const docRef = (id) => db.doc(`${collectionPath}/${id}`);
+
+  function storeReady() {
+    try {
+      const s = store.status();
+      return s.kind !== 'loading' && !s.readOnly && !s.stale;
+    } catch { return false; }
+  }
+
+  function writeStatus(id, patch) {
+    const prev = writeChains.get(id) || Promise.resolve();
+    const next = prev.catch(() => {}).then(() => docRef(id).update(patch));
+    writeChains.set(id, next);
+    const clear = () => { if (writeChains.get(id) === next) writeChains.delete(id); };
+    next.then(clear, clear);
+    return next;
+  }
+
+  async function markDoc(id, patch) {
+    try {
+      await writeStatus(id, patch);
+      retries.delete(id);
+    } catch {
+      if (!retries.has(id)) retries.set(id, patch);
+      scheduleRetry();
+    }
+  }
+
+  async function flushRetries() {
+    for (const [id, patch] of [...retries]) {
+      retries.delete(id); // one retry only; the id stays handled either way
+      try { await writeStatus(id, patch); } catch { /* give up: never re-apply */ }
+    }
+  }
+
+  function scheduleRetry() {
+    if (!unsubscribe || retryTimer !== null) return;
+    retryTimer = setTimeout(() => { retryTimer = null; processNow().catch(() => {}); }, retryDelayMs);
+    if (typeof retryTimer?.unref === 'function') retryTimer.unref();
+  }
+
+  async function prune() {
+    const cutoff = toMs(nowIso()) - PRUNE_AFTER_MS;
+    let deleted = 0;
+    for (const status of ['applied', 'rejected']) {
+      if (deleted >= PRUNE_MAX_PER_RUN) break;
+      let snap;
+      try { snap = await db.collection(collectionPath).where('status', '==', status).get(); } catch { continue; }
+      for (const d of docsOf(snap)) {
+        if (deleted >= PRUNE_MAX_PER_RUN) break;
+        const data = d.data ? d.data() : null;
+        const at = toMs(data?.appliedAt ?? data?.createdAt);
+        if (!Number.isFinite(at) || at >= cutoff) continue;
+        try { await docRef(d.id).delete(); deleted += 1; } catch { /* retried next run */ }
+      }
+    }
+    return deleted;
+  }
+
+  async function applyItem(item, result) {
+    const { id, data } = item;
+    const note = typeof data.note === 'string' ? data.note : '';
+    const type = isObj(data.action) ? data.action.type : undefined;
+    const built = buildAction(data.action);
+    let error = built.error || null;
+    let resultId = null;
+    let dispatched = false;
+
+    if (!error) {
+      const before = store.getState();
+      try {
+        const after = store.dispatch(built.action);
+        resultId = newEntityId(built.action.type, before, after || store.getState());
+        dispatched = true;
+      } catch (e) {
+        if (e instanceof ValidationError && e.field === 'stale') return 'stale';
+        error = e instanceof ValidationError && e.message ? e.message : MSG_GENERIC;
+      }
+    }
+
+    const entry = { id, note, action: type, resultId };
+    if (error) result.rejected.push({ ...entry, error });
+    else result.applied.push(entry);
+    if (dispatched) result.dispatched += 1;
+
+    await markDoc(id, {
+      status: error ? 'rejected' : 'applied',
+      error: error || null,
+      appliedAt: nowIso(),
+      resultId,
+    });
+    return 'done';
+  }
+
+  async function runOnce(result) {
+    await flushRetries();
+    if (!storeReady()) return;
+    const items = pending
+      .filter((p) => !handledIds.has(p.id))
+      .sort((a, b) => {
+        const ta = toMs(a.data.createdAt); const tb = toMs(b.data.createdAt);
+        if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta - tb;
+        return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+      });
+    for (const item of items) {
+      if (handledIds.has(item.id)) continue;
+      if (!storeReady()) return;
+      handledIds.add(item.id); // mark before awaiting anything
+      const outcome = await applyItem(item, result);
+      if (outcome === 'stale') { handledIds.delete(item.id); return; }
+    }
+  }
+
+  async function loop() {
+    const result = { applied: [], rejected: [], dispatched: 0 };
+    do {
+      rerun = false;
+      await runOnce(result);
+    } while (rerun);
+    if (result.applied.length || result.rejected.length) {
+      try { onApplied?.({ applied: result.applied, rejected: result.rejected, dispatched: result.dispatched }); } catch { /* UI errors must not stop the inbox */ }
+    }
+    const t = toMs(nowIso());
+    if (lastPrune === null || t - lastPrune >= PRUNE_EVERY_MS) {
+      lastPrune = t;
+      await prune().catch(() => {});
+    }
+    return { applied: result.applied.length, rejected: result.rejected.length };
+  }
+
+  function processNow() {
+    if (running) { rerun = true; return running; }
+    running = loop().finally(() => { running = null; });
+    return running;
+  }
+
+  function onSnapshot(snap) {
+    pending = docsOf(snap).map((d) => ({ id: d.id, data: (d.data ? d.data() : null) || {} }));
+    processNow().catch(() => {});
+  }
+
+  function start() {
+    if (unsubscribe) return;
+    const query = db.collection(collectionPath).where('status', '==', 'pending');
+    unsubscribe = query.onSnapshot(onSnapshot, () => { /* transient listener errors: ignore, the page keeps working */ }) || (() => {});
+    if (typeof store.onStatus === 'function') {
+      offStatus = store.onStatus(() => { if (pending.some((p) => !handledIds.has(p.id))) processNow().catch(() => {}); });
+    }
+  }
+
+  function stop() {
+    if (unsubscribe) { try { unsubscribe(); } catch { /* ignore */ } unsubscribe = null; }
+    if (offStatus) { try { offStatus(); } catch { /* ignore */ } offStatus = null; }
+    if (retryTimer !== null) { clearTimeout(retryTimer); retryTimer = null; }
+  }
+
+  return { start, stop, processNow, handled: () => [...handledIds] };
+}
+return { INBOX_ACTIONS, INBOX_SETTINGS_KEYS, createInboxProcessor };
+})();
+// ---- src/claude/summary.js
+__m["src/claude/summary.js"] = (function () {
+// Placeholder: replaced by the claude-features agent (keep these export names).
+// buildClaudeSummary(state, d, today) is pure: the compact snapshot Claude reads from data/users/<uid>/summary.
+
+function buildClaudeSummary(state, d, today) {
+  return { v: 1, generatedOn: today };
 }
 
-/** Header bound to the ciphertext as AES-GCM additional data (files with pwNorm: 1), in a fixed key order. */
-function headerAad(h) {
-  return new TextEncoder().encode(JSON.stringify({
-    app: h.app,
-    format: h.format,
-    encrypted: true,
-    kdf: { name: h.kdf.name, hash: h.kdf.hash, iterations: h.kdf.iterations },
-    pwNorm: 1,
-    iv: h.iv,
-    salt: h.salt,
-  }));
+/** True when `next` differs from the JSON string that was written last (prevJson may be null/undefined). */
+function summaryChanged(prevJson, next) {
+  return typeof prevJson !== 'string' || prevJson !== JSON.stringify(next);
+}
+return { buildClaudeSummary, summaryChanged };
+})();
+// ---- src/claude/integration.js
+__m["src/claude/integration.js"] = (function () {
+// Claude integration glue (SPEC 14.3): applies the chat inbox through the store and keeps the summary doc fresh.
+// startClaudeIntegration({ store, db, uid, getDerivedFor, today, toast }) -> { stop(), summaryStatus(), flush() }
+// A no-op (same shape) when db or uid is missing.
+const { createInboxProcessor } = __m["src/claude/inbox.js"];
+const { buildClaudeSummary, summaryChanged } = __m["src/claude/summary.js"];
+const { todayISO } = __m["src/core/dates.js"];
+const { digitize } = __m["src/ui/format.js"];
+
+const SUMMARY_DEBOUNCE_MS = 5000;
+const SUMMARY_MIN_INTERVAL_MS = 60000;
+
+const MSG_SUMMARY_FAILED = 'تعذّر تحديث ملخص ميزان في Claude';
+
+/** "سجّلت 3 عمليات من Claude" with the right Arabic count form. */
+function appliedMessage(n) {
+  const c = digitize(String(n));
+  if (n === 1) return 'سجّلت عملية من Claude';
+  if (n === 2) return 'سجّلت عمليتين من Claude';
+  if (n >= 3 && n <= 10) return `سجّلت ${c} عمليات من Claude`;
+  return `سجّلت ${c} عملية من Claude`;
 }
 
-async function deriveKey(c, password, salt, iterations, usage) {
-  const material = await c.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
-  return c.subtle.deriveKey(
-    { name: 'PBKDF2', hash: 'SHA-256', salt, iterations },
-    material,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    [usage],
-  );
+function rejectedMessage(rejected) {
+  const first = rejected[0] && rejected[0].error ? ` (${rejected[0].error})` : '';
+  const c = digitize(String(rejected.length));
+  if (rejected.length === 1) return `Claude بعت طلب واحد ومقدرناش ننفّذه${first}`;
+  return `Claude بعت ${c} طلبات ومقدرناش ننفّذها${first}`;
 }
 
-/** Encrypts backup text with a password. Resolves with the JSON text of the encrypted wrapper. */
-async function encryptBackup(text, password) {
-  if (!password) throw new Error(ERR.noPassword);
-  if ([...String(password)].length < MIN_PASSWORD_LENGTH) throw new Error(ERR.shortPassword);
-  const c = subtle();
-  const salt = c.getRandomValues(new Uint8Array(16));
-  const iv = c.getRandomValues(new Uint8Array(12));
-  const header = {
-    app: BACKUP_APP,
-    format: BACKUP_FORMAT,
-    encrypted: true,
-    kdf: { name: 'PBKDF2', hash: 'SHA-256', iterations: KDF_ITERATIONS },
-    pwNorm: 1, // password normalized and header authenticated (older files have neither)
-    iv: toBase64(iv),
-    salt: toBase64(salt),
+function startClaudeIntegration({
+  store, db, uid, getDerivedFor, today, toast,
+  debounceMs = SUMMARY_DEBOUNCE_MS, minIntervalMs = SUMMARY_MIN_INTERVAL_MS, now = () => Date.now(),
+} = {}) {
+  if (!db || !uid || !store) {
+    return { stop() {}, summaryStatus: () => ({ state: 'off', writes: 0, lastWriteAt: null, lastError: null }), flush: async () => false };
+  }
+  const todayOf = typeof today === 'function' ? today : () => (typeof today === 'string' && today ? today : todayISO());
+  const summaryPath = `data/users/${uid}/summary`;
+
+  let stopped = false;
+  let timer = null;
+  let writing = null;
+  let dirty = false;
+  let prevJson; // undefined = the stored doc has not been read yet
+  let lastAttemptAt = null;
+  const status = { state: 'idle', writes: 0, lastWriteAt: null, lastError: null };
+
+  const writable = () => {
+    try {
+      const s = store.status();
+      return s.kind !== 'loading' && !s.readOnly && !s.stale;
+    } catch { return false; }
   };
-  const key = await deriveKey(c, normalizePassword(password), salt, KDF_ITERATIONS, 'encrypt');
-  const cipher = new Uint8Array(await c.subtle.encrypt(
-    { name: 'AES-GCM', iv, additionalData: headerAad(header) }, key, new TextEncoder().encode(text),
-  ));
-  return JSON.stringify({ ...header, data: toBase64(cipher) });
-}
 
-/** Resolves { ok: true, text } or { ok: false, error } (wrong password, damaged or not encrypted). */
-async function decryptBackup(text, password) {
-  let obj;
-  try { obj = JSON.parse(String(text).replace(/^﻿/, '')); } catch { return { ok: false, error: ERR.notJson }; }
-  if (!isObj(obj) || obj.app !== BACKUP_APP) return { ok: false, error: ERR.notMizan };
-  if (!obj.encrypted) return { ok: false, error: ERR.badEncrypted };
-  const iterations = obj.kdf?.iterations;
-  if (obj.kdf?.name !== 'PBKDF2' || obj.kdf?.hash !== 'SHA-256' || !Number.isInteger(iterations)
-    || iterations < 1000 || iterations > MAX_KDF_ITERATIONS
-    || typeof obj.iv !== 'string' || typeof obj.salt !== 'string' || typeof obj.data !== 'string') {
-    return { ok: false, error: ERR.badEncrypted };
+  // ----- inbox ------------------------------------------------------------
+  const inbox = createInboxProcessor({
+    db, uid, store,
+    onApplied: ({ applied = [], rejected = [] } = {}) => {
+      if (stopped || typeof toast !== 'function') return;
+      if (applied.length) {
+        toast(appliedMessage(applied.length), {
+          type: 'success',
+          action: { label: 'تراجع', onClick: () => { for (let i = 0; i < applied.length; i += 1) store.undo(); } },
+        });
+      }
+      if (rejected.length) toast(rejectedMessage(rejected), { type: 'warning' });
+    },
+  });
+  inbox.start();
+
+  // ----- summary ----------------------------------------------------------
+  function arm(delay) {
+    if (stopped) return;
+    if (timer !== null) clearTimeout(timer);
+    timer = setTimeout(() => { timer = null; run().catch(() => {}); }, Math.max(0, delay));
+    if (typeof timer === 'object' && typeof timer.unref === 'function') timer.unref();
+    if (status.state !== 'writing') status.state = 'pending';
   }
-  let c;
-  try { c = subtle(); } catch (e) { return { ok: false, error: e.message }; }
-  let iv; let salt; let data;
-  try { iv = fromBase64(obj.iv); salt = fromBase64(obj.salt); data = fromBase64(obj.data); } catch { return { ok: false, error: ERR.badEncrypted }; }
-  if (iv.length !== 12 || salt.length < 8 || data.length < 16) return { ok: false, error: ERR.badEncrypted };
-  try {
-    const modern = obj.pwNorm === 1;
-    const pw = String(password ?? '');
-    const key = await deriveKey(c, modern ? normalizePassword(pw) : pw, salt, iterations, 'decrypt');
-    const params = modern ? { name: 'AES-GCM', iv, additionalData: headerAad(obj) } : { name: 'AES-GCM', iv };
-    const plain = await c.subtle.decrypt(params, key, data);
-    return { ok: true, text: new TextDecoder().decode(plain) };
-  } catch {
-    return { ok: false, error: ERR.badPassword }; // AES-GCM authentication failed
+
+  /** Schedules a write: debounce after the change, but never closer than minIntervalMs to the previous attempt. */
+  function schedule() {
+    if (stopped) return;
+    let delay = debounceMs;
+    if (lastAttemptAt !== null) delay = Math.max(delay, minIntervalMs - (now() - lastAttemptAt));
+    arm(delay);
   }
-}
 
-// ---------------------------------------------------------------------------
-// CSV export
-// ---------------------------------------------------------------------------
-
-const CSV_HEADERS = ['التاريخ', 'النوع', 'المبلغ', 'الحساب', 'إلى حساب', 'التصنيف', 'الاستثمار', 'الكمية', 'ملاحظة'];
-
-/** Minor units -> "1250.50" (integer math, no float rounding). */
-function poundsText(minor) {
-  const n = Math.round(Number(minor) || 0);
-  const abs = Math.abs(n);
-  return `${n < 0 ? '-' : ''}${Math.floor(abs / 100)}.${String(abs % 100).padStart(2, '0')}`;
-}
-
-/** Escapes one CSV cell and neutralizes spreadsheet formulas (=, +, -, @, tab, CR at the start). */
-function csvCell(value) {
-  let s = value === null || value === undefined ? '' : String(value);
-  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
-  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-}
-
-function newestFirst(a, b) {
-  if (a.date !== b.date) return a.date < b.date ? 1 : -1;
-  const ca = a.createdAt || ''; const cb = b.createdAt || '';
-  if (ca !== cb) return ca < cb ? 1 : -1;
-  return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
-}
-
-/** CSV text (UTF-8 BOM, CRLF) of transactions, newest first. `txs` defaults to all transactions. */
-function transactionsToCSV(state, txs = state.transactions || []) {
-  const names = (list) => new Map((list || []).map((x) => [x.id, x.name]));
-  const accounts = names(state.accounts);
-  const categories = names(state.categories);
-  const holdings = names(state.holdings);
-  const rows = [CSV_HEADERS.map(csvCell).join(',')];
-  for (const t of [...txs].sort(newestFirst)) {
-    rows.push([
-      t.date,
-      TX_TYPES[t.type]?.label || t.type,
-      poundsText(t.amount),
-      accounts.get(t.accountId) || '',
-      t.type === 'transfer' ? accounts.get(t.toAccountId) || '' : '',
-      t.categoryId ? categories.get(t.categoryId) || '' : '',
-      t.holdingId ? holdings.get(t.holdingId) || '' : '',
-      typeof t.quantity === 'number' ? String(t.quantity) : '',
-      t.note || '',
-    ].map(csvCell).join(','));
+  async function readPrevious() {
+    if (prevJson !== undefined) return;
+    try {
+      const snap = await db.doc(summaryPath).get();
+      prevJson = snap && snap.exists ? JSON.stringify(snap.data()) : null;
+    } catch { prevJson = null; }
   }
-  return `﻿${rows.join('\r\n')}\r\n`;
-}
 
-// ---------------------------------------------------------------------------
-// Files
-// ---------------------------------------------------------------------------
+  async function writeOnce() {
+    if (stopped) return false;
+    if (!writable()) { status.state = 'skipped'; return false; }
+    await readPrevious();
+    if (stopped) return false;
+    let next;
+    try {
+      const state = store.getState();
+      const day = todayOf();
+      next = buildClaudeSummary(state, getDerivedFor ? getDerivedFor(state, day) : null, day);
+    } catch (e) {
+      status.lastError = { message: MSG_SUMMARY_FAILED, at: now(), detail: String((e && e.message) || e) };
+      status.state = 'error';
+      return false;
+    }
+    if (!summaryChanged(prevJson, next)) { status.state = 'idle'; return false; }
+    lastAttemptAt = now();
+    status.state = 'writing';
+    try {
+      await db.doc(summaryPath).set(next);
+      prevJson = JSON.stringify(next);
+      status.writes += 1;
+      status.lastWriteAt = now();
+      status.lastError = null;
+      status.state = 'idle';
+      return true;
+    } catch (e) {
+      status.lastError = { message: MSG_SUMMARY_FAILED, at: now(), code: e && e.code ? String(e.code) : undefined };
+      status.state = 'error';
+      return false;
+    }
+  }
 
-/** "mizan-backup-2026-12-09.json" (".enc.json" for encrypted backups). */
-function backupFileName(today, { encrypted = false } = {}) {
-  return `mizan-backup-${today}${encrypted ? '.enc' : ''}.json`;
-}
+  /** One write at a time; a change that arrives meanwhile triggers one more pass afterwards. */
+  function run() {
+    if (writing) { dirty = true; return writing; }
+    writing = (async () => {
+      let wrote = false;
+      try {
+        wrote = await writeOnce();
+      } finally {
+        writing = null;
+        if (dirty && !stopped) { dirty = false; schedule(); }
+      }
+      return wrote;
+    })();
+    return writing;
+  }
 
-/** Triggers a browser download. Returns false outside a browser. */
-function downloadText(filename, text, mime = 'application/json') {
-  const doc = globalThis.document;
-  if (!doc || typeof Blob === 'undefined' || !globalThis.URL?.createObjectURL) return false;
-  const url = URL.createObjectURL(new Blob([text], { type: mime.includes(';') ? mime : `${mime};charset=utf-8` }));
-  const a = doc.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.style.display = 'none';
-  doc.body.appendChild(a);
-  a.click();
-  a.remove();
-  const timer = setTimeout(() => URL.revokeObjectURL(url), 10000);
-  if (typeof timer === 'object' && typeof timer.unref === 'function') timer.unref();
-  return true;
+  const offState = store.subscribe(() => { if (!stopped) schedule(); });
+  const offStatus = typeof store.onStatus === 'function'
+    ? store.onStatus(() => { if (!stopped && status.state === 'skipped' && writable()) schedule(); })
+    : null;
+  schedule(); // the first pass compares with the stored doc and only writes when something changed
+
+  return {
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      if (timer !== null) { clearTimeout(timer); timer = null; }
+      try { offState(); } catch { /* ignore */ }
+      try { if (offStatus) offStatus(); } catch { /* ignore */ }
+      inbox.stop();
+    },
+    summaryStatus: () => ({ ...status }),
+    /** Writes the summary now (still only when it changed); resolves true when a write happened. */
+    async flush() {
+      if (timer !== null) { clearTimeout(timer); timer = null; }
+      return run();
+    },
+  };
 }
-return { BACKUP_APP, BACKUP_FORMAT, KDF_ITERATIONS, MIN_PASSWORD_LENGTH, serializeBackup, parseBackup, encryptBackup, decryptBackup, CSV_HEADERS, csvCell, transactionsToCSV, backupFileName, downloadText };
+return { SUMMARY_DEBOUNCE_MS, SUMMARY_MIN_INTERVAL_MS, appliedMessage, startClaudeIntegration };
 })();
 // ---- src/main.js
 __m["src/main.js"] = (function () {
@@ -9387,10 +10738,16 @@ const { toast } = __m["src/ui/components/toast.js"];
 const { startApp } = __m["src/ui/app.js"];
 const { APP_NAME, APP_VERSION } = __m["src/core/constants.js"];
 const { todayISO } = __m["src/core/dates.js"];
+const { uid: newUid } = __m["src/core/ids.js"];
 const { openStorage } = __m["src/data/storage.js"];
+const { openDbStorage } = __m["src/data/dbstorage.js"];
 const { createStore } = __m["src/state/store.js"];
+const { getDerived } = __m["src/domain/derive.js"];
 const { buildDemoState } = __m["src/data/demo.js"];
-const { serializeBackup, backupFileName, downloadText } = __m["src/data/backup.js"];
+const { serializeBackup, backupFileName } = __m["src/data/backup.js"];
+const { isClaudeHost, useCapability } = __m["src/claude/runtime.js"];
+const { startClaudeIntegration } = __m["src/claude/integration.js"];
+const { saveFile } = __m["src/ui/files.js"];
 
 // 1. Theme before anything else, to avoid a flash.
 try {
@@ -9400,16 +10757,18 @@ try {
 
 let store = null;
 let fatalPanel = null;
+const claudeMode = isClaudeHost();
 
 function actionButton(label, variant, onClick) {
   return h('button.btn.btn-md', { type: 'button', class: `btn-${variant}`, onClick }, label);
 }
 
-function downloadBackup() {
+async function downloadBackup() {
   try {
     if (!store) return;
     const state = store.getState();
-    downloadText(backupFileName(todayISO()), serializeBackup(state, new Date().toISOString()));
+    const res = await saveFile({ filename: backupFileName(todayISO()), data: serializeBackup(state, new Date().toISOString()), mime: 'application/json' });
+    if (!res.ok) toast(res.error, { type: 'danger' });
   } catch (e) {
     console.error(e);
   }
@@ -9421,7 +10780,9 @@ function showFatal() {
     h('div.fatal-card',
       h('span.fatal-icon', icon('alert', { size: 28 })),
       h('h2.fatal-title', 'حصل خطأ غير متوقع'),
-      h('p.fatal-text', 'متقلقش، بياناتك محفوظة على جهازك. نزّل نسخة احتياطية للاطمئنان، وبعدها أعد تحميل الصفحة.'),
+      h('p.fatal-text', claudeMode
+        ? 'متقلقش، بياناتك محفوظة في حسابك. نزّل نسخة احتياطية للاطمئنان، وبعدها أعد تحميل الصفحة.'
+        : 'متقلقش، بياناتك محفوظة على جهازك. نزّل نسخة احتياطية للاطمئنان، وبعدها أعد تحميل الصفحة.'),
       h('div.fatal-actions',
         store ? actionButton('تنزيل نسخة احتياطية', 'secondary', downloadBackup) : null,
         actionButton('إعادة تحميل', 'primary', () => location.reload()))));
@@ -9448,6 +10809,7 @@ function showBootError(root, err) {
 }
 
 function registerServiceWorker() {
+  if (claudeMode) return; // sandboxed frame: no service workers
   if (!('serviceWorker' in navigator)) return;
   if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
   if (/dev\.html$/.test(location.pathname)) return;
@@ -9456,22 +10818,66 @@ function registerServiceWorker() {
   });
 }
 
+function showLoading(root) {
+  root.replaceChildren(h('div.boot-loading', { role: 'status' },
+    h('span.brand-mark', icon('scale', { size: 34 })),
+    h('div.boot-spinner'),
+    h('p.boot-loading-text', 'بنفتح بياناتك من حسابك في Claude…')));
+}
+
+function deviceId() {
+  try {
+    let id = localStorage.getItem('mizan-device');
+    if (!id) { id = newUid('dev'); localStorage.setItem('mizan-device', id); }
+    return id;
+  } catch { return newUid('dev'); }
+}
+
+/** Claude mode: the user's db + id decide where data lives. -> { storage, db, uid } (db/uid null = local fallback). */
+async function openClaudeStorage() {
+  const [db, user] = await Promise.all([useCapability('db'), useCapability('user')]);
+  let uid = null;
+  try { uid = user && typeof user.id === 'function' ? await user.id() : null; } catch { uid = null; }
+  if (db && uid) {
+    try {
+      return { storage: await openDbStorage({ db, uid, deviceId: deviceId() }), db, uid };
+    } catch (e) { console.warn('db storage unavailable, using local storage', e); }
+  }
+  return { storage: await openStorage(), db: null, uid: null };
+}
+
 async function boot() {
   const root = document.getElementById('app');
   try {
-    const storage = await openStorage();
+    let storage;
+    let db = null;
+    let uid = null;
+    if (claudeMode) {
+      showLoading(root);
+      ({ storage, db, uid } = await openClaudeStorage());
+    } else {
+      storage = await openStorage();
+    }
     store = createStore({ storage });
     await store.init();
-    startApp({ store, root });
-    const err = store.status().error;
-    if (err) toast(String(err.message || err), { type: 'warning', duration: 0 });
-    Promise.resolve(storage.requestPersistence && storage.requestPersistence()).catch(() => {});
-    window.__mizan = {
+    const api = {
       store,
       version: APP_VERSION,
+      claude: claudeMode,
+      integration: null,
+      navigate: null,
       loadDemo: () => store.dispatch({ type: 'state/replace', state: buildDemoState({ today: todayISO() }) }),
       reset: () => store.dispatch({ type: 'state/reset' }),
     };
+    window.__mizan = api;
+    const app = startApp({ store, root, claude: { host: claudeMode, storage: storage.kind === 'claude' ? 'claude' : 'local' } });
+    api.navigate = app.navigate;
+    if (claudeMode && db && uid) {
+      api.integration = startClaudeIntegration({ store, db, uid, getDerivedFor: getDerived, today: () => todayISO(), toast });
+    }
+    const err = store.status().error;
+    if (err) toast(String(err.message || err), { type: 'warning', duration: 0 });
+    Promise.resolve(storage.requestPersistence && storage.requestPersistence()).catch(() => {});
     registerServiceWorker();
   } catch (e) {
     showBootError(root, e);

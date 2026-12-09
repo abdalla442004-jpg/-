@@ -146,13 +146,18 @@
 /* Status banners (local-only, read-only, stale): fixed stack at the top; --banner-h is measured by app.js */
 .app-banners { position: fixed; inset-inline: 0; top: 0; z-index: 90; display: flex; flex-direction: column; }
 .app-banner {
-  display: flex; align-items: center; justify-content: center; gap: var(--space-3); flex-wrap: wrap;
-  min-height: 48px; padding: 6px var(--space-4); padding-top: calc(6px + var(--safe-top));
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: var(--space-2) var(--space-3);
+  min-height: 48px; padding: 8px var(--space-4); padding-top: calc(8px + var(--safe-top));
   background: var(--warning-soft); color: var(--warning); border-block-end: 1px solid var(--warning); font-weight: 700;
 }
-.app-banner + .app-banner { padding-top: 6px; }
+.app-banner + .app-banner { padding-top: 8px; }
+.app-banner > .btn { grid-column: 1 / -1; justify-self: stretch; }
+@media (min-width: 640px) {
+  .app-banner { display: flex; justify-content: center; }
+  .app-banner > .btn { justify-self: auto; }
+}
 .app-banner-info { background: var(--info-soft); color: var(--info); border-block-end-color: var(--info); }
-.app-banner-text { color: var(--text); font-size: 0.9375rem; line-height: 1.5; flex: 0 1 640px; min-width: 0; text-align: start; }
+.app-banner-text { color: var(--text); font-size: 0.875rem; line-height: 1.6; flex: 0 1 640px; min-width: 0; text-align: start; }
 body.has-banner { padding-top: var(--banner-h, 0px); }
 body.has-banner .app-topbar { top: var(--banner-h, 0px); }
 @media (min-width: 960px) {
@@ -205,6 +210,11 @@ body.has-banner .app-topbar { top: var(--banner-h, 0px); }
 }
 
 @media (min-width: 960px) {
+  /* a compact sidebar so every route plus the footer fit in a 800px tall window */
+  .app-sidebar { padding-block: var(--space-4) var(--space-3); }
+  .sidebar-brand { padding-block-end: var(--space-3); }
+  .sidebar-link { min-height: 40px; }
+  .sidebar-foot { padding-block-start: var(--space-2); }
   .app-topbar { min-height: 64px; }
   .topbar-title { display: none; }
   .topbar-date { display: block; }

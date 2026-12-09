@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startClaudeIntegration, appliedMessage } from '../../src/claude/integration.js';
 import { createFakeDb } from './_fakedb.js';
+import { saveFile } from '../../src/ui/files.js';
 
 const UID = 'u1';
 const TODAY = '2026-12-09';
@@ -171,4 +172,26 @@ test('appliedMessage uses the right Arabic count forms', () => {
   assert.equal(appliedMessage(2), 'سجّلت عمليتين من Claude');
   assert.equal(appliedMessage(3), 'سجّلت 3 عمليات من Claude');
   assert.equal(appliedMessage(11), 'سجّلت 11 عملية من Claude');
+});
+
+test('saveFile in Claude mode goes through downloads.save and maps errors', async () => {
+  const saved = [];
+  const downloads = { save: async (f) => { saved.push(f); } };
+  assert.deepEqual(await saveFile({ filename: 'a.json', data: '{}' }, { claude: true, downloads }), { ok: true });
+  assert.deepEqual(saved, [{ filename: 'a.json', data: '{}' }]);
+  const failing = { save: async () => { throw { code: 'quota_exceeded' }; } };
+  const bad = await saveFile({ filename: 'a.json', data: '{}' }, { claude: true, downloads: failing });
+  assert.equal(bad.ok, false);
+  assert.match(bad.error, /مساحة/);
+  const none = await saveFile({ filename: 'a.json', data: '{}' }, { claude: true, downloads: null });
+  assert.equal(none.ok, false);
+  assert.match(none.error, /التنزيل/);
+});
+
+test('saveFile validates its input and fails softly outside a browser', async () => {
+  assert.equal((await saveFile({})).ok, false);
+  assert.equal((await saveFile({ filename: 'a.csv' })).ok, false);
+  const res = await saveFile({ filename: 'a.csv', data: 'x', mime: 'text/csv' }, { claude: false });
+  assert.equal(res.ok, false); // Node has no document: an Arabic error instead of a throw
+  assert.match(res.error, /[\u0600-\u06FF]/);
 });

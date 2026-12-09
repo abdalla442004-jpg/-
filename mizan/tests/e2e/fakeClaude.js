@@ -12,7 +12,7 @@
 //
 // Options (window.__FAKE_CLAUDE_OPTIONS__): { uid = 'fake-user-1', seed = { path: body }, persist = true,
 //   features = { db, user, sample, dictation, downloads } (false = use() rejects { code: 'not_granted' }) }.
-// persist keeps the db in sessionStorage so a page reload still sees it (the seed only applies on the first load).
+// persist keeps the db in window.name (and sessionStorage) so a page reload still sees it (the seed only applies on the first load).
 //
 // Test control surface: window.__fakeClaude = { uid, data (live { path: body }), dump(prefix), get(path), set(path, body),
 //   remoteSet(path, body) / remoteDelete(path) (as if another device wrote: listeners are notified),
@@ -25,6 +25,8 @@
   const features = { db: true, user: true, sample: true, dictation: true, downloads: true, ...(opts.features || {}) };
   const persist = opts.persist !== false;
   const STORE_KEY = '__fakeClaude.data';
+  // window.name survives page.reload() of the same tab reliably (sessionStorage of file:// pages does not always).
+  const NAME_PREFIX = '__fakeClaude:';
   const SEGMENT = /^[A-Za-z0-9_\-.~:@+]+$/;
   const MAX_BYTES = 256 * 1024;
 
@@ -37,14 +39,21 @@
   let loaded = false;
   if (persist) {
     try {
-      const raw = sessionStorage.getItem(STORE_KEY);
-      if (raw) { data = JSON.parse(raw); loaded = true; }
-    } catch { /* sessionStorage may be unavailable */ }
+      if (typeof window.name === 'string' && window.name.startsWith(NAME_PREFIX)) { data = JSON.parse(window.name.slice(NAME_PREFIX.length)); loaded = true; }
+    } catch { /* ignore */ }
+    if (!loaded) {
+      try {
+        const raw = sessionStorage.getItem(STORE_KEY);
+        if (raw) { data = JSON.parse(raw); loaded = true; }
+      } catch { /* sessionStorage may be unavailable */ }
+    }
   }
   if (!loaded) for (const [path, body] of Object.entries(opts.seed || {})) data[path] = clone(body);
   const save = () => {
     if (!persist) return;
-    try { sessionStorage.setItem(STORE_KEY, JSON.stringify(data)); } catch { /* ignore */ }
+    const text = JSON.stringify(data);
+    try { window.name = NAME_PREFIX + text; } catch { /* ignore */ }
+    try { sessionStorage.setItem(STORE_KEY, text); } catch { /* ignore */ }
   };
   save();
 
