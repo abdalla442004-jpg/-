@@ -1,12 +1,272 @@
-// Placeholder view: replaced by the agent that owns this screen.
+// الدليل الشرعي: a calm, organized Sharia guide inside the app (SPEC §11).
 import { h } from '../dom.js';
-import { pageHeader, emptyState } from '../components/widgets.js';
+import { icon } from '../icons.js';
+import { num, pct, money, date, hijri, digitize } from '../format.js';
+import {
+  pageHeader, card, badge, button, alertBox, details, kv,
+} from '../components/widgets.js';
+import {
+  ASSET_CLASSES, PROHIBITED_INSTRUMENTS, SHARIA_DISCLAIMER, EGYPT_IFTA_NOTE, RISK_PROFILES,
+  NISAB_GOLD_GRAMS, NISAB_SILVER_GRAMS, ZAKAT_RATE_HIJRI, ZAKAT_RATE_GREGORIAN, ZAKAT_JEWELRY_OPTIONS,
+} from '../../core/constants.js';
+
+const LIQUIDITY_LABELS = { instant: 'فورية', short: 'خلال أيام', locked: 'مقيّدة بمدة' };
+const RISK_LABELS = ['', 'منخفضة جدًا', 'منخفضة', 'متوسطة', 'مرتفعة', 'مرتفعة جدًا'];
+const RISK_TONES = ['neutral', 'success', 'success', 'warning', 'danger', 'danger'];
+
+const p = (...children) => h('p.learn-p', ...children);
+const strong = (t) => h('strong', t);
+const ltr = (t) => h('bdi', { dir: 'ltr' }, t);
+
+function checklist(items, { title, tone } = {}) {
+  if (!items || !items.length) return null;
+  return h('div.learn-checklist', { class: tone ? `is-${tone}` : '' },
+    title ? h('div.learn-checklist-title', title) : null,
+    h('ul', items.map((t) => h('li', icon('check', { size: 16, cls: 'learn-check-icon' }), h('span', t)))));
+}
+
+function bullets(items) {
+  return h('ul.learn-bullets', items.map((t) => h('li', t)));
+}
+
+function steps(items) {
+  return h('ol.learn-steps', items.map((t) => h('li', h('span', t))));
+}
+
+function sub(title) { return h('h3.learn-h3', title); }
+
+function source(text) {
+  return h('p.learn-source', icon('book', { size: 14 }), h('span', text));
+}
+
+function linkRow(ctx, links) {
+  return h('div.learn-links', links.map((l) => button(l.label, {
+    variant: l.variant || 'soft', size: 'sm', icon: l.icon, onClick: () => ctx.navigate(l.route, l.params),
+  })));
+}
+
+// ---------------------------------------------------------------------------
+// Sections
+// ---------------------------------------------------------------------------
+
+function howItWorks(ctx) {
+  const s = ctx.state.settings || {};
+  const months = Number(s.emergencyMonths) || 6;
+  const profile = RISK_PROFILES[s.riskProfile] || RISK_PROFILES.balanced;
+  const tiers = [
+    { n: 1, title: 'سيولة التشغيل', text: 'فلوس الشهر الجاري لحد المرتب الجاي: مصاريف البيت والفواتير. بتفضل في حساب سهل السحب وما بتتستثمرش.' },
+    { n: 2, title: 'التزامات قريبة', text: 'أقساط وإيجارات ودين مستحق ومصاريف معروف ميعادها. بنفصلها عشان ما تتحسبش فلوس فاضية.' },
+    { n: 3, title: `صندوق الطوارئ (${num(months, 0)} شهور)`, text: `مصروف ${digitize(String(months))} شهور محطوط في أوعية حلال سائلة (ادخار إسلامي وصندوق نقدي إسلامي) تسحبه في يومين مش أكتر.` },
+  ];
+  return [
+    p('فكرة ميزان بسيطة: سجّل كل جنيه يدخل ويخرج، والتطبيق يقولك كام فلوسك الحرة فعلًا وفين تحطها، من غير ما يلمس فلوسك ولا يطلب بياناتك. كل شيء بيتحسب على جهازك.'),
+    sub('طبقات السيولة'),
+    h('div.learn-tiers', tiers.map((t) => h('div.learn-tier',
+      h('span.learn-tier-n', num(t.n, 0)),
+      h('div', h('div.learn-tier-title', t.title), h('p.learn-tier-text', t.text))))),
+    sub('الفلوس المركونة'),
+    p('اللي يزيد عن الطبقات التلاتة ده هو "الفلوس المركونة": رصيد قاعد في البنك من غير هدف. ميزان بيوزعها بالترتيب ده (الشلال):'),
+    steps([
+      `أولًا صندوق الطوارئ لحد ما يوصل لـ ${digitize(String(months))} شهور من مصروفك.`,
+      'بعده الأهداف حسب أفقها: قصير (سنة أو أقل) في أوعية سائلة، ومتوسط (1 إلى 3 سنين) في شهادات وصكوك وشوية ذهب.',
+      `الباقي للمحفظة طويلة الأجل حسب ملفك للمخاطرة${profile ? ` (حاليًا: ${profile.label})` : ''}.`,
+    ]),
+    s.riskProfile && profile ? alertBox({ tone: 'info', message: `${profile.label}: ${profile.desc} تقدر تغيّر ده من الإعدادات.` }) : null,
+    p('كل التوصيات من أصناف حلال بس، والعائد اللي بيتعرض لك دايمًا "متوقع" مش مضمون.'),
+    linkRow(ctx, [
+      { label: 'وزّع فلوسك', route: 'plan', icon: 'layers' },
+      { label: 'الإعدادات', route: 'settings', icon: 'settings', variant: 'ghost' },
+    ]),
+  ];
+}
+
+function assetCard(ctx, key, a) {
+  const returns = ctx.state.settings?.expectedReturns || {};
+  const ret = Number.isFinite(Number(returns[key])) ? Number(returns[key]) : a.expectedReturn;
+  return h('article.learn-asset', { style: { '--asset-color': a.color } },
+    h('header.learn-asset-head',
+      h('span.learn-asset-icon.emoji', a.icon),
+      h('div.learn-asset-titles', h('h3.learn-asset-title', a.label), a.contract ? h('div.learn-asset-contract', `العقد: ${a.contract}`) : null)),
+    h('p.learn-p', a.desc),
+    h('div.learn-asset-meta',
+      badge(`المخاطرة: ${RISK_LABELS[a.risk] || '—'}`, RISK_TONES[a.risk] || 'neutral'),
+      badge(`السيولة: ${LIQUIDITY_LABELS[a.liquidity] || '—'}`, 'info'),
+      badge(`عائد متوقع: ${pct(ret, 0)} سنويًا`, 'gold')),
+    checklist(a.conditions, { title: 'اتأكد من' }),
+    a.examples && a.examples.length ? h('div.learn-examples', h('div.learn-checklist-title', 'أمثلة'), bullets(a.examples)) : null);
+}
+
+function halalInvesting(ctx) {
+  const entries = Object.entries(ASSET_CLASSES).filter(([, a]) => a.status === 'compliant');
+  return [
+    p('دي الأصناف اللي بيقترحها ميزان. كل صنف ليه عقد شرعي معروف وشروط لازم تتأكد منها قبل ما تدخل.'),
+    alertBox({ tone: 'warning', message: 'العائد المعروض "متوقع" بناءً على أرقام تقريبية تقدر تعدلها في الإعدادات. أرباح المضاربة والمشاركة والصكوك غير مضمونة، وممكن تقل أو تبقى خسارة.' }),
+    h('div.learn-assets', entries.map(([k, a]) => assetCard(ctx, k, a))),
+    source('المراجع: معايير أيوفي الشرعية: المضاربة (13) والمشاركة (12) والمرابحة (8) وصكوك الاستثمار (17) والأسهم والسندات (21) والتعامل بالعملات (1).'),
+    linkRow(ctx, [{ label: 'استثماراتي', route: 'investments', icon: 'chart' }]),
+  ];
+}
+
+function prohibited() {
+  return [
+    p('دي أدوات ميزان مش هيوصي بيها أبدًا، مع السبب والبديل الحلال لكل واحدة.'),
+    h('div.learn-prohibited', PROHIBITED_INSTRUMENTS.map((x) => h('article.learn-prohibit',
+      h('h3.learn-prohibit-name', icon('x', { size: 18, cls: 'learn-prohibit-icon' }), h('span', x.name)),
+      h('p.learn-p', h('span.learn-label', 'ليه؟ '), x.reason),
+      h('p.learn-alt', icon('check', { size: 16, cls: 'learn-check-icon' }), h('span', h('span.learn-label', 'البديل: '), x.alternative))))),
+    alertBox({ tone: 'info', message: EGYPT_IFTA_NOTE }),
+    source('المراجع: قرارات مجمع الفقه الإسلامي الدولي في الفوائد المصرفية والتعامل بالعملات والأسواق المالية، ومعايير أيوفي الشرعية.'),
+  ];
+}
+
+function zakat(ctx) {
+  const s = ctx.state.settings || {};
+  const z = ctx.d.zakat;
+  const nisab = z?.nisab;
+  const basisName = nisab?.basis === 'silver' ? 'الفضة' : 'الذهب';
+  const grams = nisab?.basis === 'silver' ? NISAB_SILVER_GRAMS : NISAB_GOLD_GRAMS;
+  const gregorian = s.zakatCalendar === 'gregorian';
+  const jewelry = ZAKAT_JEWELRY_OPTIONS[s.zakatJewelry] || ZAKAT_JEWELRY_OPTIONS.exempt;
+  const hawl = z?.hawl;
+  return [
+    p('الزكاة ركن من أركان الإسلام وبتجب في المال لما يبلغ النصاب ويمر عليه سنة هجرية كاملة (الحول).'),
+    sub('النصاب'),
+    p(`النصاب ${digitize(String(NISAB_GOLD_GRAMS))} جرام ذهب عيار 24، أو ${digitize(String(NISAB_SILVER_GRAMS))} جرام فضة. ميزان بيحسب بـ`, strong(basisName), ' حسب اختيارك في الإعدادات.'),
+    h('div.learn-facts',
+      kv(`النصاب الحالي (${num(grams, 0)} جرام ${basisName})`,
+        nisab && !nisab.missingPrice ? h('span.amount', money(nisab.value)) : 'لسه مفيش سعر مدخل'),
+      kv('نسبة الزكاة', h('span', pct(gregorian ? ZAKAT_RATE_GREGORIAN : ZAKAT_RATE_HIJRI, gregorian ? 3 : 1), gregorian ? ' (سنة ميلادية)' : ' (سنة هجرية)')),
+      hawl?.dueDate ? kv('موعد زكاتك القادم', h('span', date(hawl.dueDate), ' · ', hijri(hawl.dueDate))) : null),
+    nisab?.missingPrice ? alertBox({ tone: 'warning', message: 'ادخل سعر جرام الذهب أو الفضة عشان يظهر لك النصاب والزكاة بدقة.', action: { label: 'حدّث الأسعار', onClick: () => ctx.navigate('zakat') } }) : null,
+    sub('الحول'),
+    p(`الأصل في الحول إنه بالسنة الهجرية، والنسبة ${pct(ZAKAT_RATE_HIJRI, 1)}. ومن يحسب بالسنة الميلادية يزيد النسبة لـ ${pct(ZAKAT_RATE_GREGORIAN, 3)} عشان السنة الميلادية أطول بحوالي 11 يومًا. الاختيار بتاعك في الإعدادات (دلوقتي: ${gregorian ? 'ميلادي' : 'هجري'}).`),
+    sub('يدخل في الوعاء'),
+    checklist([
+      'النقد في البنك والبيت والمحافظ الإلكترونية، والعملات الأجنبية.',
+      'الذهب والفضة المدخرين أو للتجارة، بسعر السوق يوم الحول.',
+      'الأسهم والصناديق: بنسبة الأصول الزكوية اللي تحددها لكل استثمار (الافتراضي 100% للقيمة السوقية).',
+      'الديون اللي ليك عند الناس لو مرجو السداد.',
+      'العقار المعروض للبيع (للتجارة) بقيمته السوقية.',
+    ]),
+    sub('لا يدخل في الوعاء'),
+    checklist([
+      'بيتك اللي ساكن فيه وسيارتك للاستعمال الشخصي.',
+      'العقار المؤجَّر نفسه: الزكاة في الإيجار اللي تدخره بس.',
+      'دين غير مرجو السداد، لحد ما تقبضه.',
+    ], { tone: 'muted' }),
+    sub('خصم الديون'),
+    p('الديون اللي عليك وتستحق خلال السنة بتتخصم من الوعاء قبل حساب الزكاة (ده اختيار في الإعدادات). الأقساط اللي بعد سنة ما بتتخصمش هذا العام.'),
+    sub('الحُلي الشخصي: خلاف معتبر'),
+    p('جمهور الفقهاء (المالكية والشافعية والحنابلة): لا زكاة في الحُلي المباح المعدّ للاستعمال المعتاد. الحنفية: تجب الزكاة فيه إذا بلغ النصاب. الرأيان لهما أدلتهما.'),
+    alertBox({ tone: 'info', title: 'اختيارك الحالي', message: `${jewelry.label}. ميزان بيمشي على اختيارك وتقدر تغيّره من الإعدادات.` }),
+    sub('زكاة الفطر'),
+    p('تجب في رمضان على كل مسلم عنه وعمّن يعوله: صاع من غالب قوت البلد أو قيمته، وتُخرج قبل صلاة العيد. مقدارها بالجنيه بتحدده دار الإفتاء ووزارة الأوقاف كل عام، فاسأل عن رقم السنة دي.'),
+    sub('إزاي ميزان بيحسبها'),
+    steps([
+      'يجمع أرصدة الحسابات والذهب والفضة وقيمة الاستثمارات الزكوية والديون المرجو سدادها.',
+      'يخصم الديون المستحقة خلال 12 شهرًا (لو مفعّل).',
+      'يقارن الصافي بالنصاب، ولو بلغه يضرب في نسبة الزكاة.',
+      'يربط الحول بتاريخ البداية اللي حددته، ويسجل مدفوعاتك ويظهر المتبقي.',
+    ]),
+    source('المراجع: معيار أيوفي الشرعي رقم 35 (الزكاة) وقرارات مجمع الفقه الإسلامي الدولي، مع بيان الخلاف في الحُلي.'),
+    linkRow(ctx, [
+      { label: 'حاسبة الزكاة', route: 'zakat', icon: 'coins' },
+      { label: 'الإعدادات', route: 'settings', icon: 'settings', variant: 'ghost' },
+    ]),
+  ];
+}
+
+function purification(ctx) {
+  const pur = ctx.d.purification;
+  const remaining = pur && Number.isFinite(pur.remaining) ? pur.remaining : null;
+  return [
+    p('التطهير معناه إخراج مال دخل عليك من مصدر غير مباح، وده مش صدقة ولا زكاة.'),
+    sub('فوائد البنك التقليدي'),
+    p('الفائدة الثابتة اللي بتنزل على حسابك في بنك تقليدي هي ربا، وليست دخلًا لك. سجّلها في تصنيف "فوائد ربوية (للتخلص منها)"، وتخلّص منها كاملة في مصالح عامة ووجوه خير (علاج فقراء، مياه، طرق، مدارس...) بنية التخلص منها وليس بنية الأجر.'),
+    alertBox({ tone: 'warning', message: 'لا تدفع بها ضرائب أو رسومًا عن نفسك، ولا تنتفع بها بأي شكل. والأفضل تنقل رصيدك لبنك إسلامي.' }),
+    sub('تطهير أرباح الأسهم والصناديق'),
+    p('الشركة المباحة النشاط قد يدخل في إيراداتها جزء قليل غير مباح (فوائد ودائع مثلًا). تخرج من الأرباح الموزعة نسبة التطهير المعلنة (من الصندوق أو من جهة الفحص الشرعي):'),
+    h('p.learn-formula', 'الأرباح الموزعة × نسبة التطهير = المبلغ اللي تتخلص منه'),
+    p('وفي الإعدادات خيار لتطهير أرباح بيع الأسهم الرأسمالية أيضًا، وهو الأحوط عند بعض الباحثين.'),
+    sub('إزاي ميزان بيتابع'),
+    bullets([
+      'الفوائد الربوية تتجمع من معاملات تصنيف الفوائد.',
+      'أرباح الاستثمارات تتحسب بنسبة التطهير المسجلة لكل استثمار.',
+      'لما تتخلص من المبلغ تسجّله، فيظهر لك المتبقي عليك.',
+    ]),
+    remaining !== null ? h('div.learn-facts', kv('المتبقي عليك للتطهير', h('span.amount', money(remaining)))) : null,
+    source('المراجع: معيار أيوفي الشرعي رقم 21 (الأسهم والسندات): نسبة الإيراد المحرم دون 5% ووجوب التخلص منه، وقرارات مجمع الفقه الإسلامي الدولي.'),
+    linkRow(ctx, [{ label: 'التطهير والزكاة', route: 'zakat', icon: 'coins' }]),
+  ];
+}
+
+function debts(ctx) {
+  return [
+    sub('توثيق الدين'),
+    p('أرشدنا القرآن لكتابة الدين: ', h('span.learn-quran', '﴿يَا أَيُّهَا الَّذِينَ آمَنُوا إِذَا تَدَايَنتُم بِدَيْنٍ إِلَىٰ أَجَلٍ مُّسَمًّى فَاكْتُبُوهُ﴾'), ' (البقرة: 282). اكتب المبلغ والأجل وأسماء الطرفين، وأشهد عليه. وده بيحمي الحقوق ويمنع الخلاف.'),
+    sub('القرض الحسن'),
+    p('قرض بدون أي زيادة مشروطة: ترد نفس المبلغ بالضبط. أي نفع مشروط للمقرض ربا. ولو زدت من نفسك بدون اشتراط وقت السداد فده إحسان جائز.'),
+    sub('المرابحة والتقسيط'),
+    p('البائع يشتري السلعة ويبيعها لك بسعر محدد فيه ربح معلوم، ويتقسط الثمن. بعد ما يتفق على الثمن يبقى ثابتًا.'),
+    checklist([
+      'الثمن المقسّط يتحدد مرة واحدة في العقد ولا يزيد مهما تأخرت.',
+      'ممنوع أي غرامة تأخير تذهب للدائن، لأنها ربا. الجائز شرط تبرع يصرفه في الخير لو المدين المماطل غني.',
+      'السلعة تكون مملوكة للبائع وقت البيع.',
+    ], { title: 'اتأكد من' }),
+    source('المراجع: معيار أيوفي الشرعي رقم 8 (المرابحة) ورقم 19 (القرض)، وقرارات مجمع الفقه الإسلامي الدولي في البيع بالتقسيط وغرامات التأخير.'),
+    linkRow(ctx, [{ label: 'الديون', route: 'debts', icon: 'handshake' }]),
+  ];
+}
+
+function disclaimer() {
+  return [
+    alertBox({ tone: 'warning', title: 'اقرأ ده كويس', message: SHARIA_DISCLAIMER }),
+    alertBox({ tone: 'info', message: EGYPT_IFTA_NOTE }),
+  ];
+}
+
+const SECTIONS = [
+  { id: 'how', title: 'كيف يشتغل ميزان', icon: 'scale', build: howItWorks },
+  { id: 'invest', title: 'الاستثمار الحلال', icon: 'chart', build: halalInvesting },
+  { id: 'prohibited', title: 'الممنوع وبدائله', icon: 'shield', build: prohibited },
+  { id: 'zakat', title: 'الزكاة', icon: 'coins', build: zakat },
+  { id: 'purify', title: 'التطهير', icon: 'sparkles', build: purification },
+  { id: 'debts', title: 'الديون', icon: 'handshake', build: debts },
+  { id: 'notice', title: 'تنبيه مهم', icon: 'alert', build: disclaimer },
+];
+
+function render(ctx) {
+  const els = {};
+  const jump = (id) => {
+    const el = els[id];
+    if (!el) return;
+    el.open = true;
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const s = el.querySelector('summary');
+    if (s) s.focus({ preventScroll: true });
+  };
+
+  const toc = h('nav.learn-toc', { ariaLabel: 'فهرس الدليل' },
+    h('div.learn-toc-title', 'المحتويات'),
+    h('ol', SECTIONS.map((sec) => h('li', h('button.learn-toc-link', { type: 'button', onClick: () => jump(sec.id) },
+      icon(sec.icon, { size: 18 }), h('span', sec.title))))));
+
+  const sections = SECTIONS.map((sec, i) => {
+    const el = details({ summary: [icon(sec.icon, { size: 20, cls: 'learn-sum-icon' }), ' ', sec.title], open: i === 0, cls: 'learn-section', children: h('div.learn-body', sec.build(ctx)) });
+    el.id = `learn-${sec.id}`;
+    els[sec.id] = el;
+    return el;
+  });
+
+  return h('div.page.learn-page',
+    pageHeader({ title: 'الدليل الشرعي', subtitle: 'شرح مبسط للأحكام اللي ميزان بيمشي عليها' }),
+    p('هنا تلاقي ليه ميزان بيوصي بأصناف معينة ويمنع غيرها، وإزاي بيحسب الزكاة والتطهير. الشرح مختصر ومبني على معايير أيوفي (AAOIFI) وقرارات مجمع الفقه الإسلامي الدولي.'),
+    h('div.learn-layout', toc, h('div.learn-sections', sections)));
+}
 
 export const view = {
   id: 'learn',
   title: 'الدليل الشرعي',
   icon: 'book',
-  render(ctx) {
-    return h('div.page', pageHeader({ title: 'الدليل الشرعي' }), emptyState({ icon: 'book', title: 'الشاشة دي لسه بتتجهز', message: 'قريبًا.' }));
-  },
+  render,
 };

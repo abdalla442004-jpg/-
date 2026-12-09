@@ -118,3 +118,74 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]):not([data-theme="dark"]) .fab { background: linear-gradient(145deg, #14b8a6, #0d8f82); color: #02201c; }
 }
+
+/* ---- Shell extensions (app.js) ---- */
+.app-content:focus { outline: none; }
+.app-bare { display: block; }
+.app-bare .app-content { min-height: 100vh; min-height: 100dvh; }
+
+.topbar-title { font-size: 1.0625rem; }
+.topbar-date { display: none; flex: 1 1 auto; min-width: 0; color: var(--muted); font-size: 0.875rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.eye-btn[aria-pressed="true"] { color: var(--gold-fg); background: var(--gold-soft); }
+.sidebar-link[aria-pressed="true"] .icon { color: var(--gold-fg); }
+
+/* Save status */
+.save-status { display: inline-flex; align-items: center; gap: var(--space-2); font-size: 0.8125rem; font-weight: 600; color: var(--muted); min-height: 36px; }
+.save-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--success); flex: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 18%, transparent); transition: background 0.2s; }
+.save-status[data-kind="saving"] .save-dot { background: var(--warning); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warning) 20%, transparent); animation: save-pulse 1s ease-in-out infinite; }
+.save-status[data-kind="error"] { color: var(--danger); }
+.save-status[data-kind="error"] .save-dot { background: var(--danger); box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 20%, transparent); }
+.save-status.is-compact .save-label { display: none; }
+.save-status.is-compact[data-kind="error"] .save-label { display: inline; }
+.save-status.is-compact { padding-inline: var(--space-2); }
+.save-retry { white-space: nowrap; }
+.save-retry[hidden] { display: none; }
+.sidebar-foot .save-status { padding: var(--space-2) var(--space-3); }
+@keyframes save-pulse { 50% { opacity: 0.4; } }
+
+/* External-change banner */
+.app-banner {
+  position: fixed; inset-inline: 0; top: 0; z-index: 90; min-height: 56px; padding: 6px var(--space-4);
+  padding-top: calc(6px + var(--safe-top));
+  display: flex; align-items: center; justify-content: center; gap: var(--space-3);
+  background: var(--warning-soft); color: var(--warning); border-block-end: 1px solid var(--warning); font-weight: 700;
+}
+.app-banner-text { color: var(--text); }
+body.has-banner { padding-top: calc(56px + var(--safe-top)); }
+body.has-banner .app-topbar { top: calc(56px + var(--safe-top)); }
+@media (min-width: 960px) {
+  body.has-banner .app-sidebar { top: calc(56px + var(--safe-top)); height: calc(100dvh - 56px - var(--safe-top)); }
+}
+
+/* Fatal error panel + boot failure screen */
+.fatal-panel, .boot-error {
+  position: fixed; inset: 0; z-index: 300; display: grid; place-items: center; padding: var(--space-4);
+  background: color-mix(in srgb, var(--bg) 94%, transparent); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+}
+.boot-error { position: static; min-height: 100vh; min-height: 100dvh; }
+.fatal-card {
+  width: min(100%, 420px); display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--space-3);
+  padding: var(--space-6) var(--space-5); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-xl); box-shadow: var(--shadow-3);
+}
+.fatal-icon { width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center; background: var(--danger-soft); color: var(--danger); }
+.fatal-title { font-size: 1.25rem; font-weight: 800; }
+.fatal-text { color: var(--text-2); line-height: 1.8; }
+.fatal-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); justify-content: center; margin-block-start: var(--space-2); }
+
+/* Mobile top bar polish */
+@media (max-width: 959.98px) {
+  .app-topbar { flex-wrap: nowrap; }
+  .topbar-title { flex: 1 1 auto; }
+  .topbar-actions { margin-inline-start: auto; }
+}
+
+@media (min-width: 960px) {
+  .app-topbar { min-height: 64px; }
+  .topbar-title { display: none; }
+  .topbar-date { display: block; }
+  .topbar-actions .save-status.is-compact { display: none; }
+  .app-main { min-height: 100vh; min-height: 100dvh; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .save-status[data-kind="saving"] .save-dot { animation: none; }
+}
