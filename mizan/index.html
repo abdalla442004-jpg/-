@@ -2146,12 +2146,25 @@ __m["src/claude/runtime.js"] = (function () {
 
 const DEFAULT_TIMEOUT_MS = 20000;
 
-// Memoized capability promises, per window object (WeakMap so windows can be collected).
+// Capability requests per window object (WeakMap so windows can be collected): name -> Promise<result>.
+// Concurrent calls share one request. Only a success stays cached: a timeout, a refusal or an empty answer
+// is forgotten, so the next call asks the host again (a slow first answer or a declined prompt can be retried).
 const memo = new WeakMap();
 
 function hostWindow(win) {
   if (win !== undefined && win !== null) return win;
   return typeof globalThis === 'undefined' ? null : globalThis;
+}
+
+const timeoutOf = (ms) => (typeof ms === 'number' && Number.isFinite(ms) && ms >= 0 ? ms : DEFAULT_TIMEOUT_MS);
+const failure = (reason, code = null) => ({ ok: false, reason, code });
+
+function codeOf(e) {
+  try {
+    return e && typeof e === 'object' && typeof e.code === 'string' && e.code ? e.code : null;
+  } catch {
+    return null;
+  }
 }
 
 /** True only when the page runs inside Claude (window.claude.use is a function). */
@@ -2164,33 +2177,52 @@ function isClaudeHost(win = globalThis) {
 }
 
 /**
- * Resolves a capability namespace (db, user, sample, dictation, downloads, ...) or null on
- * absence, rejection or timeout. Memoized per name per window object. Never throws.
+ * Asks the host for a capability namespace and says why it is missing when it is:
+ * -> Promise<{ ok: true, value } | { ok: false, reason: 'absent' | 'rejected' | 'timeout', code: string | null }>.
+ * 'absent': not inside Claude, or the host answered with nothing. 'rejected': the host refused (`code` is its error
+ * code, e.g. 'not_granted'). 'timeout': no answer within `timeoutMs` (the caller can offer "جرّب تاني").
+ * Concurrent calls share one request; only a success is remembered. Never throws.
  */
-function useCapability(name, { timeoutMs = DEFAULT_TIMEOUT_MS, win } = {}) {
+function requestCapability(name, opts) {
+  const { timeoutMs, win } = opts || {};
   const w = hostWindow(win);
-  if (!w || typeof w !== 'object' || !isClaudeHost(w)) return Promise.resolve(null);
+  if (!w || typeof w !== 'object' || !isClaudeHost(w)) return Promise.resolve(failure('absent'));
   let byName = memo.get(w);
   if (!byName) { byName = new Map(); memo.set(w, byName); }
-  if (byName.has(name)) return byName.get(name);
+  const key = String(name);
+  if (byName.has(key)) return byName.get(key);
 
-  const promise = new Promise((resolve) => {
-    let done = false;
-    const finish = (value) => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      resolve(value === undefined ? null : value);
-    };
-    const timer = setTimeout(() => finish(null), timeoutMs);
-    try {
-      Promise.resolve(w.claude.use(name)).then(finish, () => finish(null));
-    } catch {
-      finish(null);
-    }
-  });
-  byName.set(name, promise);
+  let resolveResult;
+  const promise = new Promise((resolve) => { resolveResult = resolve; });
+  byName.set(key, promise);
+  let done = false;
+  let timer = null;
+  const finish = (result) => {
+    if (done) return;
+    done = true;
+    if (timer !== null) clearTimeout(timer);
+    if (!result.ok && byName.get(key) === promise) byName.delete(key);
+    resolveResult(result);
+  };
+  timer = setTimeout(() => finish(failure('timeout', 'timeout')), timeoutOf(timeoutMs));
+  try {
+    Promise.resolve(w.claude.use(name)).then(
+      (value) => finish(value === undefined || value === null ? failure('absent') : { ok: true, value }),
+      (e) => finish(failure('rejected', codeOf(e))),
+    );
+  } catch (e) {
+    finish(failure('rejected', codeOf(e)));
+  }
   return promise;
+}
+
+/**
+ * Resolves a capability namespace (db, user, sample, dictation, downloads, ...) or null on absence, rejection or
+ * timeout. Successes are memoized per name per window object; failures are not (the next call retries). Never throws.
+ * Use requestCapability() to learn why a capability is missing.
+ */
+function useCapability(name, opts) {
+  return requestCapability(name, opts).then((r) => (r.ok ? r.value : null));
 }
 
 const GENERIC_MESSAGE = 'حصلت مشكلة غير متوقعة مع Claude. جرّب تاني بعد شوية.';
@@ -2214,7 +2246,7 @@ const MESSAGES = {
   aborted: 'العملية اتقطعت بسبب تعديل متزامن. جرّب تاني.',
   deadline_exceeded: 'الطلب أخد وقت أطول من اللازم. جرّب تاني.',
   failed_precondition: 'الحالة الحالية للبيانات مش بتسمح بالعملية دي.',
-  offline: 'مفيش اتصال بالإنترنت. هتتحفظ بياناتك أول ما الاتصال يرجع.',
+  offline: 'مفيش اتصال بالإنترنت دلوقتي. خلّي الصفحة مفتوحة وجرّب تاني لما الاتصال يرجع.',
   network: 'مشكلة في الاتصال. اتأكد من الإنترنت وجرّب تاني.',
   timeout: 'الطلب أخد وقت أطول من اللازم. جرّب تاني.',
   // sample
@@ -2235,38 +2267,51 @@ const MESSAGES = {
   // downloads
   download_failed: 'التنزيل فشل. جرّب تاني.',
   downloads_unavailable: 'التنزيل مش متاح هنا. جرّب تفتح الصفحة من Claude.',
+  download_not_granted: 'ميزان محتاج إذن عشان ينزّل الملف. وافق على الإذن وجرّب تاني.',
   invalid_filename: 'اسم الملف مش صالح.',
   invalid_data: 'بيانات الملف مش صالحة.',
 };
 
+const hasMessage = (key) => typeof key === 'string' && Object.prototype.hasOwnProperty.call(MESSAGES, key);
+
 /** Arabic sentence for a Claude runtime error code (or an error-like object with `.code`). */
 function claudeErrorMessage(code) {
   let key = code;
-  if (key && typeof key === 'object') key = key.code;
-  if (typeof key !== 'string') return GENERIC_MESSAGE;
-  return Object.prototype.hasOwnProperty.call(MESSAGES, key) ? MESSAGES[key] : GENERIC_MESSAGE;
+  if (key && typeof key === 'object') key = codeOf(key);
+  return hasMessage(key) ? MESSAGES[key] : GENERIC_MESSAGE;
 }
 
 /** Codes that have a dedicated Arabic message (exported for tests and callers). */
 const CLAUDE_ERROR_CODES = Object.keys(MESSAGES);
 
+// Downloads speak about the file, not about "your data": a refused permission gets its own sentence.
+function downloadMessage(code, fallback) {
+  if (code === 'not_granted' || code === 'permission_denied' || code === 'refused') return MESSAGES.download_not_granted;
+  return hasMessage(code) ? MESSAGES[code] : MESSAGES[fallback];
+}
+
 /**
  * Saves a file through the `downloads` capability. Only call it from an explicit user click.
- * Returns { ok: true } or { ok: false, error } (Arabic). Never throws.
+ * Returns { ok: true } or { ok: false, error } (Arabic). Never throws, whatever the arguments.
  */
-async function saveDownload({ filename, data } = {}, { win, timeoutMs } = {}) {
+async function saveDownload(file, opts) {
   try {
-    const downloads = await useCapability('downloads', { win, timeoutMs });
-    if (!downloads || typeof downloads.save !== 'function') {
-      return { ok: false, error: claudeErrorMessage('downloads_unavailable') };
+    const { filename, data } = file || {};
+    const { win, timeoutMs } = opts || {};
+    const res = await requestCapability('downloads', { win, timeoutMs });
+    if (!res.ok) {
+      if (res.reason === 'absent') return { ok: false, error: MESSAGES.downloads_unavailable };
+      return { ok: false, error: downloadMessage(res.code, res.reason === 'timeout' ? 'timeout' : 'download_failed') };
     }
+    const downloads = res.value;
+    if (!downloads || typeof downloads.save !== 'function') return { ok: false, error: MESSAGES.downloads_unavailable };
     await downloads.save({ filename, data });
     return { ok: true };
   } catch (e) {
-    return { ok: false, error: claudeErrorMessage(e && e.code) };
+    return { ok: false, error: downloadMessage(codeOf(e), 'download_failed') };
   }
 }
-return { isClaudeHost, useCapability, claudeErrorMessage, CLAUDE_ERROR_CODES, saveDownload };
+return { isClaudeHost, requestCapability, useCapability, claudeErrorMessage, CLAUDE_ERROR_CODES, saveDownload };
 })();
 // ---- src/core/constants.js
 __m["src/core/constants.js"] = (function () {
