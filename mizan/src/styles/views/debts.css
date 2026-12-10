@@ -1,5 +1,8 @@
 /* Styles for the debts screen (and its forms). */
 .debts-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); align-items: start; }
+/* The selected tab's content (its tab panel) keeps the page's spacing between its cards. */
+.debts-panel { display: flex; flex-direction: column; gap: inherit; min-width: 0; }
+.debts-panel > * { min-width: 0; }
 .debts-totals-row { display: flex; flex-wrap: wrap; gap: var(--space-5); align-items: flex-end; }
 .debts-card { display: grid; gap: var(--space-3); align-content: start; }
 .debts-card.is-closed { opacity: 0.8; }
@@ -48,8 +51,8 @@
 }
 .debt-inst-summary { margin: 0; }
 .debt-inst-summary.is-bad { color: var(--danger); }
-.debt-inst-summary.is-warn { color: var(--warning); }
-.debt-inst-summary.is-ok { color: var(--success); }
+.debt-inst-summary.is-warn { color: var(--warning-fg); } /* on --surface-2: 6.4:1 (--warning: 4.5:1) */
+.debt-inst-summary.is-ok { color: var(--success-fg); } /* on --surface-2: 6.4:1 (--success: 4.49:1) */
 .debt-cash { display: grid; gap: var(--space-3); }
 .debt-kind-info, .debt-doc-note { margin: 0; line-height: 1.8; }
 .repay-summary { display: grid; gap: var(--space-1); padding: var(--space-3); background: var(--surface-2); border-radius: var(--radius); }

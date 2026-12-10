@@ -226,7 +226,9 @@ export function openZakatPayForm(ctx, { hawlKey, amount } = {}) {
   amountCtl.input.setAttribute('aria-describedby', [amountCtl.input.getAttribute('aria-describedby'), overdraw.id].filter(Boolean).join(' '));
   let balMemo = null;
 
-  const form = h('form.form.zk-form', { noValidate: true, onSubmit: (e) => { e.preventDefault(); save(); } },
+  // novalidate as an attribute (h() writes a noValidate prop as a no-validate attribute): else the browser's own checks
+  // (max, min, step) block the submit silently, before save() can show its Arabic message
+  const form = h('form.form.zk-form', { attrs: { novalidate: true }, onSubmit: (e) => { e.preventDefault(); save(); } },
     summary,
     field({ label: 'تدفع من حساب', control: accountSel, name: 'accountId', required: true }),
     amountField,
@@ -411,7 +413,7 @@ export function openZakatRateForm(ctx, { date, codes = [], skippable = false, on
     return { code, ctl, f: field({ label: `سعر ال${info.short} بالجنيه يوم ${fmtDate(date)}`, name: `rate_${code}`, control: ctl, hint, required: true }) };
   });
   const finish = (how) => { result = how; modal.close(); };
-  const form = h('form.form.zk-form', { noValidate: true, onSubmit: (e) => { e.preventDefault(); save(); } },
+  const form = h('form.form.zk-form', { attrs: { novalidate: true }, onSubmit: (e) => { e.preventDefault(); save(); } },
     alertBox({
       tone: 'info', title: 'الزكاة بتتقيّم بسعر يومها',
       message: `الفلوس اللي بعملة تانية بتتحسب بسعر الصرف في يوم تمام الحول (${fmtDate(date)}). اكتب السعر في اليوم ده عشان النصاب والزكاة يتحسبوا صح.`,
@@ -479,7 +481,7 @@ export function openHawlForm(ctx) {
     suggestBox.append(h('p.field-hint', 'مفيش اقتراح دلوقتي: يا إما سعر المعدن مش مسجل، يا إما صافي أموالك الزكوية لسه أقل من النصاب. اكتب التاريخ اللي وصلت فيه للنصاب لو بتعرفه.'));
   }
 
-  const form = h('form.form.zk-form', { noValidate: true, onSubmit: (e) => { e.preventDefault(); save(); } },
+  const form = h('form.form.zk-form', { attrs: { novalidate: true }, onSubmit: (e) => { e.preventDefault(); save(); } },
     suggestBox,
     field({
       label: 'بداية الحول', control: dateCtl, name: 'hawlStartDate', required: true,

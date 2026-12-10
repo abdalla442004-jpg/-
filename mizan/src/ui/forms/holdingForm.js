@@ -211,7 +211,9 @@ export function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
 
   const changeBtn = h('button.btn.btn-ghost.btn-sm', { type: 'button', onClick: () => { picked = false; paint(); } }, 'تغيير النوع');
   const chooseTitle = h('h3.hf-section.hf-pick-title', 'اختار نوع الاستثمار');
-  const form = h('form.form.hf-form', { noValidate: true, onSubmit: (e) => { e.preventDefault(); save(); } },
+  // novalidate as an attribute (h() writes a noValidate prop as a no-validate attribute): else the browser's own checks
+  // (max, min, step) block the submit silently, before save() can show its Arabic message
+  const form = h('form.form.hf-form', { attrs: { novalidate: true }, onSubmit: (e) => { e.preventDefault(); save(); } },
     chooseTitle, picker, summary, conditions, detailsBox);
 
   // ----- behaviour ---------------------------------------------------------------------------

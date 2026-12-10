@@ -4,6 +4,7 @@ import { date, digitize, money, pct } from '../format.js';
 import {
   pageHeader, card, badge, button, iconButton, emptyState, alertBox, progressBar, ring, amountText, kv,
 } from '../components/widgets.js';
+import { undoAction } from '../components/toast.js';
 import { openGoalForm, openLinkToGoalForm } from '../forms/goalForm.js';
 import { ACCOUNT_TYPES, ASSET_CLASSES } from '../../core/constants.js';
 import { convert } from '../../core/fx.js';
@@ -35,7 +36,8 @@ function monthsText(m) {
   const years = Math.floor(total / 12);
   const months = total % 12;
   const mTxt = (n) => (n === 1 ? 'شهر' : n === 2 ? 'شهرين' : n <= 10 ? `${digitize(String(n))} شهور` : `${digitize(String(n))} شهر`);
-  const yTxt = (n) => (n === 1 ? 'سنة' : n === 2 ? 'سنتين' : `${digitize(String(n))} سنين`);
+  // Arabic counting, like the months: "٣ سنين" up to ten, then "١٥ سنة" (never "١٥ سنين").
+  const yTxt = (n) => (n === 1 ? 'سنة' : n === 2 ? 'سنتين' : n <= 10 ? `${digitize(String(n))} سنين` : `${digitize(String(n))} سنة`);
   if (!years) return mTxt(months);
   return months ? `${yTxt(years)} و${mTxt(months)}` : yTxt(years);
 }
@@ -74,7 +76,8 @@ function goalCard(ctx, it) {
     if (!ok) return;
     const res = ctx.dispatch({ type: 'goal/delete', id: g.id });
     if (!res.ok) { ctx.toast(res.error, { type: 'danger' }); return; }
-    ctx.toast('اتحذف', { action: { label: 'تراجع', onClick: () => ctx.store.undo() } });
+    // Right after the dispatch: brings the goal (and its links) back only while nothing else changed since.
+    ctx.toast('اتحذف الهدف', { action: undoAction(ctx.store) });
   };
 
   return h('article.card.goals-card', { dataset: { goal: g.id } },

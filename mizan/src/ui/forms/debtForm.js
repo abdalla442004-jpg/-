@@ -6,6 +6,7 @@ import {
   field, input, textarea, amountInput, currencySelect, dateInput, segmented, select, toggle, readForm, setErrors, formActions,
 } from '../components/form.js';
 import { openModal } from '../components/modal.js';
+import { undoAction } from '../components/toast.js';
 import { accountBalances } from '../../domain/ledger.js';
 import { buildInstallments } from '../../domain/debts.js';
 import { normalizeDigits } from '../../core/money.js';
@@ -179,7 +180,9 @@ export function openDebtForm(ctx, { debt, direction } = {}) {
     collectibleField,
     editing ? null : h('div.debt-cash', cashToggle, accountSlot),
     field({ label: 'ملاحظات', name: 'notes', control: notesEl }),
-    h('p.small.muted.debt-doc-note', `اتوثيق الدين بالكتابة سنّة: ﴿إِذَا تَدَايَنتُم بِدَيْنٍ إِلَىٰ أَجَلٍ مُّسَمًّى فَاكْتُبُوهُ﴾ (البقرة ${digitize('282')}).`),
+    // Documenting debts is one of Mizan's own rules (sharia-methodology §13): Mizan encourages it and quotes the verse,
+    // and gives it no ruling of its own (no "سنّة" or "واجب": no verified page states the scholars' positions).
+    h('p.small.muted.debt-doc-note', `ميزان بيشجعك توثّق الدين بالكتابة، زي ما جه في القرآن: ﴿إِذَا تَدَايَنتُم بِدَيْنٍ إِلَىٰ أَجَلٍ مُّسَمًّى فَاكْتُبُوهُ﴾ (البقرة: ${digitize('282')}).`),
     formActions({ submitLabel: editing ? 'حفظ التعديل' : 'إضافة الدين', onCancel: () => modal.close() }));
 
   function submit() {
@@ -290,8 +293,9 @@ export function openRepayForm(ctx, debtArg) {
       setErrors(form, { [['amount', 'accountId', 'date'].includes(res.field) ? res.field : 'amount']: res.error });
       return;
     }
+    const undo = undoAction(ctx.store); // right after the dispatch: it undoes only while nothing else changed since
     modal.close();
-    ctx.toast(collecting ? 'اتسجّل التحصيل' : 'اتسجّل السداد', { type: 'success', action: { label: 'تراجع', onClick: () => ctx.store.undo() } });
+    ctx.toast(collecting ? 'اتسجّل التحصيل' : 'اتسجّل السداد', { type: 'success', action: undo });
   }
 
   clearErrorsOnInput(form);

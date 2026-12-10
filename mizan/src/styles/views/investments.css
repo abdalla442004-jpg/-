@@ -147,3 +147,7 @@
   }
   .inv-row .list-chev { position: absolute; display: none; }
 }
+/* The metal card's action names what it updates ('تحديث أسعار الذهب والفضة'): when the title and the button do not fit
+   on one line the button takes its own line under the title, instead of squeezing the title into a narrow column */
+.inv-metals > .card-head { flex-wrap: wrap; row-gap: var(--space-2); }
+.inv-metals > .card-head > .card-titles { flex: 1 1 9rem; }

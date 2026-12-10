@@ -161,7 +161,9 @@ export function openInvestTxForm(ctx, { holdingId, type = 'buy', tx, prefill = {
   const fDate = field({ label: 'التاريخ', control: dateCtl, name: 'date', required: true });
   const fNote = field({ label: 'ملاحظة', control: noteCtl, name: 'note' });
 
-  const form = h('form.form.inv-form', { noValidate: true, onSubmit: (e) => { e.preventDefault(); save(); } },
+  // novalidate as an attribute (h() writes a noValidate prop as a no-validate attribute): else the browser's own checks
+  // (max, min, step) block the submit silently, before save() can show its Arabic message
+  const form = h('form.form.inv-form', { attrs: { novalidate: true }, onSubmit: (e) => { e.preventDefault(); save(); } },
     h('div.inv-holding-head', h('strong', holding.name), h('span.muted.small', ` · ${currencyName(cur)}`)),
     typeSeg ? field({ label: 'نوع العملية', control: typeSeg, name: 'type' }) : null,
     fAmount, fQty, info, noAccounts, fAccount, fDate, fNote);
@@ -356,7 +358,7 @@ export function openPriceForm(ctx, holdingArg) {
     ? `القيمة الحالية بعد الأرباح المضافة. المسجل عندك ${fmtQty(quantity, uLabel)}.`
     : lastPrice ? `آخر سعر مسجل ${money(Math.round(lastPrice), { currency: cur })}${holding.priceDate ? ` بتاريخ ${fmtDate(holding.priceDate)}` : ''}.` : 'لسه مفيش سعر مسجل: القيمة الحالية بتتحسب بالتكلفة.';
   const info = h('p.inv-info-line.muted', { attrs: { 'aria-live': 'polite' } });
-  const form = h('form.form.inv-form', { noValidate: true, onSubmit: (e) => { e.preventDefault(); save(); } },
+  const form = h('form.form.inv-form', { attrs: { novalidate: true }, onSubmit: (e) => { e.preventDefault(); save(); } },
     field({
       label: moneyUnit ? 'القيمة الحالية الإجمالية' : `السعر الجديد للـ${uLabel}`, control: amountCtl, name: 'price', required: true, hint,
     }),
@@ -400,11 +402,26 @@ const METALS = [
   { key: 'silver', label: 'الفضة (نقية)' },
 ];
 
+/** The metal prices a zakat valued on `day` uses: the nisab basis (`basis`) and those of the investments held then. */
+function metalsInUse(state, day) {
+  const basis = state.settings?.nisabBasis === 'silver' ? 'silver' : 'gold24';
+  const inUse = new Set([basis]);
+  const positions = holdingPositions(state, day);
+  for (const holding of state.holdings || []) {
+    const metal = PRICE_SOURCES[holding.priceSource]?.metal;
+    if (metal && positions[holding.id]?.quantity > 0) inUse.add(metal);
+  }
+  return { basis, inUse };
+}
+
 /**
  * openMetalPricesForm(ctx, { date }): prices per gram typed by the user (the app is offline). `date` (ISO, not after
  * today; default today) is the day the prices are for: the zakat screen passes the day the hawl completed, whose
  * price the zakat is valued at (SPEC §6.2). The day in the form is saved as metalPricesUpdatedAt with the prices
- * typed; a currency switch alone converts the saved prices and keeps their date (settings/update).
+ * typed; a currency switch alone converts the saved prices and keeps their date (settings/update). For a past day the
+ * saved prices are not of (given, or picked in the form) the fields are empty, the saved prices as placeholders: a
+ * saved price is never recorded as that day's unless it is typed again. As every price carries that one date, the
+ * prices the nisab or a held investment is valued at must then all be typed (one left empty would be dated that day).
  */
 export function openMetalPricesForm(ctx, { date } = {}) {
   const settings = ctx.store.getState().settings;
@@ -412,27 +429,42 @@ export function openMetalPricesForm(ctx, { date } = {}) {
   const savedCur = isCurrencyCode(settings.metalPricesCurrency) ? settings.metalPricesCurrency : 'EGP';
   const savedValue = (k) => (prices[k] > 0 ? Math.round(prices[k]) : undefined);
   const day = isValidISO(date) && date < ctx.today ? date : ctx.today;
+  const updated = String(settings.metalPricesUpdatedAt || '').slice(0, 10);
+  // a past day the saved prices are not of (the day the hawl completed): prefilled, today's prices would read as that
+  // day's and one click would record them so, hiding the stale-price warning
+  const hasSaved = METALS.some((m) => savedValue(m.key));
+  const isBlankDay = (d) => hasSaved && isValidISO(d) && d < ctx.today && d !== updated;
+  let blank = isBlankDay(day);
   const ctls = {};
-  // After a currency switch the fields are emptied: only a price typed in the new currency is sent, and settings/update
-  // converts every saved price left empty at today's rate, so an old number is never stored as the new currency. The
-  // placeholder shows what an empty field becomes. Switching back to the saved currency restores the saved prices.
+  // An empty field keeps its saved price and only a price typed is sent: after a currency switch (settings/update
+  // converts every saved price left empty at today's rate, so an old number is never stored as the new currency) and
+  // on a blank day. The placeholder shows what an empty field stays or becomes. Back on the saved currency and a day
+  // that is not blank, the fields not typed show the saved prices again.
   const typed = new Set();
+  const placeholderFor = (k, c) => {
+    const est = c === savedCur ? (blank ? prices[k] : null) : convertPrice(prices[k], savedCur, c, settings, ctx.today);
+    return est > 0 ? minorToInput(Math.round(est)) : '0';
+  };
+  function paintPrices() {
+    const c = curSel.value;
+    for (const m of METALS) {
+      if (typed.has(m.key)) continue;
+      ctls[m.key].setValue(c === savedCur && !blank ? savedValue(m.key) : null);
+      ctls[m.key].input.placeholder = placeholderFor(m.key, c);
+    }
+    refresh();
+  }
   const curSel = currencySelect({
     name: 'currency', value: savedCur,
     onChange: (c) => {
       typed.clear();
-      for (const m of METALS) {
-        const ctl = ctls[m.key];
-        ctl.setCurrency(c);
-        ctl.setValue(c === savedCur ? savedValue(m.key) : null);
-        const est = c === savedCur ? null : convertPrice(prices[m.key], savedCur, c, settings, ctx.today);
-        ctl.input.placeholder = est > 0 ? minorToInput(Math.round(est)) : '0';
-      }
-      refresh();
+      for (const m of METALS) ctls[m.key].setCurrency(c);
+      paintPrices();
     },
   });
   for (const m of METALS) {
-    ctls[m.key] = amountInput({ name: m.key, currency: savedCur, value: savedValue(m.key), autofocus: m.key === 'gold24' });
+    ctls[m.key] = amountInput({ name: m.key, currency: savedCur, value: blank ? undefined : savedValue(m.key), autofocus: m.key === 'gold24' });
+    if (blank) ctls[m.key].input.placeholder = placeholderFor(m.key, savedCur);
     ctls[m.key].input.addEventListener('input', () => typed.add(m.key));
   }
   const fillBtn = button('', { variant: 'soft', size: 'sm', cls: 'inv-fill-btn', onClick: () => {
@@ -447,7 +479,6 @@ export function openMetalPricesForm(ctx, { date } = {}) {
   const fillBox = h('div.inv-fill-box', { hidden: true },
     h('p.field-hint', digitize('سعر عيار 21 = سعر 24 × 21 ÷ 24، وعيار 18 = سعر 24 × 18 ÷ 24. تقدر تعدّلهم بعدها لو سعر السوق مختلف.')), fillBtn);
 
-  const updated = String(settings.metalPricesUpdatedAt || '').slice(0, 10);
   const age = isValidISO(updated) ? diffDays(updated, ctx.today) : null;
   const status = alertBox({
     tone: age === null ? 'warning' : age > STALE_METAL_DAYS ? 'warning' : 'info',
@@ -456,16 +487,36 @@ export function openMetalPricesForm(ctx, { date } = {}) {
       ? 'ميزان شغال بدون إنترنت، فالأسعار بتتكتب من عندك. ابحث عن سعر الجرام النهاردة من تاجر أو موقع أسعار الذهب واكتبه هنا.'
       : `آخر تحديث ${fmtDate(updated)} (${relative(updated, ctx.today)}). ميزان شغال بدون إنترنت، فالأسعار بتتكتب من عندك.`,
   });
-  // opened for a past day (the day the hawl completed): the prices typed are recorded as that day's
-  const dayNote = day < ctx.today ? alertBox({
-    tone: 'info', title: `أسعار يوم ${fmtDate(day)}`,
-    message: 'اكتب سعر الجرام في اليوم ده. ولو السعر اللي معاك من يوم تاني، غيّر «تاريخ السعر» تحت عشان يتسجل بتاريخه الصح.',
-  }) : null;
+  // a past day (the day the hawl completed, or one picked): the prices typed are recorded as that day's
+  const dayNote = h('div.inv-day-note', { hidden: true });
+  function paintDayNote(d) {
+    const past = isValidISO(d) && d < ctx.today;
+    dayNote.hidden = !past;
+    dayNote.replaceChildren(...(past ? [alertBox({
+      tone: 'info', title: `أسعار يوم ${fmtDate(d)}`,
+      message: [
+        'اكتب سعر الجرام في اليوم ده. ولو السعر اللي معاك من يوم تاني، غيّر «تاريخ السعر» عشان يتسجل بتاريخه الصح.',
+        blank ? ' الأرقام الباهتة هي الأسعار المحفوظة ومش من اليوم ده: اكتب سعر اليوم ده لكل عيار بيتحسب بيه النصاب أو استثمار عندك.' : '',
+      ].join(''),
+    })] : []));
+  }
   const currencyNote = h('p.field-hint.inv-cur-note', { hidden: true });
-  const dateCtl = dateInput({ name: 'metalPricesUpdatedAt', value: day, max: ctx.today });
+  const dateCtl = dateInput({
+    name: 'metalPricesUpdatedAt', value: day, max: ctx.today,
+    onChange: (d) => {
+      const b = isBlankDay(d);
+      if (b !== blank) { blank = b; paintPrices(); }
+      paintDayNote(d);
+    },
+  });
+  paintDayNote(day);
 
-  const form = h('form.form.inv-form', { noValidate: true, onSubmit: (e) => { e.preventDefault(); save(); } },
+  const form = h('form.form.inv-form', { attrs: { novalidate: true }, onSubmit: (e) => { e.preventDefault(); save(); } },
     status,
+    field({
+      label: 'تاريخ السعر', control: dateCtl, name: 'metalPricesUpdatedAt',
+      hint: 'اليوم اللي الأسعار دي بتاعته. ميزان بيحسب الزكاة بسعر يوم تمام الحول، فلو بتسجّل سعر اليوم ده اختار تاريخه.',
+    }),
     dayNote,
     field({ label: 'عملة الأسعار', control: curSel, name: 'currency', hint: 'سعر الجرام بالعملة دي. الاستثمارات بعملة تانية بتتحول بسعر الصرف.' }),
     currencyNote,
@@ -473,11 +524,7 @@ export function openMetalPricesForm(ctx, { date } = {}) {
     fillBox,
     field({ label: digitize('عيار 21 (للجرام)'), control: ctls.gold21, name: 'gold21' }),
     field({ label: digitize('عيار 18 (للجرام)'), control: ctls.gold18, name: 'gold18' }),
-    field({ label: 'الفضة (للجرام)', control: ctls.silver, name: 'silver', hint: digitize(`لو بتحسب النصاب بالفضة (${NISAB_SILVER_GRAMS} جرام) اكتب سعر الجرام النقي.`) }),
-    field({
-      label: 'تاريخ السعر', control: dateCtl, name: 'metalPricesUpdatedAt',
-      hint: 'اليوم اللي الأسعار دي بتاعته. ميزان بيحسب الزكاة بسعر يوم تمام الحول، فلو بتسجّل سعر اليوم ده اختار تاريخه.',
-    }));
+    field({ label: 'الفضة (للجرام)', control: ctls.silver, name: 'silver', hint: digitize(`لو بتحسب النصاب بالفضة (${NISAB_SILVER_GRAMS} جرام) اكتب سعر الجرام النقي.`) }));
 
   function refresh() {
     const g24 = ctls.gold24.getValue();
@@ -506,13 +553,27 @@ export function openMetalPricesForm(ctx, { date } = {}) {
     const changedCur = v.currency !== savedCur;
     const patchPrices = {};
     for (const m of METALS) {
-      if (changedCur && !typed.has(m.key)) continue; // left to settings/update, which converts the saved price
+      // left empty: settings/update keeps the saved price (converted, after a currency switch)
+      if ((changedCur || blank) && !typed.has(m.key)) continue;
       if (v[m.key]) patchPrices[m.key] = v[m.key];
     }
     const converts = changedCur && METALS.some((m) => prices[m.key] > 0);
     if (!Object.values(patchPrices).some((x) => x > 0) && !converts) {
       setErrors(form, { gold24: 'اكتب سعر واحد على الأقل' });
       return;
+    }
+    if (blank && Object.keys(patchPrices).length) {
+      // a saved price left empty keeps its number but would be dated that day (one date for every price): refused for
+      // the prices the nisab or a held investment is valued at, whose zakat would use another day's price unwarned
+      const { basis, inUse } = metalsInUse(ctx.store.getState(), pricesDay);
+      for (const m of METALS) {
+        if (inUse.has(m.key) && savedValue(m.key) && !(patchPrices[m.key] > 0)) {
+          errs[m.key] = m.key === basis
+            ? 'اكتب سعر اليوم ده هنا كمان: النصاب بيتحسب منه، والسعر المحفوظ مش من اليوم ده.'
+            : 'اكتب سعر اليوم ده هنا كمان: استثمار عندك بيتحسب بيه، والسعر المحفوظ مش من اليوم ده.';
+        }
+      }
+      if (Object.keys(errs).length) { setErrors(form, errs); return; }
     }
     const patch = {};
     if (Object.keys(patchPrices).length) {

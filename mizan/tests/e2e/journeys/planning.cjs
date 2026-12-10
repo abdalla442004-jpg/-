@@ -17,6 +17,55 @@ async function noOverflow(page, assert, where) {
   assert.ok(w <= 1, `${where}: horizontal overflow ${w}px`);
 }
 
+/** Clicks «تراجع» on the newest toast that contains `text` (an older toast may still show its own undo). */
+async function undoFromToast(page, h, text) {
+  await page.locator('.toast', { hasText: text }).last().getByRole('button', { name: 'تراجع' }).click();
+  await h.settle(150);
+}
+
+/**
+ * After a later change, «تراجع» on the newest toast with `text` must be refused with a new warning: an older warning
+ * still on screen is closed first, so it cannot stand in for the one this undo must show.
+ */
+async function expectLateUndoRefused(page, h, text) {
+  // Closed in the page in one go: a toast that leaves by itself meanwhile must not stall a Playwright click.
+  await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => {
+    if (t.textContent.includes('مقدرناش نتراجع')) t.querySelector('.toast-close').click();
+  }));
+  await page.locator('.toast', { hasText: 'مقدرناش نتراجع' }).first().waitFor({ state: 'detached', timeout: 3000 });
+  await undoFromToast(page, h, text);
+  await h.expectToast('مقدرناش نتراجع');
+}
+
+/** The debts tabs: a named tab list whose selected tab controls the panel that holds the tab's content. */
+async function debtTabs(page) {
+  return page.evaluate(() => {
+    const list = document.querySelector('main#main [role="tablist"]');
+    const tab = list && list.querySelector('[role="tab"][aria-selected="true"]');
+    const panel = tab && document.getElementById(tab.getAttribute('aria-controls'));
+    return {
+      role: list && list.getAttribute('role'),
+      label: list && list.getAttribute('aria-label'),
+      tabId: tab && tab.id,
+      tabText: tab && tab.querySelector('.tab-label').textContent,
+      panelRole: panel && panel.getAttribute('role'),
+      labelledBy: panel && panel.getAttribute('aria-labelledby'),
+      totals: !!(panel && panel.querySelector('.debts-totals')),
+      cards: panel ? panel.querySelectorAll('.debts-card').length : 0,
+      empty: !!(panel && panel.querySelector('.empty-state')),
+    };
+  });
+}
+
+function assertDebtTabs(assert, t, tabText) {
+  assert.equal(t.role, 'tablist', `debts tabs: ${JSON.stringify(t)}`);
+  assert.equal(t.label, 'أنواع الديون', 'the debts tab list is named');
+  assert.equal(t.tabText, tabText, 'the selected tab');
+  assert.equal(t.panelRole, 'tabpanel', `the selected tab controls a tab panel: ${JSON.stringify(t)}`);
+  assert.ok(t.tabId && t.labelledBy === t.tabId, `the panel is labelled by the selected tab: ${JSON.stringify(t)}`);
+  assert.ok(t.totals, 'the totals of the tab are inside its panel');
+}
+
 async function goals({ page, h, assert, shotsDir }) {
   await h.goto('goals');
   await h.expectText('لسه مفيش أهداف');
@@ -65,15 +114,35 @@ async function goals({ page, h, assert, shotsDir }) {
   await clickSel(page, h, '[aria-label="حذف هدف عمرة"]');
   await h.expectText('حذف الهدف');
   await h.click('احذف');
-  await h.expectToast('اتحذف');
+  await h.expectToast('اتحذف الهدف');
   st = await h.state();
   assert.equal(st.goals.length, 0);
   assert.equal(st.accounts[0].goalId, null);
-  await h.click('تراجع');
-  await h.settle(150);
+  await undoFromToast(page, h, 'اتحذف الهدف');
   st = await h.state();
   assert.equal(st.goals.length, 1, 'undo restores the goal');
   assert.equal(st.accounts[0].goalId, st.goals[0].id, 'undo restores the link');
+
+  // The undo is guarded: once something else changed after the deletion, it warns and changes nothing (a blind
+  // undo would take back the later change instead and leave the goal deleted).
+  await clickSel(page, h, '[aria-label="حذف هدف عمرة"]');
+  await h.click('احذف');
+  await h.expectToast('اتحذف الهدف');
+  await h.dispatch({ type: 'goal/add', goal: { name: 'جواز سفر', targetAmount: 300000 } });
+  await expectLateUndoRefused(page, h, 'اتحذف الهدف');
+  st = await h.state();
+  assert.deepEqual(st.goals.map((g) => g.name), ['جواز سفر'], 'a late undo keeps the later change and does not bring the goal back');
+
+  // Long horizons are counted the Arabic way: "15 سنة", never "15 سنين" (3 to 10 take the plural).
+  const far = await page.evaluate(() => {
+    const d = new Date();
+    return `${d.getFullYear() + 15}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(Math.min(d.getDate(), 28)).padStart(2, '0')}`;
+  });
+  await h.dispatch({ type: 'goal/update', id: st.goals[0].id, patch: { targetDate: far } });
+  await h.settle();
+  const goalsText = await h.mainText();
+  assert.match(goalsText, /\(15 سنة(?: و[^)]*)?\)/, 'fifteen years left reads "15 سنة"');
+  assert.doesNotMatch(goalsText, /15 سنين/);
   await noOverflow(page, assert, 'goals');
 }
 
@@ -97,8 +166,24 @@ async function budget({ page, h, assert }) {
   // Spending shows in the row and the totals.
   await h.dispatch({ type: 'account/add', account: { name: 'كاش', type: 'cash', openingBalance: 1000000 } });
   st = await h.state();
-  await h.dispatch({ type: 'tx/add', tx: { type: 'expense', amount: 260000, accountId: st.accounts.at(-1).id, categoryId: EXPENSE, date: new Date().toISOString().slice(0, 10) } });
+  const cashId = st.accounts.at(-1).id;
+  const today = new Date().toISOString().slice(0, 10);
+  await h.dispatch({ type: 'tx/add', tx: { type: 'expense', amount: 260000, accountId: cashId, categoryId: EXPENSE, date: today } });
   await h.expectText('قربت تخلص');
+  // Days left in the month are counted in Arabic ("يوم واحد", "يومين", "5 أيام", "22 يوم").
+  const left = await page.evaluate(() => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate() - d.getDate() + 1; });
+  const leftText = left === 1 ? 'يوم واحد' : left === 2 ? 'يومين' : `${left} ${left <= 10 ? 'أيام' : 'يوم'}`;
+  assert.equal((await page.locator('.budget-stat', { hasText: 'فاضل في الشهر' }).locator('.budget-stat-value').innerText()).trim(), leftText);
+  // Over the limit in one category, then in two: the alert counts them in Arabic, never "1 تصنيف" or "2 تصنيفين".
+  await h.dispatch({ type: 'tx/add', tx: { type: 'expense', amount: 50000, accountId: cashId, categoryId: EXPENSE, date: today } });
+  await h.expectText('عدّيت الحد في تصنيف واحد');
+  await h.dispatch({ type: 'budget/set', month: 'default', categoryId: 'exp_transport', amount: 10000 });
+  await h.dispatch({ type: 'tx/add', tx: { type: 'expense', amount: 15000, accountId: cashId, categoryId: 'exp_transport', date: today } });
+  await h.expectText('عدّيت الحد في تصنيفين');
+  const overText = await h.mainText();
+  assert.ok(!overText.includes('1 تصنيف') && !overText.includes('2 تصنيفين'), 'the over-limit title does not repeat the number');
+  await h.shot('budget-over.png');
+  await h.dispatch({ type: 'budget/set', month: 'default', categoryId: 'exp_transport', amount: null });
   // Inline edit of the limit.
   await clickSel(page, h, '[aria-label="تعديل ميزانية أكل وبقالة"]');
   await h.fill('budgetAmount', '5000');
@@ -114,8 +199,7 @@ async function budget({ page, h, assert }) {
   await h.expectToast('اتشالت الميزانية');
   st = await h.state();
   assert.equal(st.budgets.default?.[EXPENSE], undefined);
-  await h.click('تراجع');
-  await h.settle(150);
+  await undoFromToast(page, h, 'اتشالت الميزانية');
   st = await h.state();
   assert.equal(st.budgets.default[EXPENSE], 500000);
   // Previous month and copy of its overrides.
@@ -133,6 +217,9 @@ async function debts({ page, h, assert }) {
   await h.shot('debts-empty.png');
   await h.dispatch({ type: 'account/add', account: { name: 'الخزنة', type: 'cash', openingBalance: 500000 } });
   await h.click('سجّل أول دين');
+  // Writing debts down is Mizan's encouragement, with the verse; no ruling of its own ("سنّة").
+  await h.expectText('ميزان بيشجعك توثّق الدين بالكتابة');
+  assert.ok(!(await h.modal().innerText()).includes('سنّة'), 'the debt form note gives no ruling of its own');
   // Validation.
   await h.submit();
   await h.expectText('اكتب اسم الشخص');
@@ -159,6 +246,9 @@ async function debts({ page, h, assert }) {
   assert.equal(st.transactions.filter((t) => t.type === 'lend').length, 1);
   await h.expectText('أخويا محمد');
   await h.shot('debts-one.png');
+  // The two tabs are a named tab list, and the selected tab's content (totals, debts) is its tab panel.
+  assertDebtTabs(assert, await debtTabs(page), 'ليا عند الناس');
+  assert.equal((await debtTabs(page)).cards, 1, 'the debt card is inside the tab panel');
 
   // Repay: over the outstanding is refused in Arabic.
   await page.locator('.debts-card .btn', { hasText: 'تحصيل' }).first().click();
@@ -171,6 +261,21 @@ async function debts({ page, h, assert }) {
   await h.expectToast('اتسجّل التحصيل');
   st = await h.state();
   assert.equal(st.transactions.filter((t) => t.type === 'repay_in').length, 1);
+  // Its undo takes the repayment back.
+  await undoFromToast(page, h, 'اتسجّل التحصيل');
+  st = await h.state();
+  assert.equal(st.transactions.filter((t) => t.type === 'repay_in').length, 0, 'undo removes the repayment');
+  // Once something else changed, the undo warns and keeps the repayment (it would otherwise undo the other change).
+  await page.locator('.debts-card .btn', { hasText: 'تحصيل' }).first().click();
+  await h.settle(80);
+  await h.fill('amount', '250');
+  await h.submit();
+  await h.expectToast('اتسجّل التحصيل');
+  await h.dispatch({ type: 'budget/set', month: 'default', categoryId: 'exp_gifts', amount: 20000 });
+  await expectLateUndoRefused(page, h, 'اتسجّل التحصيل');
+  st = await h.state();
+  assert.equal(st.transactions.filter((t) => t.type === 'repay_in').length, 1, 'a late undo keeps the repayment');
+  assert.equal(st.budgets.default.exp_gifts, 20000, 'a late undo keeps the later change');
   await h.expectText('اتحصّل');
 
   // Details sheet with the schedule.
@@ -193,13 +298,15 @@ async function debts({ page, h, assert }) {
   await h.expectToast('اتقفل الدين');
   st = await h.state();
   assert.equal(st.debts[0].closed, true);
-  await h.click('تراجع');
-  await h.settle(150);
+  await undoFromToast(page, h, 'اتقفل الدين');
   st = await h.state();
   assert.equal(st.debts[0].closed, false);
 
   // A debt without transactions can be deleted, with undo (i_owe tab).
   await h.click('عليا للناس');
+  const owe = await debtTabs(page);
+  assertDebtTabs(assert, owe, 'عليا للناس');
+  assert.ok(owe.empty && owe.cards === 0, `the empty state of the tab is inside its panel: ${JSON.stringify(owe)}`);
   await h.click('سجّل دين');
   await h.fill('person', 'معرض الأجهزة');
   await h.fill('openingAmount', '4000');
@@ -209,13 +316,21 @@ async function debts({ page, h, assert }) {
   await h.expectToast('اتضاف الدين');
   await clickSel(page, h, '[aria-label="حذف دين معرض الأجهزة"]');
   await h.click('احذف');
-  await h.expectToast('اتحذف');
+  await h.expectToast('اتحذف الدين');
   st = await h.state();
   assert.equal(st.debts.length, 1);
-  await h.click('تراجع');
-  await h.settle(150);
+  await undoFromToast(page, h, 'اتحذف الدين');
   st = await h.state();
   assert.equal(st.debts.length, 2, 'undo restores the debt');
+  // Deleted again, then something else changes: the undo warns and the debt stays deleted.
+  await clickSel(page, h, '[aria-label="حذف دين معرض الأجهزة"]');
+  await h.click('احذف');
+  await h.expectToast('اتحذف الدين');
+  await h.dispatch({ type: 'budget/set', month: 'default', categoryId: 'exp_gifts', amount: 30000 });
+  await expectLateUndoRefused(page, h, 'اتحذف الدين');
+  st = await h.state();
+  assert.deepEqual(st.debts.map((x) => x.person), ['أخويا محمد'], 'a late undo does not bring the debt back');
+  assert.equal(st.budgets.default.exp_gifts, 30000, 'a late undo keeps the later change');
   await noBadText(page, assert, 'debts');
   await noOverflow(page, assert, 'debts');
 }
@@ -256,6 +371,14 @@ async function saudi({ page, h, assert }) {
   assert.ok(options.length >= 1 && options.every((o) => o.includes('ر.س')), `repay accounts are riyal only: ${options.join('|')}`);
   await h.closeModal();
   await noBadText(page, assert, 'saudi');
+  // With the riyal as the base currency (and money in pounds too), the budget note names the riyal in full.
+  await h.dispatch({ type: 'account/add', account: { name: 'كاش مصر', type: 'cash', openingBalance: 100000, currency: 'EGP' } });
+  await h.dispatch({ type: 'settings/setBaseCurrency', currency: 'SAR' });
+  await h.dispatch({ type: 'budget/set', month: 'default', categoryId: EXPENSE, amount: 100000 });
+  await h.goto('budget');
+  assert.equal((await page.locator('.budget-fx-note').innerText()).trim(), 'الأرقام بالريال السعودي، وأي مصروف بعملة تانية بيتحوّل بسعر الصرف في يومه.');
+  await h.shot('budget-sar.png');
+  await noBadText(page, assert, 'saudi budget');
 }
 
 async function onDemo({ page, h, assert }) {
@@ -266,6 +389,11 @@ async function onDemo({ page, h, assert }) {
   await noBadText(page, assert, 'demo budget');
   await h.expectText('قاعدة 50/30/20'); // follows the digit setting (Latin by default), never hard-coded Arabic-Indic
   assert.ok(!/[\u0660-\u0669]/.test(await page.locator('main#main').innerText()), 'budget: no Arabic-Indic digits with Latin digits');
+  // The guide's shares use the app's percent format: "50%" with Latin digits (the Arabic sign goes with Arabic-Indic digits).
+  const shares = (await page.locator('.budget-guide-label').allInnerTexts()).join(' ');
+  assert.ok(shares.includes('50%') && shares.includes('30%') && shares.includes('20%') && !shares.includes('\u066a'), `guide shares: ${shares}`);
+  // The demo also has riyals: the note names the base currency in full ("بالجنيه المصري", never "بـج.م").
+  assert.equal((await page.locator('.budget-fx-note').innerText()).trim(), 'الأرقام بالجنيه المصري، وأي مصروف بعملة تانية بيتحوّل بسعر الصرف في يومه.');
   await h.shot('budget-demo.png');
   await clickSel(page, h, '[aria-label="تعديل ميزانية أكل وبقالة"]');
   await h.fill('budgetAmount', '7000');
@@ -276,9 +404,25 @@ async function onDemo({ page, h, assert }) {
   assert.equal(st.budgets[month]?.exp_food ?? st.budgets.default.exp_food, 700000, 'the month override (or default) holds the new limit');
   await h.click('اقترح ميزانية');
   await h.expectText('اقتراح ميزانية');
+  await h.expectText('مقرّب لأقرب 50 جنيه'); // the rounding step is in the base currency
   await h.shot('budget-suggest.png');
+  const beforeSuggest = (await h.state()).budgets;
   await h.click('طبّق الميزانية');
   await h.expectToast('الميزانية اتضبطت');
+  const suggested = (await h.state()).budgets;
+  assert.notDeepEqual(suggested.default, beforeSuggest.default, 'the suggestion changes the default budget');
+  // Its undo takes back every category it set (one step each), and nothing before them.
+  await undoFromToast(page, h, 'الميزانية اتضبطت');
+  assert.deepEqual((await h.state()).budgets, beforeSuggest, 'undo takes the whole suggestion back');
+  // Applied again, then another change: the undo warns and changes nothing (a blind undo of N steps would take back
+  // the later change and part of the suggestion).
+  await h.click('اقترح ميزانية');
+  await h.click('طبّق الميزانية');
+  await h.expectToast('الميزانية اتضبطت');
+  await h.dispatch({ type: 'budget/set', month: 'default', categoryId: 'exp_gifts', amount: 50000 });
+  await expectLateUndoRefused(page, h, 'الميزانية اتضبطت');
+  st = await h.state();
+  assert.deepEqual(st.budgets.default, { ...suggested.default, exp_gifts: 50000 }, 'a late undo keeps the suggestion and the later change');
 
   await h.goto('goals');
   await noBadText(page, assert, 'demo goals');

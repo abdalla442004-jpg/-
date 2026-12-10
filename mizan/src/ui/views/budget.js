@@ -1,20 +1,30 @@
 // الميزانية: monthly limits per category, daily allowance, suggestions, the 50/30/20 guide, copy of last month.
 import { h } from '../dom.js';
-import { currencySymbol, moneyPlain, monthLabel, pct, digitize } from '../format.js';
+import { moneyPlain, monthLabel, pct, digitize } from '../format.js';
 import {
   pageHeader, card, badge, button, iconButton, emptyState, alertBox, progressBar, ring, amountText, sectionTitle,
 } from '../components/widgets.js';
 import { amountInput, segmented, select, field, readForm, setErrors } from '../components/form.js';
 import { openModal } from '../components/modal.js';
+import { undoAction } from '../components/toast.js';
 import { icon } from '../icons.js';
 import { computeBudget, suggestBudget, rule503020 } from '../../domain/budget.js';
 import { monthlySummary } from '../../domain/ledger.js';
+import { investText } from '../../domain/investHelpers.js';
 import { addMonthKey, monthKey } from '../../core/dates.js';
+import { CURRENCIES } from '../../core/currencies.js';
 
 const STATUS = {
   ok: { label: 'تمام', tone: 'success' },
   warning: { label: 'قربت تخلص', tone: 'warning' },
   over: { label: 'عدّيت الحد', tone: 'danger' },
+};
+
+// Budgets are in the base currency; an expense in another currency is converted at the rate of its own date
+// (SPEC §13.1 flow rule, computeBudget). The currency is named in full: "بـج.م" would read as one word.
+const FX_NOTE = {
+  EGP: 'الأرقام بالجنيه المصري، وأي مصروف بعملة تانية بيتحوّل بسعر الصرف في يومه.',
+  SAR: 'الأرقام بالريال السعودي، وأي مصروف بعملة تانية بيتحوّل بسعر الصرف في يومه.',
 };
 
 const baseOf = (ctx) => ctx.state.settings?.currency || 'EGP';
@@ -50,11 +60,13 @@ function openSuggest(ctx) {
   const head = h('li.budget-sug-row.budget-sug-head', { role: 'presentation' },
     h('span.emoji'), h('span.budget-sug-name'),
     h('span.budget-sug-old', 'الحالية'), h('span.budget-sug-arrow'), h('span.budget-sug-new', 'المقترحة'));
+  // suggestBudget rounds to 50 units of the base currency (pounds or riyals).
+  const unit = (CURRENCIES[baseOf(ctx)] || CURRENCIES.EGP).short;
   openModal({
     title: 'اقتراح ميزانية',
     size: 'md',
     body: (close) => h('div.stack.budget-sug',
-      h('p.muted', `ده متوسط مصاريفك في آخر ${digitize('3')} شهور كاملة لكل تصنيف، مقرّب لأقرب ${digitize('50')} جنيه. هتتطبق كميزانية افتراضية لكل الشهور، وتقدر تعدّل أي رقم بعدها.`),
+      h('p.muted', `ده متوسط مصاريفك في آخر ${digitize('3')} شهور كاملة لكل تصنيف، مقرّب لأقرب ${digitize('50')} ${unit}. هتتطبق كميزانية افتراضية لكل الشهور، وتقدر تعدّل أي رقم بعدها.`),
       h('ul.budget-sug-list', head, rows),
       h('div.budget-sug-total', h('span', 'الإجمالي المقترح شهريًا'), amountText(total, { tone: 'neutral' })),
       h('div.form-actions',
@@ -66,13 +78,10 @@ function openSuggest(ctx) {
               if (!res.ok) { ctx.toast(res.error, { type: 'danger' }); break; }
               applied += 1;
             }
+            // Right after the dispatches: takes back these `applied` steps only while nothing else changed since.
+            const undo = applied ? undoAction(ctx.store, applied) : null;
             close();
-            if (applied) {
-              ctx.toast('الميزانية اتضبطت', {
-                type: 'success',
-                action: { label: 'تراجع', onClick: () => { for (let i = 0; i < applied; i += 1) ctx.store.undo(); } },
-              });
-            }
+            if (undo) ctx.toast('الميزانية اتضبطت', { type: 'success', action: undo });
           },
         }),
         button('مش دلوقتي', { variant: 'secondary', size: 'lg', onClick: () => close() }))),
@@ -99,6 +108,7 @@ function totalsCard(ctx, month, b) {
   const tone = t.pct > 100 ? 'danger' : t.pct >= 80 ? 'warning' : 'success';
   const base = baseOf(ctx);
   const multi = (ctx.state.accounts || []).some((a) => !a.archived && (a.currency ?? base) !== base);
+  const { count } = investText(ctx.state.settings); // "يوم واحد", "يومين", "٥ أيام", "٢٢ يوم"
   return card({
     cls: 'budget-totals',
     children: [
@@ -110,9 +120,9 @@ function totalsCard(ctx, month, b) {
           h('div.muted.small', 'صرفت ', amountText(t.spent, { tone: 'neutral' }), ' من ', amountText(t.budget, { tone: 'neutral' })))),
       h('div.budget-stats',
         stat('الميزانية', amountText(t.budget, { tone: 'neutral' })),
-        b.daysLeft > 0 ? stat('فاضل في الشهر', `${digitize(String(b.daysLeft))} يوم`) : stat('الشهر', 'خلص'),
+        b.daysLeft > 0 ? stat('فاضل في الشهر', count(b.daysLeft, ['يوم واحد', 'يومين', 'أيام', 'يوم'])) : stat('الشهر', 'خلص'),
         b.daysLeft > 0 ? stat('تصرف يوميًا', amountText(b.dailyAllowance, { tone: 'neutral' })) : stat('المصروف', amountText(t.spent, { tone: 'neutral' }))),
-      multi ? h('p.muted.small.budget-fx-note', 'الأرقام بـ', currencySymbol(base), ' والمصروفات بعملة تانية متحوّلة بسعر كل يوم.') : null,
+      multi ? h('p.muted.small.budget-fx-note', FX_NOTE[base] || FX_NOTE.EGP) : null,
     ],
   });
 }
@@ -148,9 +158,17 @@ function editor(ctx, month, cur, item) {
         for (const m of ['default', month]) {
           if (ctx.state.budgets?.[m]?.[id] !== undefined) prev.push(m);
         }
-        for (const m of prev) ctx.dispatch({ type: 'budget/set', month: m, categoryId: id, amount: null });
+        let removed = 0;
+        for (const m of prev) {
+          const res = ctx.dispatch({ type: 'budget/set', month: m, categoryId: id, amount: null });
+          if (!res.ok) { ctx.toast(res.error, { type: 'danger' }); break; }
+          removed += 1;
+        }
+        if (!removed) return; // the first removal failed: nothing changed, its error is shown and the editor stays open
+        // Right after the dispatches: takes back these `removed` steps only while nothing else changed since.
+        const undo = undoAction(ctx.store, removed);
         ctx.viewState.editing = null;
-        ctx.toast('اتشالت الميزانية', { action: { label: 'تراجع', onClick: () => { for (let i = 0; i < prev.length; i += 1) ctx.store.undo(); } } });
+        ctx.toast('اتشالت الميزانية', { action: undo });
       },
     })));
   return form;
@@ -244,7 +262,7 @@ function guideCard(ctx, month, summary) {
   for (const [id, v] of Object.entries(summary.byCategory)) { if (essential.has(id)) needs += v; else wants += v; }
   const saved = Math.max(0, income - summary.expenses);
   const col = (label, share, goal, actual, tone) => h('div.budget-guide-col',
-    h('div.budget-guide-label', label, h('span.muted.small', ` ${digitize(String(share))}٪`)),
+    h('div.budget-guide-label', label, h('span.muted.small', ` ${pct(share, 0)}`)), // "50%", or "٥٠٪" with Arabic-Indic digits
     h('div.budget-guide-goal', amountText(goal, { tone: 'neutral' })),
     h('div.small', { class: tone }, 'الفعلي: ', amountText(actual, { tone: 'neutral' })));
   return card({
@@ -282,7 +300,7 @@ export const view = {
         variant: 'secondary', icon: 'repeat', onClick: () => {
           const res = ctx.dispatch({ type: 'budget/copy', from: prev, to: month });
           if (!res.ok) ctx.toast(res.error, { type: 'danger' });
-          else ctx.toast('اتنسخت الميزانية', { type: 'success', action: { label: 'تراجع', onClick: () => ctx.store.undo() } });
+          else ctx.toast('اتنسخت الميزانية', { type: 'success', action: undoAction(ctx.store) }); // right after the dispatch
         },
       }) : null,
     ];
@@ -305,7 +323,9 @@ export const view = {
     const over = b.items.filter((i) => i.status === 'over').length;
     root.append(totalsCard(ctx, month, b));
     if (over) {
-      root.append(alertBox({ tone: 'warning', title: `عدّيت الحد في ${digitize(String(over))} ${over > 2 ? 'تصنيفات' : over === 2 ? 'تصنيفين' : 'تصنيف'}`, message: 'مفيش مشكلة، بس راجع المصاريف اللي جاية أو زوّد الحد لو الرقم كان غير واقعي.' }));
+      // Arabic counting: "تصنيف واحد", "تصنيفين", "٣ تصنيفات", "١١ تصنيف" (never "١ تصنيف" or "٢ تصنيفين").
+      const t = investText(ctx.state.settings);
+      root.append(alertBox({ tone: 'warning', title: `عدّيت الحد في ${t.count(over, ['تصنيف واحد', 'تصنيفين', 'تصنيفات', 'تصنيف'])}`, message: 'مفيش مشكلة، بس راجع المصاريف اللي جاية أو زوّد الحد لو الرقم كان غير واقعي.' }));
     }
     const sorted = [...b.items].sort((x, y) => y.pct - x.pct);
     root.append(

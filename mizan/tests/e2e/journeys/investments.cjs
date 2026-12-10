@@ -1,8 +1,9 @@
 // Investments + zakat journey: holding form (class cards, units, linked sources), buy/sell/profit, price, metal prices,
 // details sheet, delete + undo (holding and transaction), zakat hawl, payment (overdraft note), closing the hawl (its
 // warnings), purification, a Saudi-riyal case, zakat and purification owed in pounds and riyals (SPEC 13.4), closing
-// without a metal price and below the nisab, the prices' date and currency, a sale from the advice plan, the drift card,
-// and the same screens in fake-Claude mode.
+// without a metal price and below the nisab, the prices' date and currency, the prices of the day the hawl completed
+// (every price that day's zakat uses typed), a sale from the advice plan, the drift card, and the same screens in
+// fake-Claude mode.
 const SAR_NOTE = '// needs SPEC 13 domain';
 
 async function sarSupported(h) {
@@ -100,7 +101,18 @@ async function core({ page, h, assert }) {
   await h.click('تغيير النوع');
   await h.click('.hf-class[data-value="other"]');
   assert.equal(await h.modal().locator('.hf-prohibited li .source-links').count(), 3, 'margin, derivatives and deferred gold link their sources');
-  await closeTop(h);
+  // a zakatable share with a fraction is saved, and one over 100 gets the Arabic message (no silent browser check)
+  await h.click('تغيير النوع');
+  await h.click('.hf-class[data-value="business"]');
+  await h.fill('name', 'مشروع العيلة');
+  await h.fill('zakatablePct', '150');
+  await h.submit();
+  await h.expectText('النسبة لازم تكون بين 0 و100');
+  await h.fill('zakatablePct', '37.5');
+  await h.submit();
+  await h.expectToast('اتضاف الاستثمار');
+  st = await h.state();
+  assert.equal(st.holdings.find((x) => x.name === 'مشروع العيلة').zakatablePct, 37.5);
 
   // ---- gold holding with the auto price + buy with implied price
   await h.click('استثمار جديد');
@@ -189,6 +201,31 @@ async function core({ page, h, assert }) {
   st = await h.state();
   assert.equal(st.settings.hawlStartDate, '2025-11-01');
   await h.expectText('حان موعد الزكاة');
+  // the price warning opens the price form on the day the hawl completed, empty: the prices saved today are only
+  // placeholders there, never recorded as that day's by one click
+  await h.click('حدّث السعر');
+  const dayForm = h.modal();
+  assert.equal(await dayForm.locator('[data-name="metalPricesUpdatedAt"] input').inputValue(), '2026-11-01');
+  assert.equal(await dayForm.locator('[data-name="gold24"] input').inputValue(), '');
+  assert.equal(await dayForm.locator('[data-name="gold24"] input').getAttribute('placeholder'), '6600');
+  await h.submit();
+  await h.expectText('اكتب سعر واحد على الأقل');
+  // only the 21-karat price typed: the 24-karat one the nisab is valued at would keep today's number, dated that day
+  await h.fill('gold21', '5000');
+  await h.submit();
+  assert.match(await dayForm.locator('.field[data-field="gold24"] .field-error').innerText(), /النصاب بيتحسب منه/);
+  st = await h.state();
+  assert.equal(st.settings.metalPrices.gold21, 577500, 'nothing saved');
+  assert.equal(st.settings.metalPricesUpdatedAt.slice(0, 10), priceDay, 'the date of the prices unchanged');
+  // the day picked decides: on today the fields not typed show the saved prices, back on that day they empty again
+  await h.fill('metalPricesUpdatedAt', priceDay);
+  assert.equal(await dayForm.locator('[data-name="gold24"] input').inputValue(), '6600');
+  assert.equal(await dayForm.locator('[data-name="gold21"] input').inputValue(), '5000', 'a price typed stays');
+  assert.equal(await dayForm.getByText('أسعار يوم', { exact: false }).count(), 0, 'no past-day note on today');
+  await h.fill('metalPricesUpdatedAt', '2026-11-01');
+  assert.equal(await dayForm.locator('[data-name="gold24"] input').inputValue(), '');
+  assert.match(await dayForm.innerText(), /أسعار يوم/);
+  await closeTop(h);
   await h.click('اقفل الحول');
   // the price was saved today, not on the day the hawl completed: the confirmation shows that warning and a reminder
   // that a closed hawl is final, above the figures
@@ -381,6 +418,7 @@ async function metalPrices({ openApp, assert }, { sar }) {
   assert.equal(await dateField.inputValue(), day, 'the price form opens on the day the hawl completed');
   const today = await dateField.getAttribute('max');
   assert.match(await form.innerText(), /أسعار يوم/);
+  await h.settle(450); // the modal's opening animation
   await h.shot('metal-prices-day.png');
   // a price typed but unreadable is refused, not skipped as if empty: nothing is saved
   await h.fill('gold24', '7200');
@@ -415,6 +453,7 @@ async function metalPrices({ openApp, assert }, { sar }) {
   assert.deepEqual(await confirm.locator('.zk-confirm-warn').evaluateAll((els) => els.map((e) => e.dataset.code)), ['no_data_before_valuation']);
   assert.match(await confirm.locator('.zk-confirm-text').innerText(), /600,000[\s\S]*أقل من النصاب[\s\S]*612,000[\s\S]*مفيش زكاة/);
   assert.match(await confirm.locator('.zk-confirm-tail').innerText(), /تنبيه: الأرصدة المستخدمة مش من يوم تمام الحول/);
+  await h.settle(450); // the modal's opening animation
   await h.shot('zakat-close-below-nisab.png');
   await confirm.getByRole('button', { name: 'اقفل الحول' }).click();
   await h.expectToast('اتقفل الحول');
@@ -465,6 +504,40 @@ async function metalPrices({ openApp, assert }, { sar }) {
   assert.equal(Math.round(st.settings.metalPrices.silver), 9000);
 }
 
+// ---- the price form on the day the hawl completed, the prices saved being of another day (a fresh app): every price
+// that day's zakat is valued at (the nisab's, a held investment's) must be typed, the 21 and 18 karat ones can be worked
+// out from the 24; a price nothing uses keeps its number
+async function pricesOfTheDay({ openApp, assert }) {
+  const { page, h } = await openApp();
+  await h.finishOnboarding();
+  await h.dispatch({ type: 'account/add', account: { name: 'مدخرات', type: 'savings', openingBalance: 100000000, openingDate: '2025-01-01' } });
+  await h.dispatch({ type: 'settings/update', patch: { metalPrices: { gold24: 660000, gold21: 577500, gold18: 495000, silver: 7800 }, hawlStartDate: '2025-11-01', zakatCalendar: 'gregorian', nisabBasis: 'gold' } });
+  await h.dispatch({ type: 'holding/add', holding: { name: 'شبكة', assetClass: 'gold', unit: 'gram', priceSource: 'gold21', openingDate: '2025-06-01', openingQuantity: 20, openingCost: 4000000 } });
+  await h.goto('zakat');
+  await h.click('حدّث السعر');
+  const form = page.locator('.modal', { has: page.locator('[data-name="metalPricesUpdatedAt"]') });
+  await form.waitFor({ state: 'visible', timeout: 5000 });
+  assert.equal(await form.locator('[data-name="metalPricesUpdatedAt"] input').inputValue(), '2026-11-01');
+  await h.fill('gold24', '6400');
+  await h.submit();
+  // the 21-karat gold held then would be valued at today's price as that day's
+  assert.match(await form.locator('.field[data-field="gold21"] .field-error').innerText(), /استثمار عندك بيتحسب بيه/);
+  assert.equal(await form.locator('.field[data-field="silver"] .field-error').isVisible(), false, 'silver is not used: left empty, no error');
+  let st = await h.state();
+  assert.equal(st.settings.metalPrices.gold24, 660000, 'nothing saved');
+  await h.settle(300);
+  await h.shot('metal-prices-guard.png');
+  await h.click('احسب عيار 21 و18 من عيار 24');
+  await h.submit();
+  await h.expectToast('اتحدّثت أسعار الذهب والفضة');
+  st = await h.state();
+  const p = st.settings.metalPrices;
+  assert.deepEqual([p.gold24, p.gold21, p.gold18, p.silver], [640000, 560000, 480000, 7800]);
+  assert.equal(st.settings.metalPricesUpdatedAt.slice(0, 10), '2026-11-01');
+  // that day's prices: the zakat screen has no price warning
+  await page.waitForFunction(() => !document.querySelector('main').innerText.includes('السعر محتاج تحديث'), null, { timeout: 5000 });
+}
+
 // ---- a sale from the advice balance plan (a fresh app) comes with the quantity its amount buys at the current price;
 // a long-term class the target leaves out shows its share on the investments screen, without a target
 async function sellAndDrift({ openApp, assert }) {
@@ -501,6 +574,7 @@ async function sellAndDrift({ openApp, assert }) {
   const gold = plain(await page.locator('.inv-drift-row[data-cls="gold"]').innerText());
   assert.ok(/الحالي \d+%، المستهدف 20%/.test(gold), `a target class: ${gold}`);
   await fx.scrollIntoViewIfNeeded();
+  await h.settle(300);
   await h.shot('investments-drift.png');
 }
 
@@ -514,6 +588,7 @@ module.exports = {
       await twoCurrencies(ctx);
     } else console.log(`investments journey: Saudi riyal steps skipped ${SAR_NOTE}`);
     await metalPrices(ctx, { sar });
+    await pricesOfTheDay(ctx);
     await sellAndDrift(ctx);
     // fake-Claude mode: the screens and a form work the same; exports are not used here.
     const app = await ctx.openApp({ claude: true });

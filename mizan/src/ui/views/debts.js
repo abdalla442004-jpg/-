@@ -5,6 +5,7 @@ import {
   pageHeader, card, badge, button, iconButton, emptyState, alertBox, progressBar, tabs, amountText, kv, details,
 } from '../components/widgets.js';
 import { openModal } from '../components/modal.js';
+import { undoAction } from '../components/toast.js';
 import { openDebtForm, openRepayForm } from '../forms/debtForm.js';
 import { TX_TYPES } from '../../core/constants.js';
 import { convert } from '../../core/fx.js';
@@ -44,7 +45,8 @@ function closeDebt(ctx, it, closed) {
   const run = () => {
     const res = ctx.dispatch({ type: 'debt/update', id: d.id, patch: { closed } });
     if (!res.ok) { ctx.toast(res.error, { type: 'danger' }); return; }
-    ctx.toast(closed ? 'اتقفل الدين' : 'اتفتح الدين تاني', { action: { label: 'تراجع', onClick: () => ctx.store.undo() } });
+    // Right after the dispatch: undoes only while nothing else changed since (undoAction).
+    ctx.toast(closed ? 'اتقفل الدين' : 'اتفتح الدين تاني', { action: undoAction(ctx.store) });
   };
   if (closed && it.outstanding > 0) {
     ctx.confirm({
@@ -71,7 +73,7 @@ async function deleteDebt(ctx, it) {
   if (!ok) return;
   const res = ctx.dispatch({ type: 'debt/delete', id: d.id });
   if (!res.ok) { ctx.toast(res.error, { type: 'danger' }); return; }
-  ctx.toast('اتحذف', { action: { label: 'تراجع', onClick: () => ctx.store.undo() } });
+  ctx.toast('اتحذف الدين', { action: undoAction(ctx.store) }); // right after the dispatch
 }
 
 // ---------------------------------------------------------------------------
@@ -177,10 +179,12 @@ function upcomingCard(ctx, upcoming) {
   });
 }
 
+// These are Mizan's own rules (sharia-methodology §13: no verified source in the registry), so the note says so,
+// like the debt form and the learn screen; the verse is quoted as the reason for writing debts down.
 function note() {
   return alertBox({
     tone: 'info', title: 'عن الديون بالشرع',
-    message: `اكتب الدين ووثّقه (البقرة ${digitize('282')}). القرض الحسن بيرجع بنفس مبلغه من غير أي زيادة. والمرابحة أو التقسيط بسعر ثابت متفق عليه من الأول، ومفيش غرامة تأخير ولا فايدة.`,
+    message: `ميزان بيشجعك تكتب الدين وتوثّقه (البقرة: ${digitize('282')}). ومن قواعد ميزان الشرعية: القرض الحسن بيرجع بنفس مبلغه من غير أي زيادة، والمرابحة أو التقسيط بسعر ثابت متفق عليه من الأول، ومفيش غرامة تأخير ولا فايدة.`,
   });
 }
 
@@ -221,15 +225,20 @@ export const view = {
     const list = tab === 'owed_to_me' ? d.owedToMe : d.iOwe;
     const t = d.totals;
     const closedList = all.filter((it) => it.debt.closed && it.debt.direction === tab);
-    const tabBar = tabs({
-      items: [{ id: 'owed_to_me', label: 'ليا عند الناس', count: d.owedToMe.length }, { id: 'i_owe', label: 'عليا للناس', count: d.iOwe.length }],
-      active: tab, onChange: (id) => { vs.tab = id; vs.shown = PAGE; ctx.rerender(); },
-    });
-    root.append(tabBar);
+    // What the selected tab shows (totals, its debts, its closed debts) is the tab panel: tabs() gives it
+    // role="tabpanel", labels it with the selected tab and points that tab's aria-controls at it.
+    const panel = h('div.debts-panel', { dataset: { tab } });
+    root.append(
+      tabs({
+        items: [{ id: 'owed_to_me', label: 'ليا عند الناس', count: d.owedToMe.length }, { id: 'i_owe', label: 'عليا للناس', count: d.iOwe.length }],
+        active: tab, cls: 'debts-tabs', label: 'أنواع الديون', panel,
+        onChange: (id) => { vs.tab = id; vs.shown = PAGE; ctx.rerender(); },
+      }),
+      panel);
 
     const total = tab === 'owed_to_me' ? t.receivable : t.payable;
     const overdue = tab === 'owed_to_me' ? t.overdueReceivable : t.overduePayable;
-    root.append(card({
+    panel.append(card({
       cls: 'debts-totals', tone: tab === 'owed_to_me' ? 'success' : 'warning',
       children: h('div.debts-totals-row',
         h('div', h('div.muted.small', tab === 'owed_to_me' ? 'إجمالي اللي ليك' : 'إجمالي اللي عليك'), amountText(total, { tone: 'neutral', big: true, currency: base })),
@@ -238,7 +247,7 @@ export const view = {
     }));
 
     if (!list.length) {
-      root.append(emptyState({
+      panel.append(emptyState({
         icon: 'handshake',
         title: tab === 'owed_to_me' ? 'مفيش حد ليك عنده فلوس' : 'مفيش عليك ديون',
         message: tab === 'owed_to_me' ? 'لو سلّفت حد فلوس، سجّلها عشان ما تتنسيش وتتحسب في زكاتك.' : 'الحمد لله. لو استلفت أو اشتريت بالتقسيط، سجّله هنا عشان تلتزم بمواعيده.',
@@ -246,11 +255,11 @@ export const view = {
       }));
     } else {
       const shown = vs.shown || PAGE;
-      root.append(h('div.grid.debts-grid', list.slice(0, shown).map((it) => debtCard(ctx, it))));
-      if (list.length > shown) root.append(h('div.center', button('عرض المزيد', { variant: 'secondary', onClick: () => { vs.shown = shown + PAGE; ctx.rerender(); } })));
+      panel.append(h('div.grid.debts-grid', list.slice(0, shown).map((it) => debtCard(ctx, it))));
+      if (list.length > shown) panel.append(h('div.center', button('عرض المزيد', { variant: 'secondary', onClick: () => { vs.shown = shown + PAGE; ctx.rerender(); } })));
     }
     if (closedList.length) {
-      root.append(details({ summary: `ديون مقفولة (${digitize(String(closedList.length))})`, children: h('div.grid.debts-grid', closedList.map((it) => debtCard(ctx, it))) }));
+      panel.append(details({ summary: `ديون مقفولة (${digitize(String(closedList.length))})`, children: h('div.grid.debts-grid', closedList.map((it) => debtCard(ctx, it))) }));
     }
     root.append(note());
     return root;
