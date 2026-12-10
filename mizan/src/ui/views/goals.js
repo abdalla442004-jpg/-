@@ -9,6 +9,7 @@ import { openGoalForm, openLinkToGoalForm } from '../forms/goalForm.js';
 import { ACCOUNT_TYPES, ASSET_CLASSES } from '../../core/constants.js';
 import { convert } from '../../core/fx.js';
 import { isCurrencyCode } from '../../core/currencies.js';
+import { addMonths } from '../../core/dates.js';
 
 const STATUS = {
   done: { label: 'تم', tone: 'success' },
@@ -27,12 +28,18 @@ const PRIORITY = { 1: 'أولوية عالية', 2: 'أولوية متوسطة',
 const baseOf = (ctx) => ctx.state.settings?.currency || 'EGP';
 const goalCurrency = (ctx, g) => (isCurrencyCode(g?.currency) ? g.currency : baseOf(ctx));
 
-/** Whole months left as readable Arabic text. */
-function monthsText(m) {
-  if (m === null || m === undefined) return 'من غير ميعاد';
-  if (m <= 0) return 'الميعاد جه';
-  if (m < 1) return 'أقل من شهر';
-  const total = Math.ceil(m - 1e-9);
+/**
+ * Time left until a goal's date as readable Arabic text, counted in calendar months: 10 Dec -> 10 Jan is "شهر"
+ * (in average months of 30.4 days those 31 days would round up to "شهرين"); a part of a month counts as a month.
+ */
+function monthsText(today, target) {
+  if (!target) return 'من غير ميعاد';
+  if (target <= today) return 'الميعاد جه';
+  if (target < addMonths(today, 1)) return 'أقل من شهر';
+  const [y1, m1] = today.split('-').map(Number);
+  const [y2, m2] = target.split('-').map(Number);
+  let total = (y2 - y1) * 12 + (m2 - m1); // today plus this many months falls in the target's month
+  if (addMonths(today, total) < target) total += 1; // ...before the target's day: the part month counts
   const years = Math.floor(total / 12);
   const months = total % 12;
   const mTxt = (n) => (n === 1 ? 'شهر' : n === 2 ? 'شهرين' : n <= 10 ? `${digitize(String(n))} شهور` : `${digitize(String(n))} شهر`);
@@ -97,7 +104,7 @@ function goalCard(ctx, it) {
       ? h('p.goals-done.small', 'ما شاء الله، وصلت للمبلغ المطلوب. تقدر تصرفه في هدفه أو تعدّل الهدف.')
       : h('div.goals-meta',
         kv('المتبقي', amountText(it.remaining, { tone: 'neutral', currency: cur })),
-        kv('الميعاد', g.targetDate ? `${date(g.targetDate, 'long')} (${monthsText(it.monthsLeft)})` : 'من غير تاريخ'),
+        kv('الميعاد', g.targetDate ? `${date(g.targetDate, 'long')} (${monthsText(ctx.today, g.targetDate)})` : 'من غير تاريخ'),
         g.targetDate ? kv('المطلوب كل شهر', amountText(it.monthlyRequired, { tone: 'neutral', currency: cur })) : null),
     linkedChips(ctx, it),
     h('div.goals-actions',

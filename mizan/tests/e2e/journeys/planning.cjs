@@ -133,15 +133,25 @@ async function goals({ page, h, assert, shotsDir }) {
   st = await h.state();
   assert.deepEqual(st.goals.map((g) => g.name), ['جواز سفر'], 'a late undo keeps the later change and does not bring the goal back');
 
-  // Long horizons are counted the Arabic way: "15 سنة", never "15 سنين" (3 to 10 take the plural).
-  const far = await page.evaluate(() => {
+  // Time left is counted in calendar months (same day next month is "شهر", never "شهرين" or "أقل من شهر" from
+  // average months of 30.4 days), and long horizons the Arabic way: "15 سنة", never "15 سنين".
+  const ahead = await page.evaluate(() => {
     const d = new Date();
-    return `${d.getFullYear() + 15}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(Math.min(d.getDate(), 28)).padStart(2, '0')}`;
+    const shift = (n) => { // like core/dates addMonths: the same day n months later, or that month's last day
+      const t = d.getFullYear() * 12 + d.getMonth() + n;
+      const y = Math.floor(t / 12);
+      const m = t - y * 12 + 1;
+      return `${y}-${String(m).padStart(2, '0')}-${String(Math.min(d.getDate(), new Date(y, m, 0).getDate())).padStart(2, '0')}`;
+    };
+    return { month: shift(1), years: shift(180) };
   });
-  await h.dispatch({ type: 'goal/update', id: st.goals[0].id, patch: { targetDate: far } });
+  await h.dispatch({ type: 'goal/update', id: st.goals[0].id, patch: { targetDate: ahead.month } });
+  await h.settle();
+  assert.match(await h.mainText(), /\(شهر\)/, 'a goal due the same day next month has a month left');
+  await h.dispatch({ type: 'goal/update', id: st.goals[0].id, patch: { targetDate: ahead.years } });
   await h.settle();
   const goalsText = await h.mainText();
-  assert.match(goalsText, /\(15 سنة(?: و[^)]*)?\)/, 'fifteen years left reads "15 سنة"');
+  assert.match(goalsText, /\(15 سنة\)/, 'fifteen years left reads "15 سنة"');
   assert.doesNotMatch(goalsText, /15 سنين/);
   await noOverflow(page, assert, 'goals');
 }

@@ -191,11 +191,15 @@ async function core({ page, h, assert }) {
   // ---- zakat: hawl form, due, close hawl, pay
   await h.goto('zakat');
   await h.click('حدد بداية الحول');
+  // the calendar note gives Mizan's rate rule as Mizan's, not as a ruling (no verified page backs one)
+  await h.expectText('ميزان بيحسب افتراضيًا بالحول الهجري');
+  assert.ok(!(await h.modal().innerText()).includes('الأصل الشرعي'), 'no ruling stated without a source');
   await h.fill('hawlStartDate', '');
   await h.submit();
   await h.expectText('اختار تاريخ بداية الحول');
   await h.fill('hawlStartDate', '2025-11-01');
   await h.fill('zakatCalendar', 'ميلادي');
+  assert.match(plain(await h.modal().innerText()), /ميزان بيحسب الزكاة 2\.577%/);
   await h.submit();
   await h.expectToast('اتحفظ الحول');
   st = await h.state();

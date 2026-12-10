@@ -498,9 +498,10 @@ export function openHawlForm(ctx) {
       const due = addZakatYear(v, cal);
       dueLine.replaceChildren(h('span', 'ميعاد الزكاة: '), h('strong', `${fmtDate(due)} · ${hijri(due)}`));
     } else dueLine.replaceChildren();
+    // Mizan's rule (SPEC: 2.5% a Hijri year, 2.577% a Gregorian one), said as Mizan's: no verified page backs a ruling here
     calNote.textContent = cal === 'hijri'
-      ? `الحول الهجري (سنة قمرية، ${pct(ZAKAT_RATE_HIJRI, 1)}) هو الأصل الشرعي.`
-      : `لو بتحسب بالسنة الميلادية الزكاة ${pct(ZAKAT_RATE_GREGORIAN, 3)} عشان السنة الميلادية أطول بحوالي ${digitize('11')} يوم.`;
+      ? `ميزان بيحسب افتراضيًا بالحول الهجري (سنة قمرية، ${pct(ZAKAT_RATE_HIJRI, 1)}).`
+      : `لو بتحسب بالسنة الميلادية، ميزان بيحسب الزكاة ${pct(ZAKAT_RATE_GREGORIAN, 3)} عشان السنة الميلادية أطول بحوالي ${digitize('11')} يوم.`;
     const probe = nisabInfo({ ...settings, nisabBasis: basisCtl.value });
     basisNote.textContent = basisCtl.value === 'silver'
       ? `نصاب الفضة أقل في القيمة، فالزكاة بتجب على ناس أكتر وده أنفع للفقراء${probe.missingPrice ? '. سعر الفضة لسه مش مسجل.' : `. قيمته دلوقتي ${money(probe.value)}.`}`
