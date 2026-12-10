@@ -169,8 +169,11 @@ function itemRow(it, base) {
   else if (partial) subs.push(h('span', `${pct(it.pct, 0)} من `, sens(money(it.value))));
   else if (it.kind === 'deduction' && it.pct < 100 && it.pct > 0) subs.push(h('span', `${pct(it.pct, 0)} فقط بيتخصم من `, sens(money(it.value))));
   if (foreign && partial) subs.push(h('span', ` (${pct(it.pct, 0)} بس بيدخل)`));
+  // an item that cites verified claims (shares; personal jewelry and trade real estate, whose notes name who holds each
+  // view) links their sources under its note (SPEC §15.0)
+  const links = it.note && it.sourceIds && it.sourceIds.length ? sourceLinks(sourcesFor(it.sourceIds), { compact: true }) : null;
   return h('div.zk-item', { dataset: { kind: it.kind } },
-    h('div.zk-item-main', h('div.zk-item-name', it.label), it.note ? h('div.zk-item-note', it.note) : null),
+    h('div.zk-item-main', h('div.zk-item-name', it.label), it.note ? h('div.zk-item-note', it.note) : null, links),
     h('div.zk-item-end', amountText(it.zakatable, { currency: base, tone: it.kind === 'deduction' && it.zakatable < 0 ? 'out' : 'neutral' }),
       subs.length ? h('div.zk-item-sub', subs) : null));
 }

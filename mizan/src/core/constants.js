@@ -25,18 +25,25 @@ export const ZAKAT_RATE_HIJRI = 2.5; // % per Hijri (lunar) year
 export const ZAKAT_RATE_GREGORIAN = 2.577; // % per Gregorian year (2.5 x 365.25 / 354.37)
 
 /**
- * Personal jewelry: the user picks a school's view (SPEC §11); Mizan's default is exempt (settings.zakatJewelry).
- * Each note gives the school and its view and nothing more: no verified page ranks the two, so neither is called the
- * cautious or the stronger one.
+ * Personal jewelry: the user picks a view (SPEC §11); Mizan's default is exempt (settings.zakatJewelry). Dar al-Ifta
+ * fatwa 8848 names who holds each view (claim sharia:ifta-8848-jewelry-zakat), so each note gives the holders and the
+ * view as the fatwa states them, and nothing more, and cites it (claimIds, sourceIds). The fatwa's own choice is
+ * stated on the learn screen; the notes call neither view the cautious or the stronger one.
  */
+export const ZAKAT_JEWELRY_CLAIMS = Object.freeze(['sharia:ifta-8848-jewelry-zakat']);
+const ZAKAT_JEWELRY_SOURCES = Object.freeze(sourceIdsForClaims(ZAKAT_JEWELRY_CLAIMS));
 export const ZAKAT_JEWELRY_OPTIONS = {
   exempt: {
     label: 'لا زكاة في الحُلي المستعمل',
-    note: 'رأي جمهور الفقهاء (المالكية والشافعية والحنابلة): الحُلي المعدّ للاستعمال المعتاد لا زكاة فيه.',
+    note: 'رأي جمهور الفقهاء (المالكية، والشافعية في الأظهر، والحنابلة في ظاهر المذهب): لا زكاة في حُلي المرأة من الذهب والفضة الذي تتخذه للزينة.',
+    claimIds: ZAKAT_JEWELRY_CLAIMS,
+    sourceIds: ZAKAT_JEWELRY_SOURCES,
   },
   zakatable: {
     label: 'الحُلي فيه زكاة',
-    note: 'رأي الحنفية: تجب الزكاة في الحُلي إذا بلغ النصاب.',
+    note: 'رأي الحنفية، وقول للإمام الشافعي ورواية عن الإمام أحمد: تجب الزكاة في حُلي المرأة من الذهب والفضة إذا بلغ النصاب.',
+    claimIds: ZAKAT_JEWELRY_CLAIMS,
+    sourceIds: ZAKAT_JEWELRY_SOURCES,
   },
 };
 

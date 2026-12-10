@@ -17,7 +17,7 @@
 // in record.currency).
 import {
   ASSET_CLASSES, NISAB_GOLD_GRAMS, NISAB_SILVER_GRAMS, ZAKAT_RATE_HIJRI, ZAKAT_RATE_GREGORIAN,
-  ZAKAT_JEWELRY_OPTIONS,
+  ZAKAT_JEWELRY_OPTIONS, ZAKAT_JEWELRY_CLAIMS,
 } from '../core/constants.js';
 import { CURRENCIES, CURRENCY_CODES, FX_PIVOT, FX_STALE_DAYS } from '../core/currencies.js';
 import {
@@ -55,12 +55,15 @@ const NOTE = {
   negativeBalanceKept: 'الرصيد بالسالب دين عليك؛ لا يُخصم لأنك اخترت عدم خصم الديون من الإعدادات.',
   archivedAccount: 'حساب مؤرشف لكن ما زال فيه رصيد، فيدخل في الزكاة.',
   prepaid: 'يشمل زكاة دفعتها مقدمًا عن هذا الحول، لأن الزكاة المعجَّلة تُحسب ضمن مالك عند تمام الحول.',
-  jewelryExempt: `حُلي للاستعمال الشخصي: ${ZAKAT_JEWELRY_OPTIONS.exempt.note} أما الحنفية فيوجبون فيه الزكاة، ويمكنك اختيار رأيهم من الإعدادات.`,
-  jewelryZakatable: `حُلي للاستعمال الشخصي محسوب حسب اختيارك: ${ZAKAT_JEWELRY_OPTIONS.zakatable.note} أما جمهور الفقهاء فلا يوجبون الزكاة في الحُلي المعدّ للاستعمال.`,
+  // both views with their holders, as fatwa 8848 names them (ZAKAT_JEWELRY_CLAIMS): jewelry items cite it
+  jewelryExempt: `حُلي للاستعمال الشخصي: ${ZAKAT_JEWELRY_OPTIONS.exempt.note} و${ZAKAT_JEWELRY_OPTIONS.zakatable.note} ويمكنك اختيار الرأي الثاني من الإعدادات.`,
+  jewelryZakatable: `حُلي للاستعمال الشخصي محسوب حسب اختيارك: ${ZAKAT_JEWELRY_OPTIONS.zakatable.note} و${ZAKAT_JEWELRY_OPTIONS.exempt.note}`,
   gold: 'ذهب للادخار أو الاستثمار: يُزكّى بقيمته السوقية.',
   silver: 'فضة للادخار أو الاستثمار: تُزكّى بقيمتها السوقية.',
   realEstate: 'عقار للسكن أو للإيجار (لم تشتره بنية التجارة): لا زكاة في قيمته، والزكاة في الإيجار المدخر فقط وهو محسوب ضمن أرصدة حساباتك. أما لو اشتريته بنية إعادة بيعه والربح منه فهو من عروض التجارة: اجعل نسبة الزكاة 100% حتى لو لم تعرضه للبيع بعد.',
-  realEstateForSale: 'عقار اشتريته بنية التجارة (لإعادة بيعه والربح منه) فهو من عروض التجارة: يُزكّى بقيمته السوقية كل حول عند جمهور الفقهاء، وعند المالكية من يشتري وينتظر ارتفاع السعر يزكّيه عند بيعه عن سنة واحدة.',
+  // the two views on a trader who waits for the price to rise, as fatwa 6851 names them, and the fatwa's own choice
+  // (ZAKAT_TRADE_GOODS_CLAIMS): Mizan keeps the yearly zakat (SPEC §11), and the note says so (SPEC §15.0)
+  realEstateForSale: 'عقار اشتريته بنية التجارة (لإعادة بيعه والربح منه) فهو من عروض التجارة. وفيمن يشتري ثم ينتظر ارتفاع السعر ليبيع رأيان: يرى الجمهور من الحنفية والشافعية والحنابلة أن عليه الزكاة لكل سنة بقيمته وإن لم يُبَع، ويرى المالكية أنه لا زكاة عليه إلا بعد البيع، فإذا باعه زكّاه لسنة واحدة ولو مكث عنده أكثر من سنة، واختارت دار الإفتاء المصرية رأي المالكية في فتواها 6851. وميزان يأخذ برأي الجمهور فيحسب زكاته كل حول بقيمته السوقية، فاسأل عالمًا تثق فيه.',
   business: 'حصة في مشروع: الزكاة على نصيبك من أمواله الزكوية فقط (النقد والبضاعة بسعر السوق والديون المرجوة، ناقص ديونه المستحقة قريبًا)، ولا زكاة في المعدات والمباني والأثاث والسيارات. حدّد نسبة الزكاة بنسبة هذه الأموال من قيمة حصتك، ولو المشروع بيخرج الزكاة عن الشركاء فاجعلها 0%.',
   shares: 'أسهم أو صندوق: لو اشتريتها للمتاجرة (لتبيعها قريبًا) فالزكاة على قيمتها السوقية كاملة. ولو للاقتناء طويل الأجل ففيها رأيان: معيار أيوفي للزكاة (35) وقرار مجمع الفقه الإسلامي الدولي 121 (13/3) يوجبان الزكاة على ما يقابل أسهمك من الأموال الزكوية للشركة (النقد والبضاعة والديون المرجوة)، فإن لم تكن لها أموال زكوية فالزكاة في الريع فقط. وترى دار الإفتاء المصرية (فتوى 8767) أن أسهم الشركة غير التجارية (الخدمية والإنتاجية والصناعية) التي لم تشترها للتجارة لا زكاة في أصلها، وإنما الزكاة ربع العشر في ربحها إذا بلغ النصاب وحال عليه الحول من يوم قبضه، أما أسهم الشركة التجارية فتُزكّى زكاة عروض التجارة بقيمتها السوقية. عدّل النسبة حسب الرأي الذي تتبعه (على رأي دار الإفتاء اجعلها 0% في أسهم الشركة غير التجارية، والأرباح التي قبضتها تُزكّى مع أموالك)، و100% هنا احتياط من ميزان. ولو الشركة أو الصندوق يُخرج الزكاة عنك (قرار المجمع 28 (4/3)) فاجعلها 0% حتى لا تُزكّي مرتين.',
   zeroPct: 'نسبة الزكاة المحددة لهذا الاستثمار 0%، فلا يدخل في وعاء الزكاة. راجع النسبة لو تغيّر الغرض منه.',
@@ -86,6 +89,20 @@ export const ZAKAT_SHARES_CLAIMS = Object.freeze([
   'sharia:ifta-8767-zakah-shares',
   'sharia:iifa-28-zakah-shares',
 ]);
+
+/**
+ * The registry claim behind NOTE.realEstateForSale (SPEC §11): Dar al-Ifta fatwa 6851 names who holds each view on a
+ * trader who buys and waits for the price to rise (zakat every year at its value; or none until the sale, then for one
+ * year) and chooses the second. Real estate counted in full as trade goods carries it.
+ */
+export const ZAKAT_TRADE_GOODS_CLAIMS = Object.freeze(['sharia:ifta-6851-trade-goods-mutarabbis']);
+
+/** Notes that name who holds a view, and the claims they cite (SPEC §15.0). Shares cite ZAKAT_SHARES_CLAIMS. */
+const NOTE_CLAIMS = Object.freeze({
+  jewelryExempt: ZAKAT_JEWELRY_CLAIMS,
+  jewelryZakatable: ZAKAT_JEWELRY_CLAIMS,
+  realEstateForSale: ZAKAT_TRADE_GOODS_CLAIMS,
+});
 
 /** "n days" after أكثر من (يوم، يومين، 3 إلى 10 أيام، 11 يومًا فأكثر), in the user's digits. */
 const daysPhrase = (n, digits) => {
@@ -493,24 +510,29 @@ function holdingLabel(holding, assetClass) {
   return `${name} (${cls.short})`;
 }
 
-function holdingNote(assetClass, pct, jewelry, jewelryZakatable, priceKnown) {
-  let note;
-  if (jewelry) note = jewelryZakatable ? NOTE.jewelryZakatable : NOTE.jewelryExempt;
-  else if (assetClass === 'business') note = NOTE.business;
-  else if (pct <= 0) note = assetClass === 'real_estate' ? NOTE.realEstate : NOTE.zeroPct;
-  else if (pct < 100) note = NOTE.partialPct;
-  else if (assetClass === 'real_estate') note = NOTE.realEstateForSale;
-  else if (assetClass === 'gold') note = NOTE.gold;
-  else if (assetClass === 'silver') note = NOTE.silver;
-  else if (assetClass === 'stock' || assetClass === 'equity_fund') note = NOTE.shares;
-  return joinNotes(note, priceKnown ? '' : NOTE.noPrice);
+/** The NOTE key of a holding's own note, or null when it has none. */
+function holdingNoteKey(assetClass, pct, jewelry, jewelryZakatable) {
+  if (jewelry) return jewelryZakatable ? 'jewelryZakatable' : 'jewelryExempt';
+  if (assetClass === 'business') return 'business';
+  if (pct <= 0) return assetClass === 'real_estate' ? 'realEstate' : 'zeroPct';
+  if (pct < 100) return 'partialPct';
+  if (assetClass === 'real_estate') return 'realEstateForSale';
+  if (assetClass === 'gold') return 'gold';
+  if (assetClass === 'silver') return 'silver';
+  if (assetClass === 'stock' || assetClass === 'equity_fund') return 'shares';
+  return null;
+}
+
+function holdingNote(key, priceKnown) {
+  return joinNotes(key ? NOTE[key] : '', priceKnown ? '' : NOTE.noPrice);
 }
 
 /**
  * Held investments at market value x zakatablePct. Personal-use gold/silver jewelry counts only
  * when settings.zakatJewelry === 'zakatable'. Items with 0% stay listed (zakatable 0) with a note.
  * `value` is in the holding currency (the position on `at`); the zakatable share is taken of the base value (at the
- * rate of `date`). Stocks and equity funds carry the registry claims behind their note (claimIds, sourceIds).
+ * rate of `date`). Stocks and equity funds carry the registry claims behind their note (claimIds, sourceIds), and so do
+ * the notes that name who holds a view (personal jewelry, real estate counted as trade goods: NOTE_CLAIMS).
  */
 function holdingItems(state, date, settings, at = date) {
   const positions = holdingPositions(state, at);
@@ -528,6 +550,8 @@ function holdingItems(state, date, settings, at = date) {
     // Stock rule: the market value on the valuation date, at that date's rate.
     const valueBase = toBase(pos.value, currency, settings, date);
     const shares = assetClass === 'stock' || assetClass === 'equity_fund';
+    const noteKey = holdingNoteKey(assetClass, pct, jewelry, jewelryZakatable);
+    const claims = shares ? ZAKAT_SHARES_CLAIMS : (noteKey && own(NOTE_CLAIMS, noteKey) ? NOTE_CLAIMS[noteKey] : null);
     items.push({
       kind: 'holding',
       id: holding.id,
@@ -537,8 +561,8 @@ function holdingItems(state, date, settings, at = date) {
       valueBase,
       pct,
       zakatable: percentOf(valueBase, pct),
-      note: holdingNote(assetClass, pct, jewelry, jewelryZakatable, pos.price != null),
-      ...(shares ? { claimIds: [...ZAKAT_SHARES_CLAIMS], sourceIds: sourceIdsForClaims(ZAKAT_SHARES_CLAIMS) } : {}),
+      note: holdingNote(noteKey, pos.price != null),
+      ...(claims ? { claimIds: [...claims], sourceIds: sourceIdsForClaims(claims) } : {}),
     });
   }
   return items;
@@ -937,8 +961,9 @@ function zakatWarnings(settings, nisab, hawl, aboveNisab, asOf, fx = { estimated
     if (hawl.status === 'due') message = 'صافي أموالك الزكوية في موعد الحول كان أقل من النصاب: لا زكاة عليك عن هذا الحول.';
     else if (hawl.status === 'not_set') message = 'صافي أموالك الزكوية أقل من النصاب حاليًا: لا زكاة عليك الآن، ويبدأ حولك من اليوم الذي تبلغ فيه أموالك النصاب.';
     else {
-      // The continuity of the hawl is disputed: say which view is applied and what the majority hold.
-      message = 'صافي أموالك الزكوية أقل من النصاب حاليًا. ميزان يأخذ برأي الحنفية: العبرة ببلوغ النصاب في أول الحول وآخره، فلا زكاة عليك إن بقيت أموالك أقل من النصاب في موعد الحول. وعند جمهور الفقهاء ينقطع الحول متى نقص المال عن النصاب، ويبدأ حول جديد من يوم بلوغه النصاب مرة أخرى؛ فإن أخذت برأيهم فعدّل تاريخ بداية الحول.';
+      // The continuity of the hawl is disputed and no verified page names who holds which view (src/core/sources.js):
+      // give both views without their holders, and say which one Mizan applies (SPEC §6.2, §15.0).
+      message = 'صافي أموالك الزكوية أقل من النصاب حاليًا. وفي نقص المال عن النصاب أثناء الحول رأيان معروفان عند العلماء: الأول أن العبرة ببلوغ النصاب في أول الحول وآخره، فلا ينقطع الحول بنقص المال في أثنائه. والثاني أن الحول ينقطع متى نقص المال عن النصاب، ويبدأ حول جديد من يوم بلوغه النصاب مرة أخرى. وميزان يأخذ بالرأي الأول، فلا زكاة عليك إن بقيت أموالك أقل من النصاب في موعد الحول؛ فإن أخذت بالرأي الثاني فعدّل تاريخ بداية الحول.';
     }
     warnings.push({ code: 'below_nisab', message });
   }

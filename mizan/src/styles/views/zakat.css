@@ -17,6 +17,7 @@
 .zk-item-main { flex: 1; min-width: 0; }
 .zk-item-name { font-weight: 600; overflow-wrap: anywhere; }
 .zk-item-note { color: var(--muted); font-size: 0.75rem; line-height: 1.6; margin-block-start: 2px; }
+.zk-item-main .source-links { margin-block-start: 4px; font-size: 0.75rem; }
 .zk-item-end { text-align: end; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex: none; max-width: 48%; }
 .zk-item-sub { color: var(--muted); font-size: 0.75rem; }
 .zk-summary { display: flex; flex-direction: column; padding-inline: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius); }
