@@ -138,7 +138,7 @@ export function openTxForm(ctx, { tx, type, prefill, onSaved } = {}) {
     name: 'toAccountId', value: init.toAccountId || '', placeholder: 'اختار الحساب اللي هتحوّل له', options: accountOptions(),
     onChange: () => { onAccountsChanged(); },
   });
-  const dateC = dateInput({ name: 'date', value: init.date || ctx.today, onChange: () => paintOverdraft() });
+  const dateC = dateInput({ name: 'date', value: init.date || ctx.today, onChange: () => { prefillZakat(); paintOverdraft(); } });
   const noteC = input({ name: 'note', value: init.note || '', placeholder: 'ملاحظة (اختياري)', maxLength: 140, autocomplete: 'off' });
   const dirC = segmented({
     name: 'direction', value: init.direction === 'out' ? 'out' : 'in',
@@ -258,25 +258,34 @@ export function openTxForm(ctx, { tx, type, prefill, onSaved } = {}) {
     paintOverdraft();
   }
 
-  // What is left to pay on a hawl, per currency: a saved hawl first, then the open hawl (same lookup order as the
-  // zakat payment form).
+  // What is left to pay on a hawl, per currency (parts), and the date its wealth was valued on: a saved hawl first,
+  // then the open hawl (same lookup order as the zakat payment form). With no hawl set yet (no key), the open
+  // estimate, as before.
   function hawlLeft(key) {
     const z = d.zakat || {};
     const rec = key ? (z.records || []).find((r) => r.record.hawlEnd === key) : null;
-    if (rec) return owedParts(rec.byCurrency, rec.remaining, recordCur(rec));
-    if (key && key === z.currentHawlKey) return owedParts(z.currentByCurrency, z.remainingCurrent || 0, base);
-    return [];
+    if (rec) {
+      const v = rec.record.valuationDate;
+      return { parts: owedParts(rec.byCurrency, rec.remaining, recordCur(rec)), valuedOn: isValidISO(v) && v <= key ? v : key };
+    }
+    if (!key || key === z.currentHawlKey) {
+      return { parts: owedParts(z.currentByCurrency, z.remainingCurrent || 0, base), valuedOn: isValidISO(z.valuationDate) ? z.valuationDate : ctx.today };
+    }
+    return { parts: [], valuedOn: ctx.today };
   }
 
   // A new zakat payment starts at what is left on the chosen hawl in the paying account's currency: its own currency's
-  // remainder as is, each other currency's converted at today's rate, the way the zakat domain credits an excess
-  // payment, so paying it settles the hawl with no rounding remainder. Recomputed when the hawl or the account
-  // changes, until the user types an amount.
+  // remainder as is, each other currency's converted at the rate the zakat domain credits a payment's excess at (the
+  // later of the payment date and the valuation date), so paying it settles the hawl with no rounding remainder.
+  // Recomputed when the hawl, the account or the date changes, until the user types an amount.
   function prefillZakat() {
     if (editing || effType() !== 'zakat') return;
     if (!amountAuto && amountC.getValue() !== null) return;
     const to = curOf(accountC.value);
-    const total = hawlLeft(hawlC.value).reduce((s, p) => s + convert(p.amount, p.currency, to, settings, ctx.today), 0);
+    const { parts, valuedOn } = hawlLeft(hawlC.value);
+    const paidOn = isValidISO(dateC.value) ? dateC.value : ctx.today;
+    const when = paidOn > valuedOn ? paidOn : valuedOn;
+    const total = parts.reduce((s, p) => s + (p.currency === to ? p.amount : convert(p.amount, p.currency, to, state.settings, when)), 0);
     amountC.setValue(total > 0 ? total : null);
     amountAuto = total > 0;
   }

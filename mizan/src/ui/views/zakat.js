@@ -236,11 +236,12 @@ function recordRow(ctx, r, base) {
       h('div.list-sub', `${hijri(record.hawlEnd)} · الصافي `, sens(money(record.net, { currency: cur }))),
       listed
         ? h('div.list-sub', 'المستحق ', sens(money(record.due, { currency: cur })))
-        : h('div.list-sub', 'المستحق ', sens(money(record.due, { currency: cur })), ' · اتدفع ', sens(money(r.paid, { currency: cur }))),
-      listed ? zakatCurrencyList(rows) : null),
+        : h('div.list-sub', 'المستحق ', sens(money(record.due, { currency: cur })), ' · اتدفع ', sens(money(r.paid, { currency: cur })))),
     h('div.list-trailing',
       trailing,
-      done ? null : button('ادفع', { variant: 'primary', size: 'sm', onClick: () => openZakatPayForm(ctx, { hawlKey: record.hawlEnd }) })));
+      done ? null : button('ادفع', { variant: 'primary', size: 'sm', onClick: () => openZakatPayForm(ctx, { hawlKey: record.hawlEnd }) })),
+    // full width under the row, so each currency's line has room on a phone
+    listed ? zakatCurrencyList(rows) : null);
 }
 
 function recordsCard(ctx, z) {
@@ -277,11 +278,11 @@ function purificationCard(ctx, pur) {
   const several = owed.length > 1;
   const record = (code) => openTxForm(ctx, { type: 'charity', prefill: purifyPrefill(ctx, pur, code) });
   const perCurrency = several || (owed.length === 1 && owed[0].code !== base)
-    ? h('div.zk-percur.zk-curs', owed.map((o) => h('div.zk-cur', { dataset: { currency: o.code } },
+    ? h('div.zk-percur.zk-curs', owed.map((o) => h('div.zk-cur', { class: several ? 'zk-cur-act' : '', dataset: { currency: o.code } },
       h('div.zk-cur-head',
         h('span.zk-cur-name', purifyOf(o.code)),
-        h('span.zk-cur-left', h('span.zk-cur-left-label', 'متبقي'), amountText(o.remaining, { currency: o.code, tone: 'neutral' })),
-        several ? button('سجّل', { variant: 'soft', size: 'sm', ariaLabel: `سجّل ${purifyOf(o.code)}`, onClick: () => record(o.code) }) : null))))
+        h('span.zk-cur-left', h('span.zk-cur-left-label', 'متبقي'), amountText(o.remaining, { currency: o.code, tone: 'neutral' }))),
+      several ? button('سجّل', { variant: 'soft', size: 'sm', ariaLabel: `سجّل ${purifyOf(o.code)}`, onClick: () => record(o.code) }) : null)))
     : null;
   const rows = pur.items.map((it) => {
     const unknown = it.needsPct || it.pct === null || it.pct === undefined;

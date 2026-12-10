@@ -1,5 +1,6 @@
 // Investments + zakat journey: holding form, buy/sell/profit, price, metal prices, details sheet, delete + undo,
-// zakat hawl, payment, closing the hawl, purification, a Saudi-riyal case, and the same screens in fake-Claude mode.
+// zakat hawl, payment, closing the hawl, purification, a Saudi-riyal case, zakat and purification owed in pounds and
+// riyals (SPEC 13.4), and the same screens in fake-Claude mode.
 const SAR_NOTE = '// needs SPEC 13 domain';
 
 async function sarSupported(h) {
@@ -15,6 +16,16 @@ async function sarSupported(h) {
 async function closeTop(h) {
   await h.closeModal();
   await h.settle(250);
+}
+
+/** Waits until the first element matching `selector` has text matching `re` (the screen re-renders after a save). */
+async function waitText(page, selector, re) {
+  try {
+    await page.waitForFunction(([sel, src]) => new RegExp(src).test((document.querySelector(sel) || {}).innerText || ''), [selector, re.source], { timeout: 5000 });
+  } catch {
+    const now = await page.locator(selector).first().innerText().catch(() => '(missing)');
+    throw new Error(`expected ${selector} to match ${re}, it reads: ${now}`);
+  }
 }
 
 async function fillHolding(h, { name, cls }) {
@@ -190,12 +201,110 @@ async function saudi({ page, h, assert }) {
   void st0;
 }
 
+// ---- zakat and purification owed in two currencies (a fresh app): what each currency owes, the valuation date's
+// exchange rate asked for before the hawl is closed, each currency paid from its own account and exactly settled.
+async function twoCurrencies({ openApp, assert }) {
+  const { page, h } = await openApp();
+  await h.finishOnboarding();
+  await h.dispatch({ type: 'settings/update', patch: { metalPrices: { gold24: 660000, silver: 7800 }, nisabBasis: 'silver', zakatCalendar: 'hijri', hawlStartDate: '2025-06-01' } });
+  // the only riyal rate is far from the end of the hawl: the estimate warns and closing asks for that day's rate
+  await h.dispatch({ type: 'fx/setRate', currency: 'SAR', rate: 13, date: '2025-01-01' });
+  await h.dispatch({ type: 'account/add', account: { name: 'بنك مصر', type: 'bank', openingBalance: 10000000, openingDate: '2025-01-01' } });
+  await h.dispatch({ type: 'account/add', account: { name: 'الراجحي', type: 'bank', openingBalance: 1000000, openingDate: '2025-01-01', currency: 'SAR' } });
+  let st = await h.state();
+  const bank = st.accounts.find((a) => a.name === 'بنك مصر');
+  const rajhi = st.accounts.find((a) => a.name === 'الراجحي');
+
+  await h.goto('zakat');
+  await h.expectText('سعر الصرف قديم');
+  await h.expectText('سجّل سعر يوم التقييم');
+  // 2.5% of 100,000 ج.م and of 10,000 ر.س, each in its own currency
+  assert.match(await page.locator('.zk-due-box .zk-cur[data-currency="EGP"]').innerText(), /زكاة الجنيه[\s\S]*2,500[\s\S]*ج\.م/);
+  assert.match(await page.locator('.zk-due-box .zk-cur[data-currency="SAR"]').innerText(), /زكاة الريال[\s\S]*250[\s\S]*ر\.س/);
+  await h.expectText('المتبقي بسعر النهارده');
+
+  // closing the hawl: the rate of the valuation date first (required, can be skipped), then the confirmation
+  await h.click('اقفل الحول');
+  await h.expectText('سعر الصرف يوم التقييم');
+  assert.equal(await h.modal().getByRole('button', { name: 'كمّل بالسعر المحفوظ' }).count(), 1);
+  await h.submit();
+  await h.expectText('اكتب سعرًا صحيحًا أكبر من صفر');
+  await h.fill('rate_SAR', '14.5');
+  await h.submit();
+  await h.expectToast('اتحفظ سعر الصرف');
+  const confirm = page.locator('.modal', { hasText: 'هنثبّت حساب الزكاة' });
+  await confirm.waitFor({ state: 'visible', timeout: 5000 });
+  assert.match(await confirm.innerText(), /2,500[\s\S]*زكاة الجنيه و[\s\S]*250[\s\S]*زكاة الريال/);
+  await confirm.getByRole('button', { name: 'اقفل الحول' }).click();
+  await h.expectToast('اتقفل الحول');
+  await h.expectText('تدفع الزكاة دلوقتي؟');
+  await h.click('بعدين');
+  st = await h.state();
+  const rec = st.zakatRecords[0];
+  assert.deepEqual(rec.dueByCurrency, { EGP: 250000, SAR: 25000 });
+  assert.equal(rec.valuationDate, rec.hawlEnd);
+  assert.equal(rec.due, 612500, 'valued at the saved rate: 2,500 + 250 x 14.5');
+  assert.ok(st.settings.fxRates.some((r) => r.currency === 'SAR' && r.date === rec.hawlEnd && r.rate === 14.5), 'the rate of the valuation date was saved');
+  await waitText(page, '.zk-record', /المتبقي بسعر النهارده/);
+
+  // pay 1: the pound account, the pound zakat exactly; the riyals stay owed
+  await h.click('.zk-record button');
+  await h.expectText('الحول المنتهي في');
+  assert.equal(await h.modal().locator('select[name="accountId"]').inputValue(), bank.id);
+  assert.equal(await h.modal().locator('[data-name="amount"] input').inputValue(), '2500');
+  assert.match(await h.modal().locator('.zk-pay-info').innerText(), /هيفضل عليك[\s\S]*250[\s\S]*ر\.س/);
+  assert.equal(await h.modal().getByRole('button', { name: /ادفع الكل من الحساب ده/ }).count(), 1);
+  await h.submit();
+  await h.expectToast('اتسجلت دفعة الزكاة');
+  await waitText(page, '.zk-record .zk-cur[data-currency="EGP"]', /اتسددت/);
+  await waitText(page, '.zk-record .zk-cur[data-currency="SAR"]', /متبقي[\s\S]*250[\s\S]*ر\.س/);
+
+  // pay 2: the riyal account, the riyal zakat exactly
+  await h.click('.zk-record button');
+  assert.equal(await h.modal().locator('select[name="accountId"]').inputValue(), rajhi.id);
+  assert.equal(await h.modal().locator('[data-name="amount"] input').inputValue(), '250');
+  assert.match(await h.modal().locator('.zk-pay-info').innerText(), /الدفعة دي بتغطي المتبقي كله/);
+  await h.submit();
+  await h.expectToast('اتسجلت دفعة الزكاة');
+  await waitText(page, '.zk-record', /اتسددت/);
+  assert.equal(await page.locator('.zk-record button', { hasText: 'ادفع' }).count(), 0, 'nothing left to pay for that hawl');
+  st = await h.state();
+  const pays = st.transactions.filter((t) => t.type === 'zakat' && t.hawlKey === rec.hawlEnd).map((t) => `${t.accountId}:${t.amount}`).sort();
+  assert.deepEqual(pays, [`${bank.id}:250000`, `${rajhi.id}:25000`].sort());
+
+  // purification owed in both currencies: one button per currency, each from an account in that currency
+  await h.dispatch({ type: 'tx/add', tx: { type: 'income', amount: 20000, accountId: bank.id, categoryId: 'inc_interest', date: '2026-12-01' } });
+  await h.dispatch({ type: 'tx/add', tx: { type: 'income', amount: 5000, accountId: rajhi.id, categoryId: 'inc_interest', date: '2026-12-01' } });
+  await h.goto('zakat');
+  await h.expectText('تطهير الريال');
+  assert.equal(await page.locator('.zk-purify button', { hasText: 'سجّل تطهير' }).count(), 0, 'no single button for two currencies');
+  await h.click('سجّل تطهير الريال');
+  assert.equal(await h.modal().locator('select[name="accountId"]').inputValue(), rajhi.id);
+  assert.equal(await h.modal().locator('[data-name="amount"] input').inputValue(), '50');
+  assert.equal(await h.modal().locator('input[name="purification"]').isChecked(), true);
+  await h.submit();
+  await h.expectToast('اتسجّلت المعاملة');
+  // only pounds are left: the single button again, prefilled from the pound account
+  await waitText(page, '.zk-purify', /سجّل تطهير/);
+  await h.click('سجّل تطهير');
+  assert.equal(await h.modal().locator('select[name="accountId"]').inputValue(), bank.id);
+  assert.equal(await h.modal().locator('[data-name="amount"] input').inputValue(), '200');
+  await h.submit();
+  await h.expectToast('اتسجّلت المعاملة');
+  st = await h.state();
+  const disposals = st.transactions.filter((t) => t.type === 'charity' && t.purification).map((t) => `${t.accountId}:${t.amount}`).sort();
+  assert.deepEqual(disposals, [`${bank.id}:20000`, `${rajhi.id}:5000`].sort());
+  await h.shot('zakat-two-currencies.png');
+}
+
 module.exports = {
   name: 'investments',
   async run(ctx) {
     await core(ctx);
-    if (await sarSupported(ctx.h)) await saudi(ctx);
-    else console.log(`investments journey: Saudi riyal steps skipped ${SAR_NOTE}`);
+    if (await sarSupported(ctx.h)) {
+      await saudi(ctx);
+      await twoCurrencies(ctx);
+    } else console.log(`investments journey: Saudi riyal steps skipped ${SAR_NOTE}`);
     // fake-Claude mode: the screens and a form work the same; exports are not used here.
     const app = await ctx.openApp({ claude: true });
     await app.h.finishOnboarding();

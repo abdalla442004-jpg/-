@@ -26,11 +26,38 @@
 .zk-paid-row { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); font-size: 0.9375rem; }
 .zk-link { background: none; border: 0; padding: 0; min-height: 44px; color: var(--primary-fg); font-weight: 700; text-decoration: underline; cursor: pointer; font-size: inherit; }
 .zk-percur { display: flex; flex-direction: column; gap: 6px; padding: var(--space-3); border-radius: var(--radius); background: var(--surface-2); }
+/* What each currency owes: one row per currency ("زكاة الريال · متبقي 577 ر.س", then due and paid). It sits on
+   tinted boxes (the due box, the pay summary), so it uses the card surface with a border to stand out. */
+.zk-curs { align-self: stretch; gap: 0; padding: 0 var(--space-3); background: var(--surface); border: 1px solid var(--border); }
+.zk-cur { display: flex; flex-direction: column; gap: 2px; padding-block: 8px; border-block-end: 1px solid var(--border); min-width: 0; }
+.zk-cur:last-child { border-block-end: 0; }
+.zk-cur-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px var(--space-2); }
+.zk-cur-name { font-weight: 700; }
+.zk-cur-left { display: inline-flex; align-items: baseline; gap: 6px; margin-inline-start: auto; font-weight: 800; }
+.zk-cur-left-label { color: var(--muted); font-size: 0.8125rem; font-weight: 600; }
+.zk-cur-head .badge { margin-inline-start: auto; }
+/* a row with its own button (purification per currency): the button stays beside the text on a narrow phone */
+.zk-cur-act { flex-direction: row; align-items: center; gap: var(--space-2); }
+.zk-cur-act > .zk-cur-head { flex: 1; min-width: 0; }
+.zk-cur-act > .btn { flex: none; }
+.zk-cur-sub { color: var(--muted); font-size: 0.75rem; }
+.zk-record { flex-wrap: wrap; }
+.zk-record > .zk-curs { flex-basis: 100%; }
+/* an amount never wraps away from its currency ("245,000" on one line, "ج.م" on the next) */
+.zk-record .sensitive, .zk-cur-sub .sensitive { white-space: nowrap; }
 .zk-method-list { margin: 0; padding-inline-start: 1.2em; display: flex; flex-direction: column; gap: 8px; line-height: 1.7; font-size: 0.9375rem; }
 .zk-record .list-trailing { align-items: flex-end; gap: 6px; }
 
 /* Forms */
 .zk-pay-summary { display: flex; flex-direction: column; padding: var(--space-3); border-radius: var(--radius); background: var(--surface-2); gap: 6px; }
+/* The hawl the payment is for: the label, then the date on its own line (a long date never leaves "في" or "هـ" alone). */
+.zk-pay-hawl { display: flex; flex-direction: column; gap: 2px; padding-block-end: 6px; border-block-end: 1px solid var(--border); }
+.zk-pay-hawl-label { color: var(--muted); font-size: 0.8125rem; font-weight: 600; }
+.zk-pay-hawl-date { font-size: 0.9375rem; font-weight: 800; }
+.zk-pay-hawl-date > span { white-space: nowrap; }
+.zk-pay-all:empty { display: none; }
+.zk-pay-all .btn { white-space: normal; text-align: start; }
+.zk-rate-skip { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
 .zk-pay-row { display: flex; justify-content: space-between; gap: var(--space-3); font-size: 0.9375rem; }
 .zk-pay-remaining { font-weight: 800; color: var(--primary-fg); }
 .zk-pay-info { color: var(--muted); font-size: 0.875rem; font-weight: 600; min-height: 1.4em; }

@@ -228,7 +228,9 @@ export function openZakatPayForm(ctx, { hawlKey, amount } = {}) {
 
   const paintSummary = () => {
     const dueLabel = target.isRecord || z.hawl.status === 'due' ? 'الزكاة المستحقة' : 'الزكاة المقدّرة (تقديري)';
-    const head = h('div.zk-pay-hawl', h('span.zk-pay-hawl-label', 'الحول المنتهي في'), h('strong.zk-pay-hawl-date', `${fmtDate(target.key)} · ${hijri(target.key)}`));
+    // the date on its own line under the label; each calendar's date is kept whole if the line has to wrap
+    const head = h('div.zk-pay-hawl', h('span.zk-pay-hawl-label', 'الحول المنتهي في'),
+      h('strong.zk-pay-hawl-date', h('span', fmtDate(target.key)), ' · ', h('span', hijri(target.key))));
     if (showsCurrencies(target.rows, target.currency)) {
       summary.replaceChildren(head,
         h('div.zk-pay-row', h('span', dueLabel), h('strong', amountText(target.due, { currency: target.currency, tone: 'neutral' }))),

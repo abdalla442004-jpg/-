@@ -282,6 +282,13 @@ async function normalMode({ page, h, assert, errors }) {
   await h.expectText('حسب العملة');
   assert.match(await page.locator('.accounts-card', { hasText: 'راجحي اختبار' }).innerText(), /ر\.س/);
   assert.match(await page.locator('.accounts-card', { hasText: 'راجحي اختبار' }).innerText(), /≈/);
+  // the by-currency card says which prices it updates (gold and silver prices have their own button elsewhere)
+  const fxButton = page.locator('.accounts-bycur').getByRole('button', { name: 'تحديث سعر الصرف', exact: true });
+  assert.equal(await fxButton.count(), 1);
+  assert.equal(await page.locator('.accounts-bycur').getByRole('button', { name: 'تحديث الأسعار', exact: true }).count(), 0);
+  await fxButton.click();
+  await h.waitView('settings');
+  assert.match(await page.evaluate(() => location.hash), /section=fx/);
   await h.goto('transactions');
   await openFab(page, h);
   await h.fill('type', 'تحويل');
@@ -359,6 +366,23 @@ async function normalMode({ page, h, assert, errors }) {
   assert.equal(await accountNow(), usual, 'other types go back to the usual account');
   assert.equal(await page.locator('.modal [data-name="amount"] input').inputValue(), '', 'the zakat amount filled in by the form is cleared');
   await h.shot('05-zakat-hawl.png');
+  await h.closeModal();
+  // paid back-dated, the amount follows the date: the pounds owed convert at the payment date's rate, the rate the
+  // zakat is credited at, so paying what is filled in settles the closed hawl
+  await openFab(page, h);
+  await h.fill('type', 'أنواع أخرى');
+  await h.fill('otherType', 'zakat');
+  await h.fill('hawlKey', '2026-01-01');
+  const atToday = await amountNow();
+  await h.fill('date', '2026-07-15');
+  assert.notEqual(await amountNow(), atToday, 'the amount follows the payment date');
+  await h.submit();
+  await h.expectToast('اتسجّلت المعاملة');
+  await modalGone(page);
+  await openFab(page, h);
+  await h.fill('type', 'أنواع أخرى');
+  await h.fill('otherType', 'zakat');
+  assert.equal(await page.locator('.modal select[name="hawlKey"] option', { hasText: 'حول انتهى 1 يناير 2026' }).count(), 0, 'nothing is left on the closed hawl');
   await h.closeModal();
   assert.deepEqual(errors, []);
 }
