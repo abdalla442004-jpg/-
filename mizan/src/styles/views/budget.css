@@ -11,13 +11,13 @@
 .budget-stat-value .amount-cur { font-size: 0.75rem; }
 .budget-fx-note { margin: var(--space-3) 0 0; }
 .budget-list { list-style: none; margin: 0; padding: 0; display: grid; }
-.budget-row { padding: var(--space-3) var(--space-4); display: grid; gap: var(--space-2); border-block-end: 1px solid var(--border); }
+.budget-row { padding: var(--space-3) var(--space-4); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); border-block-end: 1px solid var(--border); }
 .budget-row:last-child { border-block-end: 0; }
 .budget-row-head { display: flex; align-items: center; gap: var(--space-3); }
 .budget-row-icon { font-size: 1.5rem; line-height: 1; flex: none; }
 .budget-row-title { flex: 1; min-width: 0; display: grid; gap: 2px; }
 .budget-row-name { font-weight: 600; overflow-wrap: anywhere; }
-.budget-row-nums { white-space: nowrap; font-size: 0.875rem; color: var(--text-2); }
+.budget-row-nums { white-space: normal; overflow-wrap: anywhere; font-size: 0.875rem; color: var(--text-2); }
 .budget-row-foot { display: flex; justify-content: space-between; gap: var(--space-2); }
 .budget-over { color: var(--danger); }
 .budget-good { color: var(--success); }
@@ -34,6 +34,12 @@
 .budget-sug-row { display: flex; align-items: center; gap: var(--space-3); min-height: 44px; border-block-end: 1px solid var(--border); }
 .budget-sug-name { flex: 1; min-width: 0; }
 .budget-sug-old { text-decoration: line-through; font-size: 0.85rem; }
+.budget-sug-old, .budget-sug-new { min-width: 5.5em; text-align: end; }
+.budget-sug-arrow { flex: none; color: var(--text-3, var(--text-2)); }
+.budget-sug-head { min-height: 0; padding-block-end: var(--space-1); font-size: 0.8rem; color: var(--text-2); font-weight: 600; }
+.budget-sug-head .budget-sug-old { text-decoration: none; font-size: inherit; }
+.budget-sug-head .emoji, .budget-sug-head .budget-sug-arrow { width: 1.15em; height: 1px; }
+.budget-sug-head .budget-sug-arrow { width: 16px; }
 .budget-sug-total { display: flex; justify-content: space-between; font-weight: 700; padding-block: var(--space-2); }
 @media (min-width: 900px) {
   .budget-list { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--space-4); }

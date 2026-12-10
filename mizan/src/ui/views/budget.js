@@ -47,7 +47,7 @@ function openSuggest(ctx) {
       icon('chevronLeft', { size: 16, cls: 'budget-sug-arrow' }), // RTL: the arrow points from the current budget (start) to the suggested one
       h('span.budget-sug-new', amountText(suggestion[c.id], { tone: 'neutral' })));
   });
-  const head = h('li.budget-sug-row.budget-sug-head', { ariaHidden: 'true' },
+  const head = h('li.budget-sug-row.budget-sug-head', { role: 'presentation' },
     h('span.emoji'), h('span.budget-sug-name'),
     h('span.budget-sug-old', 'الحالية'), h('span.budget-sug-arrow'), h('span.budget-sug-new', 'المقترحة'));
   openModal({
