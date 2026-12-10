@@ -54,11 +54,15 @@ async function core({ page, h, assert }) {
   assert.equal(await page.locator('.modal [data-name="gold21"] input').inputValue(), '5775');
   assert.equal(await page.locator('.modal [data-name="gold18"] input').inputValue(), '4950');
   await h.fill('silver', '78');
+  // opened from the screen: the prices are of today (the date field's default), with no note about a past day
+  const priceDay = await h.modal().locator('[data-name="metalPricesUpdatedAt"] input').inputValue();
+  assert.equal(await h.modal().getByText('أسعار يوم', { exact: false }).count(), 0, 'no past-day note');
   await h.submit();
-  await h.expectToast('اتحدّثت أسعار المعادن');
+  await h.expectToast('اتحدّثت أسعار الذهب والفضة');
   let st = await h.state();
   assert.equal(st.settings.metalPrices.gold21, 577500);
   assert.equal(st.settings.metalPrices.silver, 7800);
+  assert.equal(st.settings.metalPricesUpdatedAt.slice(0, 10), priceDay);
 
   // ---- holding form: validation error, then create
   await h.click('استثمار جديد');
