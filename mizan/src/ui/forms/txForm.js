@@ -3,6 +3,7 @@
 import { h, domId } from '../dom.js';
 import { icon } from '../icons.js';
 import { openModal, confirmDialog } from '../components/modal.js';
+import { undoAction } from '../components/toast.js';
 import {
   field, input, amountInput, dateInput, select, toggle, segmented, chips, setErrors,
 } from '../components/form.js';
@@ -10,9 +11,10 @@ import { alertBox, button } from '../components/widgets.js';
 import { money, num, date as fmtDate } from '../format.js';
 import { TX_TYPES } from '../../core/constants.js';
 import { addDays, isValidISO } from '../../core/dates.js';
-import { currencyInfo, isCurrencyCode } from '../../core/currencies.js';
+import { CURRENCY_CODES, currencyInfo, isCurrencyCode } from '../../core/currencies.js';
 import { baseCurrency, convert, currenciesInUse, impliedRate } from '../../core/fx.js';
 import { resolveAccountBucket, activeGoalIds, accountBalances } from '../../domain/ledger.js';
+import { computePurification } from '../../domain/purification.js';
 import { getDerived } from '../../domain/derive.js';
 import { openInvestTxForm } from './investTxForm.js';
 import { openCategoryForm } from './categoryForm.js';
@@ -33,6 +35,8 @@ const FIELD_NAMES = ['amount', 'toAmount', 'categoryId', 'accountId', 'toAccount
 const RIBA_HINT = 'الفايدة البنكية مش دخل ليك: هتتسجل لوحدها عشان تخرجها في وجوه الخير (تطهير)';
 
 const otherLabel = (t) => OTHER_LABELS[t] || TX_TYPES[t].label;
+/** Money inside a sentence: blurs with "إخفاء المبالغ" (body.hide-amounts .sensitive). */
+const sens = (text) => h('span.sensitive', text);
 
 const live = (ctx) => {
   const state = ctx.store && ctx.store.getState ? ctx.store.getState() : ctx.state;
@@ -109,7 +113,7 @@ export function openTxForm(ctx, { tx, type, prefill, onSaved } = {}) {
     : null;
 
   const typeC = segmented({
-    name: 'type', value: mainType, cls: 'transactions-types',
+    name: 'type', value: mainType, cls: 'transactions-types', label: 'نوع المعاملة', // no visible label: the group names itself
     options: [
       { value: 'expense', label: 'مصروف' }, { value: 'income', label: 'دخل' },
       { value: 'transfer', label: 'تحويل' }, { value: 'other', label: 'أنواع أخرى' },
@@ -198,6 +202,9 @@ export function openTxForm(ctx, { tx, type, prefill, onSaved } = {}) {
   const otherField = field({ label: 'نوع المعاملة', name: 'otherType', control: otherC });
   const catHost = h('div.transactions-cats');
   const catField = field({ label: 'التصنيف', name: 'categoryId', control: catHost });
+  // field() names the host div, which holds the category radio group and its two tool buttons. The radio group names
+  // itself (buildCats), so the host stays an unnamed group and screen readers do not hear "التصنيف" twice.
+  catHost.removeAttribute('aria-labelledby');
   const ribaBox = h('div.transactions-riba', { hidden: true }, alertBox({ tone: 'warning', message: RIBA_HINT }));
   const debtHost = h('div.transactions-debt');
   const hawlField = field({
@@ -205,7 +212,8 @@ export function openTxForm(ctx, { tx, type, prefill, onSaved } = {}) {
     hint: hawls.length ? 'الزكاة بتتربط بالحول عشان نعرف المتبقي منها.' : 'لسه محدّدتش حول للزكاة. تقدر تسجّل الدفعة وتربطها بعدين من شاشة الزكاة.',
   });
   const dirField = field({ label: 'اتجاه التسوية', name: 'direction', control: dirC });
-  const purifyHint = h('p.field-hint');
+  const purifyHint = h('p.field-hint', { id: domId('hint') });
+  purifyC.input.setAttribute('aria-describedby', purifyHint.id); // the switch is heard with what it settles
   const purifyField = h('div.field', { dataset: { field: 'purification' } }, purifyC, purifyHint);
   const accountField = field({ label: 'الحساب', name: 'accountId', control: accountC });
   const toAccountField = field({ label: 'إلى حساب', name: 'toAccountId', control: toAccountC });
@@ -256,6 +264,7 @@ export function openTxForm(ctx, { tx, type, prefill, onSaved } = {}) {
     prefillZakat();
     paintRate();
     paintOverdraft();
+    if (effType() === 'charity') paintPurify(); // what is left to give away depends on the account's currency
   }
 
   // What is left to pay on a hawl, per currency (parts), and the date its wealth was valued on: a saved hawl first,
@@ -335,8 +344,9 @@ export function openTxForm(ctx, { tx, type, prefill, onSaved } = {}) {
     catKind = kind;
     const opts = categoryOptions(kind);
     const pick = select !== undefined ? select : (init.categoryId || '');
+    // The radio group carries the field's name itself (the field label names the host div, see catField).
     catControl = chips({
-      name: 'categoryId', value: pick, options: opts, cls: 'transactions-chips',
+      name: 'categoryId', value: pick, options: opts, cls: 'transactions-chips', label: 'التصنيف',
       onChange: () => { paintCatVisibility(opts.length); paintRiba(); },
     });
     const add = h('button.chips-item.transactions-add-cat', {
@@ -369,12 +379,43 @@ export function openTxForm(ctx, { tx, type, prefill, onSaved } = {}) {
     ribaBox.hidden = !(effType() === 'income' && cat && cat.dispose);
   }
 
+  // What is left to give away, per currency (computePurification byCurrency, native minor units). When a disposal is
+  // being edited, it is what was left before it (like the balance warning), so the hint says what this one settles.
+  let purifyMemo = null;
+  function purificationLeft() {
+    const { state: st, d: dd } = live(ctx);
+    if (!editing) return dd.purification || {};
+    if (!purifyMemo || purifyMemo.state !== st) {
+      purifyMemo = { state: st, p: computePurification({ ...st, transactions: st.transactions.filter((x) => x.id !== tx.id) }, ctx.today) };
+    }
+    return purifyMemo.p;
+  }
+
+  // Purification is owed per currency (SPEC §13.4): a disposal settles what is owed in its account's currency first;
+  // only an excess, converted at its date, settles the base currency's due, then the other currencies'. So the hint
+  // shows what is left in the paying account's currency, or, with nothing left there, where the money goes instead.
   function paintPurify() {
-    const p = d.purification || {};
-    const rem = p.remainingBase ?? p.remaining ?? 0;
-    purifyHint.textContent = purifyC.checked
-      ? (rem > 0 ? `ده بيتخصم من المتبقي عليك تتخلص منه (${money(rem, { currency: base })}).` : 'الصدقة دي هتتحسب تطهير لمال غير مشروع، مش صدقة عادية.')
-      : 'سيبها مقفولة لو دي صدقة عادية. شغّلها لو بتتخلص من فايدة بنكية أو دخل غير مشروع.';
+    if (!purifyC.checked) {
+      purifyHint.replaceChildren('سيبها مقفولة لو دي صدقة عادية. شغّلها لو بتتخلص من فايدة بنكية أو دخل غير مشروع.');
+      return;
+    }
+    const p = purificationLeft();
+    const by = p.byCurrency && typeof p.byCurrency === 'object' && !Array.isArray(p.byCurrency) ? p.byCurrency : null;
+    const left = (code) => {
+      const v = by ? (by[code] || {}).remaining : (code === base ? (p.remainingBase ?? p.remaining) : 0); // no byCurrency: one currency, the base
+      return Math.max(0, Number(v) || 0);
+    };
+    const inCur = (code) => `بال${currencyInfo(code).short}`;
+    const cur = curOf(accountC.value);
+    const next = [base, ...CURRENCY_CODES.filter((c) => c !== base)].find((c) => c !== cur && left(c) > 0);
+    if (left(cur) > 0) {
+      purifyHint.replaceChildren(`ده بيتخصم من المتبقي عليك تتخلص منه${multi ? ` ${inCur(cur)}` : ''} (`, sens(money(left(cur), { currency: cur })), ').');
+    } else if (next) {
+      purifyHint.replaceChildren(`مفيش عليك تطهير ${inCur(cur)}، فالمبلغ هيتحوّل بسعر يوم الدفع ويتخصم من المتبقي ${inCur(next)} (`,
+        sens(money(left(next), { currency: next })), ').');
+    } else {
+      purifyHint.replaceChildren('الصدقة دي هتتحسب تطهير لمال غير مشروع، مش صدقة عادية.');
+    }
   }
 
   function buildDebt() {
@@ -441,8 +482,7 @@ export function openTxForm(ctx, { tx, type, prefill, onSaved } = {}) {
       if (want && accountC.value !== want) accountC.value = want;
     }
     buildDebt();
-    onAccountsChanged(); // also fills in the zakat amount and repaints the balance warning
-    if (t === 'charity') paintPurify();
+    onAccountsChanged(); // also fills in the zakat amount and repaints the balance warning and the purification hint
   }
 
   // ----- save --------------------------------------------------------------
@@ -488,6 +528,7 @@ export function openTxForm(ctx, { tx, type, prefill, onSaved } = {}) {
       rateBox.replaceChildren();
       ({ state, d } = live(ctx));
       paintOverdraft();
+      if (effType() === 'charity') paintPurify(); // a disposal just saved lowers what is left
       ctx.toast('اتسجّلت. كمّل اللي بعدها', { type: 'success' });
       amountC.focus();
       if (onSaved) onSaved(saved);
@@ -503,8 +544,9 @@ export function openTxForm(ctx, { tx, type, prefill, onSaved } = {}) {
     if (!ok) return;
     const res = ctx.dispatch({ type: 'tx/delete', id: tx.id });
     if (!res.ok) { ctx.toast(res.error || MSG_GENERIC, { type: 'danger' }); return; }
+    const undo = undoAction(ctx.store); // right after the dispatch: it undoes only while nothing else changed since
     handle.close();
-    ctx.toast('اتحذف', { action: { label: 'تراجع', onClick: () => ctx.store.undo() } });
+    ctx.toast('اتحذف', { action: undo });
   }
 
   // ----- assemble ----------------------------------------------------------

@@ -28,6 +28,11 @@ const TYPE_FILTER_OPTIONS = [
 const GIVING_IN = new Set(['income', 'profit']);
 const GIVING_OUT = new Set(['expense', 'zakat', 'charity']);
 
+/** Money inside a line of text: blurs with "إخفاء المبالغ" (body.hide-amounts .sensitive), like the other screens. */
+const sens = (text) => h('span.sensitive', text);
+/** Text parts (strings or nodes) joined with the separator the rows use, ' · '. */
+const joinParts = (parts) => parts.flatMap((p, i) => (i ? [' · ', p] : [p]));
+
 function viewStateOf(ctx) {
   const v = ctx.viewState;
   if (v.month === undefined) Object.assign(v, { month: null, allTime: false, type: '', accountId: '', categoryId: '', currency: '', q: '', limit: PAGE });
@@ -96,11 +101,13 @@ export const view = {
       if (t.type === 'transfer') subParts.push(`من ${acc ? acc.name : 'حساب'}`);
       else if (acc) subParts.push(acc.name);
       if (t.note) subParts.push(t.note);
+      // Under the amount: what a transfer between two currencies delivered, else the base-currency value of an
+      // amount in another currency (at the rate of its own date). Each amount blurs when amounts are hidden.
       const sub = [];
       if (t.type === 'transfer' && t.toAmount && curOf(t.toAccountId) !== cur) {
-        sub.push(`وصل ${money(t.toAmount, { currency: curOf(t.toAccountId) })}`);
+        sub.push(h('span', 'وصل ', sens(money(t.toAmount, { currency: curOf(t.toAccountId) }))));
       } else if (cur !== base) {
-        sub.push(`≈ ${money(convert(t.amount, cur, base, state.settings, t.date), { currency: base })}`);
+        sub.push(h('span', '≈ ', sens(money(convert(t.amount, cur, base, state.settings, t.date), { currency: base }))));
       }
       const trailing = sign === 0
         ? amountText(t.amount, { tone: 'neutral', currency: cur })
@@ -112,7 +119,7 @@ export const view = {
         badges: [t.recurringId ? badge('متكررة', 'info') : null].filter(Boolean),
         subtitle: subParts.join(' · '),
         trailing,
-        trailingSub: sub.join(' · ') || undefined,
+        trailingSub: sub.length ? joinParts(sub) : undefined,
         cls: 'transactions-row',
         onClick: () => openTxForm(ctx, { tx: t }),
       });

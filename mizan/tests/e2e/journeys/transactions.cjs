@@ -48,6 +48,16 @@ async function normalMode({ page, h, assert, errors }) {
   assert.equal(st.accounts.length, 1);
   assert.equal(st.accounts[0].openingBalance, 500000);
 
+  // ----- every option group of the form is named for screen readers: the type switch (no visible label) and the
+  // category chips (the field label names the host around them, which is left unnamed so the name is heard once) ----
+  const txForm = page.locator('.modal').last();
+  assert.equal(await txForm.getByRole('radiogroup', { name: 'نوع المعاملة', exact: true }).count(), 1, 'the type switch is named');
+  assert.equal(await txForm.getByRole('radiogroup', { name: 'التصنيف', exact: true }).count(), 1, 'the category chips are named');
+  assert.equal(await txForm.getByRole('group', { name: 'التصنيف', exact: true }).count(), 0, 'the category name is not doubled');
+  const unnamedGroups = () => txForm.locator('[role="radiogroup"]').evaluateAll((els) => els
+    .filter((e) => e.offsetParent && !(e.getAttribute('aria-label') || '').trim() && !(e.getAttribute('aria-labelledby') || '').trim()).length);
+  assert.equal(await unnamedGroups(), 0, 'no visible radio group without a name');
+
   // ----- add an expense: validation first, then Arabic digits --------------------------------------------------
   await h.submit();
   await expectModalText(page, 'المبلغ لازم يكون رقم صحيح أكبر من صفر');
@@ -86,6 +96,29 @@ async function normalMode({ page, h, assert, errors }) {
   await page.locator('.toast', { hasText: 'اتحذف' }).getByRole('button', { name: 'تراجع' }).click();
   await h.settle(80);
   assert.equal((await txs(h)).length, 1);
+
+  // ... and only that deletion: when another change lands while its toast is open (a Claude request, another device),
+  // the undo refuses with a warning instead of taking that later change back in its place
+  const today = (await txs(h))[0].date; // the form's default date
+  const cashId = (await h.state()).accounts[0].id;
+  await h.dispatch({ type: 'tx/add', tx: { type: 'expense', amount: 2500, accountId: cashId, date: today, categoryId: 'exp_food', note: 'تجربة التراجع' } });
+  await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
+  await page.locator('.transactions-row', { hasText: 'تجربة التراجع' }).click();
+  await expectModalText(page, 'تعديل معاملة');
+  await page.locator('.modal').last().getByRole('button', { name: 'حذف' }).click();
+  await expectModalText(page, 'حذف المعاملة');
+  await h.click('احذف');
+  await h.expectToast('اتحذف');
+  await h.dispatch({ type: 'tx/add', tx: { type: 'expense', amount: 4000, accountId: cashId, date: today, categoryId: 'exp_food', note: 'طلب لاحق' } });
+  await page.locator('.toast', { hasText: 'اتحذف' }).last().getByRole('button', { name: 'تراجع' }).click();
+  await h.expectToast('مقدرناش نتراجع');
+  list = await txs(h);
+  assert.ok(!list.some((t) => t.note === 'تجربة التراجع'), 'the deletion stays');
+  const later = list.find((t) => t.note === 'طلب لاحق');
+  assert.ok(later, 'the later change is kept');
+  await h.dispatch({ type: 'tx/delete', id: later.id });
+  assert.equal((await txs(h)).length, 1);
+  await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove())); // toasts float over the page
 
   // ----- save and add another keeps the form open --------------------------------------------------------------
   await openFab(page, h);
@@ -159,6 +192,7 @@ async function normalMode({ page, h, assert, errors }) {
   await openFab(page, h);
   await h.fill('type', 'أنواع أخرى');
   await h.fill('otherType', 'adjust');
+  assert.equal(await page.locator('.modal').last().getByRole('radiogroup', { name: 'اتجاه التسوية', exact: true }).count(), 1, 'the direction switch is named by its field');
   await page.locator('.modal').last().getByRole('radio', { name: 'نقص من الرصيد' }).click();
   await h.fill('amount', '50');
   await h.submit();
@@ -211,6 +245,34 @@ async function normalMode({ page, h, assert, errors }) {
   await h.submit();
   await h.expectToast('الرصيد مظبوط');
   assert.equal((await txs(h)).filter((t) => t.note === 'تسوية رصيد').length, 1);
+  // the hint before a balance is typed has the form's hint style
+  await card('كاش اختبار').getByRole('button', { name: 'تسوية الرصيد' }).click();
+  await expectModalText(page, 'اكتب الرصيد الفعلي عشان نحسب الفرق');
+  assert.equal(await page.locator('.modal .accounts-diff p.field-hint').count(), 1);
+  // its toast's undo takes the adjustment back right away ...
+  await h.fill('real', '100000');
+  await h.submit();
+  await h.expectToast('اتسوّى الرصيد');
+  await modalGone(page);
+  await page.locator('.toast', { hasText: 'اتسوّى الرصيد' }).last().getByRole('button', { name: 'تراجع' }).click();
+  await h.settle(80);
+  assert.equal((await txs(h)).filter((t) => t.note === 'تسوية رصيد').length, 1, 'undone');
+  // ... but never a change that landed after it (a Claude request): it refuses and says so
+  await card('كاش اختبار').getByRole('button', { name: 'تسوية الرصيد' }).click();
+  await h.fill('real', '100000');
+  await h.submit();
+  await h.expectToast('اتسوّى الرصيد');
+  await modalGone(page);
+  await h.dispatch({ type: 'tx/add', tx: { type: 'expense', amount: 1000, accountId: cashId, date: today, categoryId: 'exp_food', note: 'طلب لاحق' } });
+  await page.locator('.toast', { hasText: 'اتسوّى الرصيد' }).last().getByRole('button', { name: 'تراجع' }).click();
+  await h.expectToast('مقدرناش نتراجع');
+  list = await txs(h);
+  assert.equal(list.filter((t) => t.note === 'تسوية رصيد').length, 2, 'the adjustment stays');
+  assert.ok(list.some((t) => t.note === 'طلب لاحق'), 'and so does the later change');
+  for (const t of list.filter((x) => x.note === 'طلب لاحق' || (x.note === 'تسوية رصيد' && x.id !== adj[0].id))) {
+    await h.dispatch({ type: 'tx/delete', id: t.id }); // back to one adjustment
+  }
+  await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove())); // toasts float over the cards
 
   // edit: currency is locked once the account has transactions (needs SPEC 13 domain for the lock itself)
   await card('بنك اختبار').getByRole('button', { name: 'تعديل' }).click();
@@ -235,6 +297,13 @@ async function normalMode({ page, h, assert, errors }) {
   await h.click('أرشفة الحساب');
   await h.expectToast('اتأرشف الحساب');
   await h.expectText('الحسابات المؤرشفة');
+  // the archive toast's undo takes back the archiving only: once another change landed, it refuses and says so
+  await h.dispatch({ type: 'tx/add', tx: { type: 'expense', amount: 1000, accountId: cashId, date: today, categoryId: 'exp_food', note: 'طلب لاحق ٢' } });
+  await page.locator('.toast', { hasText: 'اتأرشف الحساب' }).last().getByRole('button', { name: 'تراجع' }).click();
+  await h.expectToast('مقدرناش نتراجع');
+  assert.equal((await h.state()).accounts.find((a) => a.name === 'بنك اختبار ٢').archived, true, 'still archived');
+  assert.ok((await txs(h)).some((t) => t.note === 'طلب لاحق ٢'), 'the later change is kept');
+  await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove())); // toasts float over the list
   await page.locator('.accounts-archived summary, .accounts-archived .details-summary').first().click();
   await page.locator('.accounts-card', { hasText: 'بنك اختبار ٢' }).getByRole('button', { name: 'استرجاع' }).click();
   await h.expectToast('اتسترجع الحساب');
@@ -316,6 +385,62 @@ async function normalMode({ page, h, assert, errors }) {
   assert.ok((await page.locator('.transactions-note').count()) === 1, 'currency note under the totals');
   await h.shot('04-sar.png');
 
+  // ----- hidden amounts: what a transfer delivered and the pound value under a riyal amount blur with the rest -------
+  assert.ok(await page.locator('.transactions-row .list-trailing-sub', { hasText: 'وصل' }).count(), 'the transfer shows what it delivered');
+  assert.ok(await page.locator('.transactions-row .list-trailing-sub', { hasText: '≈' }).count(), 'a riyal row shows its value in pounds');
+  await h.dispatch({ type: 'settings/update', patch: { hideAmounts: true } });
+  await h.settle(60);
+  const readableAmounts = await page.$$eval('.transactions-row .list-trailing-sub', (els) => els.filter((el) => {
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      if (!/\d/.test(n.textContent)) continue;
+      let blurred = false;
+      for (let p = n.parentElement; p && !blurred && p !== el.parentElement; p = p.parentElement) blurred = getComputedStyle(p).filter.includes('blur');
+      if (!blurred) return true;
+    }
+    return false;
+  }).length);
+  assert.equal(readableAmounts, 0, 'no amount under a row stays readable');
+  await h.shot('04b-sar-hidden.png');
+  await h.dispatch({ type: 'settings/update', patch: { hideAmounts: false } });
+
+  // ----- purification is owed per currency: the hint shows what is left in the paying account's currency -----------
+  const purifyHint = async () => (await page.locator('.modal [data-field="purification"] .field-hint').innerText()).replace(/[⁦-⁩‎‏]/g, '');
+  const openPurification = async () => {
+    await openFab(page, h);
+    await h.fill('type', 'أنواع أخرى');
+    await h.fill('otherType', 'charity');
+    await page.locator('.modal').last().locator('label.toggle').click();
+  };
+  await h.dispatch({ type: 'tx/add', tx: { type: 'income', amount: 5000, accountId: sar.id, date: cross.date, categoryId: 'inc_interest', note: 'فايدة اختبار' } });
+  const ribaSar = (await txs(h)).find((t) => t.note === 'فايدة اختبار');
+  await openPurification();
+  await h.fill('accountId', sar.id);
+  assert.match(await purifyHint(), /المتبقي عليك تتخلص منه بالريال \(50 ر\.س\)/, 'what is left in riyals, not the total in pounds');
+  assert.equal(await page.locator('.modal [data-field="purification"] .field-hint .sensitive').count(), 1, 'the amount blurs with the others');
+  await h.fill('accountId', egp.id); // the hint follows the account
+  assert.match(await purifyHint(), /المتبقي عليك تتخلص منه بالجنيه \([\d,.]+ ج\.م\)/, 'what is left in pounds');
+  await h.fill('accountId', sar.id);
+  await h.fill('amount', '50');
+  await h.submit();
+  await h.expectToast('اتسجّلت المعاملة');
+  await modalGone(page);
+  const disposal = (await txs(h)).find((t) => t.type === 'charity' && t.purification && t.accountId === sar.id);
+  assert.equal(disposal.amount, 5000);
+  // nothing is left in riyals now: a riyal payment goes, converted, to what is left in pounds
+  await openPurification();
+  await h.fill('accountId', sar.id);
+  assert.match(await purifyHint(), /مفيش عليك تطهير بالريال، فالمبلغ هيتحوّل بسعر يوم الدفع ويتخصم من المتبقي بالجنيه \([\d,.]+ ج\.م\)/);
+  await h.closeModal();
+  // editing the disposal: what was left before it, so the hint says what it settles
+  await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
+  await page.locator('.transactions-row', { hasText: 'راجحي اختبار' }).filter({ hasText: 'تطهير مال غير مشروع' }).first().click();
+  await expectModalText(page, 'تعديل معاملة');
+  assert.match(await purifyHint(), /المتبقي عليك تتخلص منه بالريال \(50 ر\.س\)/, 'editing: what was left before this disposal');
+  await h.closeModal();
+  await h.dispatch({ type: 'tx/delete', id: disposal.id });
+  await h.dispatch({ type: 'tx/delete', id: ribaSar.id });
+
   // ----- zakat from the quick form: the amount left follows the hawl and the paying account ---------------------
   const amountNow = async () => Number(await page.locator('.modal [data-name="amount"] input').inputValue());
   const accountNow = async () => page.locator('.modal select[name="accountId"]').inputValue();
@@ -384,6 +509,20 @@ async function normalMode({ page, h, assert, errors }) {
   await h.fill('otherType', 'zakat');
   assert.equal(await page.locator('.modal select[name="hawlKey"] option', { hasText: 'حول انتهى 1 يناير 2026' }).count(), 0, 'nothing is left on the closed hawl');
   await h.closeModal();
+
+  // ----- accounts in a riyal base: saved rates are pounds per riyal, so the pound account is priced with the cross
+  // rate of the riyal's saved rate (14.25 today), never as "no saved rate" or "بسعر 1" -----------------------------
+  const plain = (s) => s.replace(/[⁦-⁩‎‏]/g, '');
+  await h.goto('accounts');
+  const poundRow = plain(await page.locator('.accounts-curitem', { hasText: 'جنيه مصري' }).innerText());
+  assert.match(poundRow, /1 جنيه = 0\.0702 ريال/, 'the pound row gives the rate in riyals');
+  assert.doesNotMatch(poundRow, /مفيش سعر محفوظ/, 'the riyal rate is saved');
+  assert.match(plain(await page.locator('.accounts-curitem', { hasText: 'ريال سعودي' }).innerText()), /العملة الأساسية/);
+  const poundCard = plain(await page.locator('.accounts-card', { hasText: 'حساب جاري بنك مصر' }).innerText());
+  assert.match(poundCard, /بسعر 0\.0702/, 'the pound account card uses the same rate');
+  assert.doesNotMatch(poundCard, /بسعر تقريبي/);
+  await page.locator('.accounts-bycur').evaluate((e) => e.scrollIntoView({ block: 'center', behavior: 'instant' }));
+  await h.shot('06-accounts-sar-base.png');
   assert.deepEqual(errors, []);
 }
 

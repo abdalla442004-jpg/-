@@ -5,13 +5,17 @@ import {
   pageHeader, button, iconButton, card, badge, amountText, emptyState, alertBox, details,
 } from '../components/widgets.js';
 import { confirmDialog } from '../components/modal.js';
+import { undoAction } from '../components/toast.js';
 import { money, pct, date as fmtDate, num } from '../format.js';
 import { ACCOUNT_TYPES } from '../../core/constants.js';
-import { currencyInfo, isCurrencyCode } from '../../core/currencies.js';
-import { baseCurrency, convert, rateFor, sumInBase, currenciesInUse, fxStatus } from '../../core/fx.js';
+import { FX_PIVOT, currencyInfo, isCurrencyCode } from '../../core/currencies.js';
+import { baseCurrency, convert, crossRate, sumInBase, currenciesInUse, fxStatus } from '../../core/fx.js';
 import { resolveAccountBucket, activeGoalIds } from '../../domain/ledger.js';
 import { openAccountForm, openReconcileForm } from '../forms/accountForm.js';
 import { openTxForm } from '../forms/txForm.js';
+
+/** A rate in a label: 2 decimals, 4 below 1 (one pound is about 0.07 riyal). */
+const rateNum = (rate) => num(rate, rate < 1 ? 4 : 2);
 
 const BUCKETS = [
   { id: 'operating', title: 'تشغيلي', hint: 'فلوس الصرف اليومي لحد المرتب الجاي', tone: 'primary' },
@@ -37,10 +41,12 @@ export const view = {
     const archived = state.accounts.filter((a) => a.archived);
     const toBaseSum = (list) => sumInBase(list.map((a) => ({ amount: bal(a), currency: curOf(a) })), settings, ctx.today);
 
+    // The undo toasts take back only this change: undoAction remembers the state the dispatch left and refuses (with a
+    // warning) once anything else changed the data, e.g. a Claude request applied while the toast was open.
     const archive = (a, value) => {
       const res = ctx.dispatch({ type: 'account/update', id: a.id, patch: { archived: value } });
       if (!res.ok) { ctx.toast(res.error, { type: 'danger' }); return; }
-      ctx.toast(value ? 'اتأرشف الحساب' : 'اتسترجع الحساب', { type: 'success', action: { label: 'تراجع', onClick: () => ctx.store.undo() } });
+      ctx.toast(value ? 'اتأرشف الحساب' : 'اتسترجع الحساب', { type: 'success', action: undoAction(ctx.store) }); // right after the dispatch
     };
 
     const remove = async (a) => {
@@ -50,7 +56,7 @@ export const view = {
       if (!ok) return;
       const res = ctx.dispatch({ type: 'account/delete', id: a.id });
       if (res.ok) {
-        ctx.toast('اتحذف', { action: { label: 'تراجع', onClick: () => ctx.store.undo() } });
+        ctx.toast('اتحذف', { action: undoAction(ctx.store) }); // right after the dispatch
         return;
       }
       const goArchive = await confirmDialog({
@@ -73,12 +79,16 @@ export const view = {
       ].filter(Boolean);
       let baseLine = null;
       if (cur !== base) {
-        const r = rateFor(settings, cur, ctx.today);
-        baseLine = h('div.accounts-base',
-          h('span.muted', '≈ '), h('span.amount', money(convert(b, cur, base, settings, ctx.today), { currency: base })),
-          h('span.muted.small', r.estimated
-            ? ` بسعر تقريبي (${num(r.rate, 2)}). حدّد السعر الفعلي من الإعدادات.`
-            : ` بسعر ${num(r.rate, 2)}${r.date ? ` (${fmtDate(r.date, 'short')})` : ''}`));
+        // Saved rates are pounds per unit (SPEC §13.1), so the label needs the cross rate of the account currency in
+        // the base (1 pound = 0.0698 riyal when the base is the riyal), never rateFor(cur) alone (1 for the pound).
+        const r = crossRate(settings, cur, base, ctx.today);
+        baseLine = r.ok
+          ? h('div.accounts-base',
+            h('span.muted', '≈ '), h('span.amount', money(convert(b, cur, base, settings, ctx.today), { currency: base })),
+            h('span.muted.small', r.estimated
+              ? ` بسعر تقريبي (${rateNum(r.rate)}). حدّد السعر الفعلي من الإعدادات.`
+              : ` بسعر ${rateNum(r.rate)}${r.date ? ` (${fmtDate(r.date, 'short')})` : ''}`))
+          : h('div.accounts-base.muted.small', 'مفيش سعر صرف للعملة دي. حدّده من الإعدادات.');
       }
       const actions = a.archived
         ? [
@@ -124,17 +134,23 @@ export const view = {
     if (multi) {
       const st = d.fx || fxStatus(state, ctx.today);
       const rateOf = new Map((st.rates || []).map((r) => [r.code, r]));
+      // Whether a pair's rate is saved, and how old it is, comes from its non-pound side (fxStatus has a row per
+      // currency other than the pound): the riyal's saved rate also prices the pound row when the base is the riyal.
+      const pairRows = (code) => [code, base].filter((c) => c !== FX_PIVOT).map((c) => rateOf.get(c)).filter(Boolean);
       currencyCard = card({
         title: 'حسب العملة', icon: 'coins', cls: 'accounts-bycur',
         actions: button('تحديث سعر الصرف', { variant: 'ghost', size: 'sm', icon: 'refresh', onClick: () => ctx.navigate('settings', { section: 'fx' }) }),
         children: h('div.accounts-curlist', inUse.map((code) => {
           const list = active.filter((a) => curOf(a) === code);
           const total = list.reduce((s, a) => s + bal(a), 0);
-          const r = rateOf.get(code);
           let rateText = '';
           if (code !== base) {
-            if (r && !r.missing && !r.estimated) rateText = `1 ${currencyInfo(code).short} = ${num(r.rate, 2)} ${currencyInfo(base).short}${r.stale ? ' (السعر قديم)' : ''}`;
-            else rateText = 'مفيش سعر محفوظ، بنستخدم سعر تقريبي';
+            const r = crossRate(settings, code, base, ctx.today);
+            const rows = pairRows(code);
+            const pair = `1 ${currencyInfo(code).short} = ${rateNum(r.rate)} ${currencyInfo(base).short}`;
+            if (!r.ok) rateText = 'مفيش سعر صرف للعملة دي';
+            else if (r.estimated || rows.some((x) => x.missing)) rateText = `مفيش سعر محفوظ، بنستخدم سعر تقريبي (${pair})`;
+            else rateText = `${pair}${rows.some((x) => x.stale) ? ' (السعر قديم)' : ''}`;
           }
           return h('div.accounts-curitem',
             h('div', h('div.strong', currencyInfo(code).name), rateText ? h('div.muted.small', rateText) : h('div.muted.small', 'العملة الأساسية')),

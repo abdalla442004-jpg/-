@@ -4,6 +4,10 @@
 .reports-periods { align-self: flex-start; max-width: 100%; }
 .reports-period-text { margin: 0; }
 .reports-note { margin: 0; padding: var(--space-2) var(--space-3); background: var(--surface-2); border-radius: var(--radius); line-height: 1.7; }
+/* tab panels: the period's report under the period tabs, and the breakdown under the category tabs */
+.reports-panel { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+.reports-panel > * { min-width: 0; }
+.reports-cat-panel { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
 .reports-grid { display: grid; gap: var(--space-4); grid-template-columns: minmax(0, 1fr); align-items: start; }
 @media (min-width: 960px) { .reports-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 

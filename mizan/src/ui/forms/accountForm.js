@@ -1,6 +1,7 @@
 // Account form (add / edit) and the reconcile form ("تسوية الرصيد"). Modal modules: they build their DOM once.
 import { h } from '../dom.js';
 import { openModal } from '../components/modal.js';
+import { undoAction } from '../components/toast.js';
 import {
   field, input, textarea, amountInput, currencySelect, select, dateInput, toggle, chips, setErrors,
 } from '../components/form.js';
@@ -158,7 +159,7 @@ export function openReconcileForm(ctx, account) {
   const paint = () => {
     const real = realC.getValue();
     diffBox.replaceChildren();
-    if (real === null) { diffBox.appendChild(h('span.muted', 'اكتب الرصيد الفعلي عشان نحسب الفرق.')); return; }
+    if (real === null) { diffBox.appendChild(h('p.field-hint', 'اكتب الرصيد الفعلي عشان نحسب الفرق.')); return; }
     const diff = real - current;
     if (diff === 0) {
       diffBox.appendChild(alertBox({ tone: 'success', message: 'الرصيد مظبوط، مفيش فرق.' }));
@@ -193,10 +194,11 @@ export function openReconcileForm(ctx, account) {
       tx: { type: 'adjust', date: ctx.today, amount: Math.abs(diff), accountId: account.id, direction: diff > 0 ? 'in' : 'out', note: 'تسوية رصيد' },
     });
     if (!res.ok) { setErrors(form, { real: res.error }); return; }
+    // Right after the dispatch: it undoes only while nothing else changed the data since (a Claude request applied
+    // while the toast is open is never taken back in place of this adjustment).
+    const undo = undoAction(ctx.store);
     handle.close();
-    ctx.toast(`اتسوّى الرصيد: ${diff > 0 ? 'زيادة' : 'نقص'} ${money(Math.abs(diff), { currency: cur })}`, {
-      type: 'success', action: { label: 'تراجع', onClick: () => ctx.store.undo() },
-    });
+    ctx.toast(`اتسوّى الرصيد: ${diff > 0 ? 'زيادة' : 'نقص'} ${money(Math.abs(diff), { currency: cur })}`, { type: 'success', action: undo });
   }
 
   const handle = openModal({ title: `تسوية رصيد «${account.name}»`, body: form, size: 'sm' });

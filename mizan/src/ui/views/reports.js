@@ -27,6 +27,14 @@ const DEFAULT_PERIOD = '3m';
 
 const baseOf = (state) => (isCurrencyCode(state.settings.currency) ? state.settings.currency : 'EGP');
 
+/** n with the Arabic noun form it takes: 1 and 2 stand alone, 3-10 take the plural, 0 and 11+ the singular. */
+function countText(n, [one, two, few, many]) {
+  if (n === 1) return one;
+  if (n === 2) return two;
+  return `${digitize(String(n))} ${n >= 3 && n <= 10 ? few : many}`;
+}
+const TX_FORMS = ['معاملة واحدة', 'معاملتين', 'معاملات', 'معاملة'];
+
 /** { from, to, label } of a period id, ending today. */
 function rangeOf(id, today) {
   const cur = monthKey(today);
@@ -50,7 +58,7 @@ function exportCsv(ctx, range) {
   if (!txs.length) { ctx.toast('مفيش معاملات في الفترة دي نصدّرها', { type: 'info' }); return; }
   const data = transactionsToCSV(ctx.state, txs);
   ctx.claude.saveFile({ filename: `mizan-transactions-${range.from}_${range.to}.csv`, data, mime: 'text/csv' }).then((res) => {
-    if (res && res.ok) ctx.toast(`اتصدّرت ${digitize(String(txs.length))} معاملة`, { type: 'success' });
+    if (res && res.ok) ctx.toast(`اتصدّرت ${countText(txs.length, TX_FORMS)}`, { type: 'success' });
     else ctx.toast((res && res.error) || 'مقدرناش نصدّر الملف', { type: 'danger' });
   });
 }
@@ -152,12 +160,20 @@ function categoryCard(ctx, range) {
             h('span.reports-rank-name', r.category.name),
             h('span.reports-rank-amount', amountText(r.amount, { tone: 'neutral' }))),
           h('div.reports-rank-sub',
-            h('span', `${digitize(String(r.count))} ${r.count === 1 ? 'معاملة' : 'معاملات'}`),
+            h('span', countText(r.count, TX_FORMS)),
             h('span.sensitive', pct(r.pct, 1))),
           progressBar({ value: r.pct, max: 100, tone: kind === 'income' ? 'success' : 'primary', label: r.category.name }))))),
     ];
   }
-  return card({ title: 'التصنيفات', subtitle: kind === 'expense' ? 'فين راحت فلوسك في الفترة' : 'منين جه دخلك في الفترة', icon: 'pie', actions: head, cls: 'reports-cat-card', children: body });
+  // The breakdown of the selected kind is the tab panel: tabs() gives it role="tabpanel", labels it with the selected
+  // tab and points that tab's aria-controls at it.
+  const panel = h('div.reports-cat-panel', { dataset: { kind } }, body);
+  const head = tabs({
+    items: [{ id: 'expense', label: 'المصروفات' }, { id: 'income', label: 'الدخل' }], active: kind,
+    label: 'نوع التصنيفات', panel,
+    onChange: (id) => { vs.catKind = id; ctx.rerender(); },
+  });
+  return card({ title: 'التصنيفات', subtitle: kind === 'expense' ? 'فين راحت فلوسك في الفترة' : 'منين جه دخلك في الفترة', icon: 'pie', actions: head, cls: 'reports-cat-card', children: panel });
 }
 
 function netWorthCard(ctx) {
@@ -253,18 +269,10 @@ export const view = {
         }));
     }
 
-    const periodTabs = tabs({
-      items: PERIODS.map((p) => ({ id: p.id, label: p.label })), active: period, cls: 'reports-periods',
-      onChange: (id) => { vs.period = id; ctx.rerender(); },
-    });
-
-    return h('div.page.reports-page',
-      pageHeader({
-        title: 'التقارير', subtitle: 'تحليل دخلك ومصروفاتك وثروتك',
-        actions: button('تصدير المعاملات CSV', { variant: 'secondary', icon: 'download', onClick: () => exportCsv(ctx, range) }),
-      }),
-      h('div.reports-toolbar', periodTabs,
-        h('p.reports-period-text.muted.small', `من ${date(range.from, 'long')} إلى ${date(range.to, 'long')}`)),
+    // Everything under the period tabs is the tab panel (the report of that period, with the 12-month charts that
+    // sit between its sections): tabs() gives it role="tabpanel", labels it with the selected period and points that
+    // tab's aria-controls at it.
+    const panel = h('div.reports-panel', { dataset: { period } },
       h('p.reports-note.muted.small',
         `كل المبالغ هنا بـ${currencyName(base)} (${currencySymbol(base)}). أي معاملة بعملة تانية بتتحوّل بسعر الصرف في يوم المعاملة نفسه.`),
       periodStats(ctx, range),
@@ -276,5 +284,19 @@ export const view = {
       h('div.reports-grid',
         topExpensesCard(ctx, range),
         givingCard(ctx, range)));
+    const periodTabs = tabs({
+      items: PERIODS.map((p) => ({ id: p.id, label: p.label })), active: period, cls: 'reports-periods',
+      label: 'فترة التقرير', panel,
+      onChange: (id) => { vs.period = id; ctx.rerender(); },
+    });
+
+    return h('div.page.reports-page',
+      pageHeader({
+        title: 'التقارير', subtitle: 'تحليل دخلك ومصروفاتك وثروتك',
+        actions: button('تصدير المعاملات CSV', { variant: 'secondary', icon: 'download', onClick: () => exportCsv(ctx, range) }),
+      }),
+      h('div.reports-toolbar', periodTabs,
+        h('p.reports-period-text.muted.small', `من ${date(range.from, 'long')} إلى ${date(range.to, 'long')}`)),
+      panel);
   },
 };

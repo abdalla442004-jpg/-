@@ -23,7 +23,7 @@ import {
 import { CURRENCIES, FX_STALE_DAYS, isCurrencyCode } from '../../core/currencies.js';
 import { rateFor, fxStatus } from '../../core/fx.js';
 import { formatMoney, normalizeDigits } from '../../core/money.js';
-import { formatDate } from '../../core/dates.js';
+import { formatDate, todayISO } from '../../core/dates.js';
 import { scoreRisk } from '../../domain/risk.js';
 import { targetAllocation } from '../../domain/portfolio.js';
 import { hawlInfo } from '../../domain/zakat.js';
@@ -60,6 +60,12 @@ function countText(n, [one, two, few, many]) {
   return `${digitize(String(n))} ${n >= 3 && n <= 10 ? few : many}`;
 }
 const TX_FORMS = ['معاملة واحدة', 'معاملتين', 'معاملات', 'معاملة'];
+
+/** Local clock time of a Date, 24-hour ("09:05"), in the user's digits; '' for an invalid date. */
+function clockTime(d) {
+  if (!(d instanceof Date) || Number.isNaN(d.getTime())) return '';
+  return digitize(d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }));
+}
 
 function showFieldError(f, msg) {
   const e = f.querySelector('.field-error');
@@ -1033,11 +1039,7 @@ function backupsBlock(ctx) {
   const vs = ctx.viewState;
   const storage = ctx.store.storage;
   const box = h('div.settings-backups', { dataset: { testid: 'backups' } });
-  const time = (iso) => {
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return '';
-    return digitize(d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }));
-  };
+  const time = (iso) => clockTime(new Date(iso));
   const draw = (list) => {
     box.replaceChildren();
     if (!list.length) { box.appendChild(h('p.muted', 'لسه مفيش نسخ تلقائية. ميزان بياخد نسخة كل يوم بتفتح فيه التطبيق.')); return; }
@@ -1123,6 +1125,167 @@ function dataCard(ctx) {
 
 const CLAUDE_EXAMPLES = ['سجّل في ميزان: دفعت 300 ريال إيجار', 'كام فلوسي المركونة؟', 'عليّا زكاة السنة دي؟'];
 
+// ----- the latest Claude requests -----------------------------------------------------------------
+// SPEC 14.3: the inbox processor writes each request's outcome on its doc in data/users/<uid>/lists/inbox (status
+// 'applied' | 'rejected', an Arabic `error`, `appliedAt`), whichever of the user's devices handled it. This list reads
+// those docs live with the same where('status', '==', …) queries the processor uses (no orderBy or limit, so no
+// composite index), and shows the newest CLAUDE_REQUESTS_SHOWN. Its listeners close once the list is off screen.
+
+const CLAUDE_REQUESTS_SHOWN = 10;
+const CLAUDE_FINAL_STATUSES = ['applied', 'rejected'];
+const CLAUDE_ACTION_LABELS = {
+  'tx/add': 'تسجيل معاملة', 'tx/update': 'تعديل معاملة', 'tx/delete': 'حذف معاملة',
+  'account/add': 'إضافة حساب', 'account/update': 'تعديل حساب',
+  'holding/add': 'إضافة استثمار', 'holding/update': 'تعديل استثمار', 'holding/setPrice': 'تحديث سعر استثمار',
+  'goal/add': 'إضافة هدف', 'goal/update': 'تعديل هدف', 'debt/add': 'إضافة دين', 'debt/update': 'تعديل دين',
+  'recurring/add': 'إضافة معاملة متكررة', 'recurring/update': 'تعديل معاملة متكررة', 'budget/set': 'تحديد ميزانية',
+  'settings/update': 'تحديث أسعار الذهب والفضة', 'fx/setRate': 'تحديث سعر الصرف',
+};
+const CLAUDE_REQUEST_NOTE_MAX = 200; // the processor keeps the same length of a note
+const CLAUDE_REQUEST_ERROR_MAX = 500;
+const CLAUDE_FEED_SWEEP_MS = 15000;
+
+/** The one live feed of handled requests while the list is on screen: { status, items, parts, boxes, stop() }. */
+let claudeFeed = null;
+
+const msOf = (v) => {
+  if (typeof v === 'number') return v;
+  if (typeof v === 'string') return Date.parse(v);
+  try { return v && typeof v.toMillis === 'function' ? v.toMillis() : NaN; } catch { return NaN; }
+};
+const textOf = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+
+function snapDocs(snap) {
+  if (!snap) return [];
+  if (Array.isArray(snap.docs)) return snap.docs;
+  const out = [];
+  if (typeof snap.forEach === 'function') snap.forEach((d) => out.push(d));
+  return out;
+}
+
+/** A request doc as the list shows it, or null when it is not a handled request. Everything is read defensively. */
+function requestOf(doc) {
+  let data = null;
+  try { data = doc && typeof doc.data === 'function' ? doc.data() : null; } catch { data = null; }
+  if (!data || typeof data !== 'object' || !CLAUDE_FINAL_STATUSES.includes(data.status)) return null;
+  const created = msOf(data.createdAt);
+  const handled = msOf(data.appliedAt);
+  return {
+    id: String(doc.id || ''),
+    status: data.status,
+    note: textOf(data.note, CLAUDE_REQUEST_NOTE_MAX),
+    action: data.action && typeof data.action === 'object' && typeof data.action.type === 'string' ? data.action.type : '',
+    error: data.status === 'rejected' ? textOf(data.error, CLAUDE_REQUEST_ERROR_MAX) : '',
+    at: Number.isFinite(handled) ? handled : created,
+    created: Number.isFinite(created) ? created : 0,
+  };
+}
+
+const newestFirst = (a, b) => ((Number.isFinite(b.at) ? b.at : 0) - (Number.isFinite(a.at) ? a.at : 0)) || (b.created - a.created) || (a.id < b.id ? -1 : 1);
+
+function startClaudeFeed() {
+  const feed = { status: 'loading', items: [], parts: {}, boxes: new Set(), offs: [], stopped: false, timer: null };
+  const close = () => {
+    for (const off of feed.offs.splice(0)) { try { off(); } catch { /* already closed */ } }
+  };
+  feed.stop = () => {
+    if (feed.stopped) return;
+    feed.stopped = true;
+    clearInterval(feed.timer);
+    close();
+    if (claudeFeed === feed) claudeFeed = null;
+  };
+  const fail = () => {
+    if (feed.stopped || feed.status === 'error') return;
+    feed.status = 'error';
+    close();
+    paintClaudeFeed(feed);
+  };
+  const onSnap = (status, snap) => {
+    if (feed.stopped || feed.status === 'error') return;
+    const docs = snapDocs(snap);
+    // an empty list from the local cache says nothing yet: wait for the server's answer
+    if (!docs.length && snap && snap.metadata && snap.metadata.fromCache && !feed.parts[status]) return;
+    feed.parts[status] = docs.map(requestOf).filter(Boolean);
+    if (CLAUDE_FINAL_STATUSES.every((s) => feed.parts[s])) {
+      feed.status = 'ready';
+      feed.items = CLAUDE_FINAL_STATUSES.flatMap((s) => feed.parts[s]).sort(newestFirst).slice(0, CLAUDE_REQUESTS_SHOWN);
+    }
+    paintClaudeFeed(feed);
+  };
+  (async () => {
+    const [db, user] = await Promise.all([useCapability('db'), useCapability('user')]);
+    let uid = null;
+    try { uid = user && typeof user.id === 'function' ? await user.id() : null; } catch { uid = null; }
+    if (feed.stopped) return;
+    if (!db || typeof db.collection !== 'function' || uid === null || uid === undefined || uid === '') { fail(); return; }
+    const path = `data/users/${uid}/lists/inbox`;
+    for (const status of CLAUDE_FINAL_STATUSES) {
+      const off = db.collection(path).where('status', '==', status).onSnapshot((snap) => onSnap(status, snap), fail);
+      if (typeof off === 'function') { if (feed.stopped || feed.status === 'error') off(); else feed.offs.push(off); }
+    }
+  })().catch(fail);
+  // the list leaves the screen with the settings view: stop listening once no copy of it is shown
+  feed.timer = setInterval(() => paintClaudeFeed(feed, { drawing: false }), CLAUDE_FEED_SWEEP_MS);
+  return feed;
+}
+
+function paintClaudeFeed(feed, { drawing = true } = {}) {
+  for (const box of [...feed.boxes]) if (!box.isConnected) feed.boxes.delete(box);
+  if (!feed.boxes.size) { feed.stop(); return; }
+  if (drawing) for (const box of feed.boxes) drawClaudeRequests(box, feed);
+}
+
+function claudeRequestRow(r) {
+  const applied = r.status === 'applied';
+  const label = CLAUDE_ACTION_LABELS[r.action] || 'طلب من Claude';
+  const when = Number.isFinite(r.at) ? new Date(r.at) : null;
+  const whenText = when && !Number.isNaN(when.getTime()) ? `${date(todayISO(when), 'long')} ${clockTime(when)}` : '';
+  return h(`div.settings-request.${applied ? 'is-applied' : 'is-rejected'}`, { dataset: { requestId: r.id, status: r.status } },
+    h('div.list-main',
+      h('div.list-title', h('span', r.note || label), h('span.list-badges', badge(applied ? 'اتنفّذ' : 'اترفض', applied ? 'success' : 'danger'))),
+      h('div.list-sub', [r.note ? label : '', whenText].filter(Boolean).join(' • ')),
+      !applied && r.error ? h('p.settings-request-error', r.error) : null));
+}
+
+function drawClaudeRequests(box, feed) {
+  if (feed.status === 'error') {
+    box.replaceChildren(
+      h('p.muted', 'مقدرناش نقرا طلبات Claude دلوقتي.'),
+      h('div.row', button('جرّب تاني', {
+        variant: 'soft', size: 'sm', icon: 'refresh',
+        onClick: () => {
+          const current = claudeFeed;
+          const boxes = [...feed.boxes, ...(current && current !== feed ? current.boxes : [])];
+          feed.stop();
+          if (current) current.stop();
+          const next = startClaudeFeed();
+          claudeFeed = next;
+          for (const b of boxes) next.boxes.add(b);
+          paintClaudeFeed(next);
+        },
+      })));
+    return;
+  }
+  if (feed.status === 'loading') { box.replaceChildren(h('p.muted', 'بنقرا طلبات Claude…')); return; }
+  if (!feed.items.length) {
+    box.replaceChildren(h('p.muted', 'مفيش طلبات من Claude لسه. لما تطلب من Claude في أي محادثة يسجّل أو يعدّل حاجة في ميزان، هتلاقي الطلب هنا.'));
+    return;
+  }
+  box.replaceChildren(h('div.list', feed.items.map(claudeRequestRow)));
+}
+
+function claudeRequestsBlock() {
+  const box = h('div.settings-requests', { dataset: { testid: 'claude-requests' } });
+  if (!claudeFeed) claudeFeed = startClaudeFeed();
+  claudeFeed.boxes.add(box);
+  drawClaudeRequests(box, claudeFeed);
+  return h('div.settings-block',
+    h('h3.settings-h4', 'آخر طلبات Claude'),
+    h('p.muted.small', `هنا آخر ${digitize(String(CLAUDE_REQUESTS_SHOWN))} طلبات بعتها Claude لميزان من محادثاتك، واللي اترفض منها مكتوب تحته السبب.`),
+    box);
+}
+
 function claudeCard(ctx) {
   const local = ctx.claude.storage !== 'claude';
   return settingsCard('claude', {
@@ -1139,6 +1302,7 @@ function claudeCard(ctx) {
             label: `انسخ الجملة: ${t}`,
             onClick: async () => { const ok = await copyText(t); ctx.toast(ok ? 'اتنسخت الجملة' : 'مقدرناش ننسخ، انسخها بإيدك', { type: ok ? 'success' : 'warning', duration: 2000 }); },
           }))))),
+      local ? null : claudeRequestsBlock(),
       h('div.row',
         button('اسأل ميزان', { variant: 'soft', size: 'sm', icon: 'sparkles', onClick: () => ctx.navigate('assistant') }),
         button('اقرأ الدليل', { variant: 'ghost', size: 'sm', icon: 'book', onClick: () => ctx.navigate('learn') }))),

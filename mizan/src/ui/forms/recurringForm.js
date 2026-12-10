@@ -3,37 +3,94 @@ import { h } from '../dom.js';
 import {
   field, input, select, chips, segmented, toggle, amountInput, dateInput, textarea, formActions, readForm, setErrors,
 } from '../components/form.js';
-import { openModal } from '../components/modal.js';
-import { currencyName } from '../format.js';
+import { openModal, confirmDialog } from '../components/modal.js';
+import { button } from '../components/widgets.js';
+import { timesText } from '../components/startupNotices.js';
+import { currencyName, digitize, date as fmtDate } from '../format.js';
 import { TX_TYPES, RECURRING_FREQUENCIES } from '../../core/constants.js';
 import { addDays } from '../../core/dates.js';
 import { isCurrencyCode } from '../../core/currencies.js';
+import { dueOccurrences } from '../../domain/recurring.js';
+import { AUTO_POST_WINDOW_DAYS } from '../../state/store.js';
+import { openAccountForm } from './accountForm.js';
 
 const RULE_TYPES = ['expense', 'income', 'transfer', 'charity', 'zakat', 'repay_out'];
 const TYPE_LABELS = {
   expense: 'مصروف', income: 'دخل', transfer: 'تحويل', charity: 'صدقة', zakat: 'زكاة', repay_out: 'سداد دين',
 };
 const FREQUENCY_NOUN = { weekly: ['أسبوع', 'أسبوعين', 'أسابيع'], monthly: ['شهر', 'شهرين', 'شهور'], yearly: ['سنة', 'سنتين', 'سنين'] };
+const MAX_COUNTED = 5000; // the store's own limit when it counts the occurrences of a rule that fell behind
 
 /** Currency of an account (defaults to the base currency while the multi-currency data is landing). */
-function accountCurrency(ctx, account) {
-  const base = ctx.state.settings.currency || 'EGP';
+function accountCurrency(settings, account) {
+  const base = settings.currency || 'EGP';
   return account && isCurrencyCode(account.currency) ? account.currency : base;
+}
+
+/**
+ * What saving would leave behind for start-up auto-posting, or null when there is nothing to say: the rule posts on
+ * its own, is active, and its next date is before today (a new rule: its start date; an edited one: the start date
+ * when it changed, else its current next date, and only when the save turns auto-posting or the rule back on or
+ * moves its start). -> { dates (occurrences up to today), held (the oldest is more than AUTO_POST_WINDOW_DAYS old:
+ * the store posts none of them and asks at the next start instead) }
+ */
+function pastOccurrences(data, rule, today) {
+  if (!data.autoPost || data.active === false) return null;
+  const moved = !rule || data.startDate !== rule.startDate;
+  if (rule && !moved && rule.autoPost && rule.active !== false) return null; // nothing new: it was already set so
+  const nextDate = moved ? data.startDate : rule.nextDate;
+  if (!nextDate || nextDate >= today) return null;
+  let dates = [];
+  try { dates = dueOccurrences({ ...data, nextDate }, today, MAX_COUNTED); } catch { dates = []; }
+  if (!dates.length) return null;
+  return { dates, held: dates[0] < addDays(today, -AUTO_POST_WINDOW_DAYS) };
+}
+
+/** The question before saving a rule whose start is in the past with auto-posting on (what the next start will do). */
+function pastStartMessage({ dates, held }) {
+  const one = dates.length === 1;
+  const span = one
+    ? `فيه مرة واحدة جه ميعادها، يوم ${fmtDate(dates[0], 'long')}.`
+    : `فيه ${timesText(dates.length)} جه ميعادها من ${fmtDate(dates[0], 'long')} لحد النهارده.`;
+  const where = 'من «المعاملات المتكررة» في الإعدادات';
+  if (held) {
+    return `${span} ${one ? 'فات عليها' : 'أقدمها فات عليه'} أكتر من ${digitize(String(AUTO_POST_WINDOW_DAYS))} يوم، فميزان مش هيسجّل ${one ? 'حاجة' : 'حاجة منها'} لوحده: أول ما تفتحه تاني هيسألك ${one ? 'تسجّلها' : 'تسجّلها كلها'} ولا تبدأ من الجاية. وتقدر تقرّر دلوقتي ${where}.`;
+  }
+  return `${span} أول ما تفتح ميزان تاني هيسجّل${one ? 'ها لوحده بتاريخها' : 'ها كلها لوحده بتواريخها'}، إلا لو سجّلتها أو تخطّيتها بنفسك قبلها ${where}.`;
+}
+
+/** No account yet (like the quick-add form): explain and offer to create one, then reopen this form. */
+function openNoAccount(ctx, opts, title) {
+  const handle = openModal({
+    title, size: 'sm',
+    body: h('div.stack',
+      h('p', 'محتاج حساب الأول عشان تسجّل عليه الفلوس: كاش، حساب بنك، أو محفظة.'),
+      button('إضافة حساب', {
+        variant: 'primary', size: 'lg', icon: 'plus', block: true,
+        onClick: () => { handle.close(); openAccountForm(ctx, { onSaved: () => openRecurringForm(ctx, opts) }); },
+      })),
+  });
+  return handle;
 }
 
 /**
  * openRecurringForm(ctx, { rule, prefill })
  * rule: edit an existing rule. prefill: initial values for a new rule, flat ({ name, type, amount, accountId, ... })
  * or as a rule ({ name, template: {...}, frequency, startDate, ... }).
+ * Reads the store's current state, so it also works right after an account was added from it.
  */
 export function openRecurringForm(ctx, { rule, prefill } = {}) {
-  const { state, today } = ctx;
+  const state = ctx.store && typeof ctx.store.getState === 'function' ? ctx.store.getState() : ctx.state;
+  const { today } = ctx;
   const editing = !!rule;
+  const title = editing ? 'تعديل معاملة متكررة' : 'معاملة متكررة جديدة';
   const src = rule ? { ...rule, ...rule.template } : { ...(prefill || {}), ...((prefill && prefill.template) || {}) };
   const accounts = state.accounts.filter((a) => !a.archived || a.id === src.accountId || a.id === src.toAccountId);
+  if (!accounts.length) return openNoAccount(ctx, { rule, prefill }, title);
   const accountById = new Map(state.accounts.map((a) => [a.id, a]));
   const openDebts = state.debts.filter((d) => d.direction === 'i_owe' && (!d.closed || d.id === src.debtId));
-  const accountOptions = accounts.map((a) => ({ value: a.id, label: `${a.name} (${currencyName(accountCurrency(ctx, a))})` }));
+  const currencyOf = (a) => accountCurrency(state.settings, a);
+  const accountOptions = accounts.map((a) => ({ value: a.id, label: `${a.name} (${currencyName(currencyOf(a))})` }));
 
   const type0 = RULE_TYPES.includes(src.type) ? src.type : 'expense';
   const firstAccount = src.accountId || (accounts[0] && accounts[0].id) || '';
@@ -43,8 +100,8 @@ export function openRecurringForm(ctx, { rule, prefill } = {}) {
     name: 'type', value: type0, options: RULE_TYPES.map((t) => ({ value: t, label: TYPE_LABELS[t], icon: TX_TYPES[t] ? TX_TYPES[t].icon : undefined })),
     onChange: () => syncType(),
   });
-  const amount = amountInput({ name: 'amount', value: src.amount || undefined, currency: accountCurrency(ctx, accountById.get(firstAccount)) });
-  const accountSel = select({ name: 'accountId', value: firstAccount, options: accountOptions, placeholder: accounts.length ? undefined : 'مفيش حسابات', onChange: () => syncCurrency() });
+  const amount = amountInput({ name: 'amount', value: src.amount || undefined, currency: currencyOf(accountById.get(firstAccount)) });
+  const accountSel = select({ name: 'accountId', value: firstAccount, options: accountOptions, onChange: () => syncCurrency() });
   const toAccountSel = select({ name: 'toAccountId', value: src.toAccountId || '', options: accountOptions, placeholder: 'اختار الحساب المستلم', onChange: () => syncCurrency() });
   const toAmount = amountInput({ name: 'toAmount', value: src.toAmount || undefined, currency: 'EGP' });
   const categorySel = select({ name: 'categoryId', value: src.categoryId || '', options: [], placeholder: 'بدون تصنيف (أخرى)' });
@@ -91,10 +148,10 @@ export function openRecurringForm(ctx, { rule, prefill } = {}) {
 
   function syncCurrency() {
     const from = accountById.get(accountSel.value);
-    amount.setCurrency(accountCurrency(ctx, from), { silent: true });
+    amount.setCurrency(currencyOf(from), { silent: true });
     const to = accountById.get(toAccountSel.value);
-    const cross = typeControl.value === 'transfer' && from && to && accountCurrency(ctx, from) !== accountCurrency(ctx, to);
-    if (to) toAmount.setCurrency(accountCurrency(ctx, to), { silent: true });
+    const cross = typeControl.value === 'transfer' && from && to && currencyOf(from) !== currencyOf(to);
+    if (to) toAmount.setCurrency(currencyOf(to), { silent: true });
     fToAmount.hidden = !cross;
   }
 
@@ -116,10 +173,31 @@ export function openRecurringForm(ctx, { rule, prefill } = {}) {
   }
   interval.addEventListener('input', syncFreq);
 
+  let asking = false; // the past-start question is open: another submit waits for its answer
+
+  function commit(data) {
+    let res;
+    if (editing) {
+      const patch = { ...data };
+      if (data.startDate !== rule.startDate) patch.nextDate = data.startDate;
+      res = ctx.dispatch({ type: 'recurring/update', id: rule.id, patch });
+    } else {
+      res = ctx.dispatch({ type: 'recurring/add', rule: data });
+    }
+    if (!res.ok) {
+      const key = res.field === 'template' ? 'amount' : res.field;
+      if (!setErrors(form, { [key || 'amount']: res.error })) ctx.toast(res.error, { type: 'danger' });
+      return;
+    }
+    modal.close(true);
+    ctx.toast(editing ? 'اتحفظ التعديل' : 'اتضافت المعاملة المتكررة', { type: 'success' });
+  }
+
   const form = h('form.form.recform', {
     noValidate: true,
     onSubmit: (e) => {
       e.preventDefault();
+      if (asking) return;
       const v = readForm(form);
       const errors = {};
       if (!v.accountId) errors.accountId = 'اختار الحساب';
@@ -144,21 +222,14 @@ export function openRecurringForm(ctx, { rule, prefill } = {}) {
         name: v.name.trim(), template, frequency: v.frequency, interval: n,
         startDate: v.startDate, endDate: v.endDate || null, autoPost: v.autoPost, active: v.active,
       };
-      let res;
-      if (editing) {
-        const patch = { ...data };
-        if (v.startDate !== rule.startDate) patch.nextDate = v.startDate;
-        res = ctx.dispatch({ type: 'recurring/update', id: rule.id, patch });
-      } else {
-        res = ctx.dispatch({ type: 'recurring/add', rule: data });
-      }
-      if (!res.ok) {
-        const key = res.field === 'template' ? 'amount' : res.field;
-        if (!setErrors(form, { [key || 'amount']: res.error })) ctx.toast(res.error, { type: 'danger' });
-        return;
-      }
-      modal.close(true);
-      ctx.toast(editing ? 'اتحفظ التعديل' : 'اتضافت المعاملة المتكررة', { type: 'success' });
+      // A start in the past with auto-posting on: say what the next start will do with the dates already gone
+      // (record them all on its own, or, past the store's window, nothing until the user decides) before saving.
+      const past = pastOccurrences(data, rule, today);
+      if (!past) { commit(data); return; }
+      asking = true;
+      (ctx.confirm || confirmDialog)({
+        title: 'تاريخ البداية قبل النهارده', message: pastStartMessage(past), confirmLabel: 'احفظ كده', cancelLabel: 'أرجع أعدّل',
+      }).then((ok) => { asking = false; if (ok) commit(data); }, () => { asking = false; });
     },
   },
   field({ label: 'الاسم', name: 'name', control: nameInput, hint: 'لو سبته فاضي هنسميها باسم نوع المعاملة.' }),
@@ -178,7 +249,7 @@ export function openRecurringForm(ctx, { rule, prefill } = {}) {
   field({ name: 'active', control: active, hint: 'القاعدة المتوقفة مش بتتسجّل ولا بتظهر في المستحقات.' }),
   formActions({ submitLabel: editing ? 'حفظ التعديل' : 'إضافة', onCancel: () => modal.close() }));
 
-  const modal = openModal({ title: editing ? 'تعديل معاملة متكررة' : 'معاملة متكررة جديدة', body: form, size: 'md' });
+  const modal = openModal({ title, body: form, size: 'md' });
   syncType();
   syncFreq();
   endDate.input.min = addDays(startDate.value || today, 1);

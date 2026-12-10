@@ -16,6 +16,27 @@ const arabDigits = (t) => String(t).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'
 const esm = (rel) => import(pathToFileURL(path.join(ROOT, rel)).href);
 /** Every textbox in an aria snapshot has an accessible name ('- textbox "ذهب": "12"', never '- textbox: "12"'). */
 const assertNamedTextboxes = (assert, snap, where) => assert.ok(snap.includes('- textbox "') && !/- textbox(?! ")/.test(snap), `${where}: a textbox without a name\n${snap}`);
+/** Local ISO dates `n` days before the page's today, one per argument. */
+const daysAgo = (page, ...ns) => page.evaluate((list) => {
+  const d = new Date();
+  return list.map((n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() - n).toLocaleDateString('en-CA'));
+}, ns);
+
+/** The tab list named `label` controls a role="tabpanel" element labelled by its selected tab. -> { tab, text } */
+async function assertTabPanel(page, assert, label, where) {
+  const p = await page.evaluate((name) => {
+    const list = [...document.querySelectorAll('[role="tablist"]')].find((l) => l.getAttribute('aria-label') === name);
+    if (!list) return { error: 'no tab list with this name' };
+    const tab = list.querySelector('[role="tab"][aria-selected="true"]');
+    const panel = tab && document.getElementById(tab.getAttribute('aria-controls') || '');
+    if (!panel) return { error: 'the selected tab controls no element' };
+    return { tab: tab.textContent.trim(), role: panel.getAttribute('role'), labelled: panel.getAttribute('aria-labelledby') === tab.id, text: panel.innerText };
+  }, label);
+  assert.ok(!p.error, `${where} (${label}): ${p.error}`);
+  assert.equal(p.role, 'tabpanel', `${where}: the element the selected tab controls is its tab panel`);
+  assert.ok(p.labelled, `${where}: the tab panel is labelled by the selected tab`);
+  return p;
+}
 
 async function commit(page, h, selector, value) {
   const el = page.locator(selector).first();
@@ -37,6 +58,17 @@ async function basics({ page, h, assert, shotsDir }) {
   assert.equal(await page.locator('main h1').innerText(), 'الإعدادات');
   noJunk(assert, await h.mainText(), 'settings fresh');
   await h.shot('settings-fresh.png', { fullPage: true });
+
+  // headings: a block inside a card is an h3 under the card's h2 (no level skipped); the kind tabs of the categories
+  // are named and their list is the tab panel
+  assert.equal(await page.locator('main h4').count(), 0, 'no h4 on the settings screen');
+  assert.ok(await page.locator('main .card h3.settings-h4').count() >= 8, 'card blocks are headed by h3');
+  assert.equal((await assertTabPanel(page, assert, 'نوع التصنيفات', 'settings categories')).tab, 'المصروفات');
+  // copy: the metal prices button names the currency, the storage has no technical name, the hawl start hint
+  await h.expectText('تحديث أسعار الذهب والفضة (جنيه مصري)');
+  const storageText = await page.locator('#settings-data').innerText();
+  assert.ok(storageText.includes('قاعدة بيانات المتصفح') && !storageText.includes('IndexedDB'), `storage label:\n${storageText.slice(0, 300)}`);
+  await h.expectText('التاريخ اللي بلغت فيه فلوسك النصاب لأول مرة، أو تاريخ تمام آخر حول زكّيت عنه (مش اليوم اللي دفعت فيه).');
 
   // immediate save + Arabic validation error next to the field
   await commit(page, h, '[data-name="payday"] input', 15);
@@ -147,10 +179,30 @@ async function basics({ page, h, assert, shotsDir }) {
   await h.click('تراجع');
   await h.settle(150);
   assert.equal((await h.state()).categories.some((c) => c.name === 'صدقات البيت'), true, 'undo restores the category');
+  // once anything else changed the data the undo is refused: it never takes back that later change instead
+  await page.locator('button[aria-label="حذف صدقات البيت"]').click();
+  await h.click('احذف');
+  await h.expectToast('اتحذف');
+  await h.dispatch({ type: 'settings/update', patch: { payday: 5 } });
+  await page.locator('.toast', { hasText: 'اتحذف' }).last().locator('.toast-action').click();
+  await h.expectToast('مقدرناش نتراجع لأن في تعديل تاني حصل بعدها');
+  const refused = await h.state();
+  assert.equal(refused.categories.some((c) => c.name === 'صدقات البيت'), false, 'the refused undo leaves the category deleted');
+  assert.equal(refused.settings.payday, 5, 'and keeps the later change');
 
-  // recurring: needs an account
-  await h.dispatch({ type: 'account/add', account: { name: 'بنك مصر', type: 'bank', openingBalance: 1000000 } });
+  // recurring: with no account yet the form explains and offers to add one, then opens on the new account
   await h.click('معاملة متكررة جديدة');
+  await h.expectText('محتاج حساب الأول عشان تسجّل عليه الفلوس: كاش، حساب بنك، أو محفظة.');
+  await h.shot('recurring-no-account.png');
+  await page.locator('.modal').getByRole('button', { name: 'إضافة حساب' }).click();
+  await page.locator('.modal', { hasText: 'حساب جديد' }).waitFor({ timeout: 5000 });
+  await h.fill('name', 'بنك مصر');
+  await h.submit();
+  await h.expectToast('اتضاف الحساب');
+  await page.locator('.modal', { hasText: 'معاملة متكررة جديدة' }).waitFor({ timeout: 5000 });
+  const bank = (await h.state()).accounts.find((a) => a.name === 'بنك مصر');
+  assert.ok(bank, 'the account was added from the recurring form');
+  assert.equal(await page.locator('.modal select[name="accountId"]').inputValue(), bank.id, 'the recurring form opens on the new account');
   await h.submit();
   await h.expectText('اكتب المبلغ');
   await h.fill('name', 'إيجار الشقة');
@@ -188,6 +240,57 @@ async function basics({ page, h, assert, shotsDir }) {
   await h.settle(150);
   assert.equal((await h.state()).recurring.length, 1, 'undo restores the rule');
 
+  // a start in the past with auto-posting on asks first and says what the next start does with the dates gone by
+  const [start60, start27] = await daysAgo(page, 60, 27);
+  await page.locator('#settings-recurring button:has-text("جديدة")').first().click();
+  await h.fill('name', 'اشتراك النادي');
+  await page.locator('.modal [data-name="amount"] input').fill('300');
+  await page.locator('.modal').getByRole('radio', { name: 'أسبوعي' }).click();
+  await page.locator('.modal input[name="autoPost"]').check();
+  await h.fill('startDate', start60);
+  await h.submit();
+  const ask = page.locator('.modal', { hasText: 'تاريخ البداية قبل النهارده' });
+  await ask.waitFor({ timeout: 5000 });
+  let askText = await ask.innerText();
+  // weekly from 60 days ago: 9 dates, the oldest past the store's 31-day window, so it posts none of them by itself
+  assert.match(askText, /فيه 9 مرات جه ميعادها من .+ لحد النهارده/);
+  assert.ok(askText.includes('أقدمها فات عليه أكتر من 31 يوم') && askText.includes('هيسألك تسجّلها كلها ولا تبدأ من الجاية'), askText);
+  await h.shot('recurring-past-start.png');
+  await ask.getByRole('button', { name: 'أرجع أعدّل' }).click();
+  await ask.waitFor({ state: 'detached', timeout: 5000 });
+  assert.equal((await h.state()).recurring.length, 1, 'nothing is saved while the user goes back to edit');
+  assert.ok(await page.locator('.modal', { hasText: 'معاملة متكررة جديدة' }).isVisible(), 'the form stays open');
+  // weekly from 27 days ago: 4 dates, all inside the window: the next start records them all
+  await h.fill('startDate', start27);
+  await h.submit();
+  await ask.waitFor({ timeout: 5000 });
+  askText = await ask.innerText();
+  assert.match(askText, /فيه 4 مرات جه ميعادها من .+ لحد النهارده/);
+  assert.ok(askText.includes('أول ما تفتح ميزان تاني هيسجّلها كلها لوحده بتواريخها'), askText);
+  await ask.getByRole('button', { name: 'احفظ كده' }).click();
+  await h.expectToast('اتضافت المعاملة المتكررة');
+  const club = (await h.state()).recurring.find((r) => r.name === 'اشتراك النادي');
+  assert.ok(club && club.autoPost && club.nextDate === start27, 'saved as entered, nothing recorded yet');
+  // ... and the next start does what the question said (more than 3 at once: the store keeps a backup first)
+  await page.evaluate(() => window.__mizan.store.flush());
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForSelector('html[data-ready]', { state: 'attached' });
+  await h.waitView('settings');
+  const posted = (await h.state()).transactions.filter((t) => t.recurringId === club.id).map((t) => t.date).sort();
+  assert.deepEqual(posted, (await daysAgo(page, 27, 20, 13, 6)).sort(), 'the next start recorded the 4 dates');
+  const kept = await page.evaluate(async () => {
+    for (let i = 0; i < 50; i += 1) {
+      const list = (await window.__mizan.store.storage.listBackups()) || [];
+      if (list.some((b) => b.reason === 'before-autopost')) return true;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return false;
+  });
+  assert.ok(kept, 'a before-autopost backup was taken');
+  await h.goto('dashboard');
+  await h.goto('settings');
+  await page.locator('[data-testid="backups"] .badge', { hasText: 'قبل التسجيل التلقائي' }).first().waitFor({ timeout: 8000 });
+
   // reset needs the typed word
   await h.click('مسح كل البيانات');
   await h.settle(200);
@@ -210,6 +313,11 @@ async function demoData({ page, h, assert }) {
   const cat = st0a.categories.find((c) => c.name === 'رحلات');
   await h.dispatch({ type: 'tx/add', tx: { type: 'expense', amount: 50000, accountId: st0a.accounts[0].id, categoryId: cat.id, date: new Date().toISOString().slice(0, 10) } });
   await h.goto('settings');
+  // the count under a category takes its Arabic number form
+  const tripsRow = page.locator('#settings-categories .list-item', { hasText: 'رحلات' });
+  assert.ok((await tripsRow.innerText()).includes('معاملة واحدة'), await tripsRow.innerText());
+  await h.dispatch({ type: 'tx/add', tx: { type: 'expense', amount: 20000, accountId: st0a.accounts[0].id, categoryId: cat.id, date: new Date().toISOString().slice(0, 10) } });
+  assert.ok((await tripsRow.innerText()).includes('معاملتين'), await tripsRow.innerText());
   const st0 = await h.state();
   assert.ok(cat, 'custom category exists');
   const before = st0.transactions.filter((t) => t.categoryId === cat.id).length;
@@ -230,6 +338,11 @@ async function demoData({ page, h, assert }) {
   await h.expectToast('اتحفظت النسخة الاحتياطية');
   assert.ok((await h.state()).settings.lastBackupAt, 'lastBackupAt is set after an export');
   const txCount = (await h.state()).transactions.length;
+  // the import dialog says how many transactions would be replaced, in the right number form (11+: singular noun)
+  await page.locator('input[name="importFile"]').setInputFiles(plain.file);
+  await h.expectText(`بياناتك دلوقتي (${txCount} معاملة) هتتحوّل لبيانات الملف`);
+  await h.closeModal();
+  assert.equal((await h.state()).transactions.length, txCount, 'closing the import dialog changes nothing');
   await h.dispatch({ type: 'state/reset' });
   await h.finishOnboarding();
   await h.goto('settings');
@@ -238,14 +351,20 @@ async function demoData({ page, h, assert }) {
   await h.expectText('فترة المعاملات');
   await h.shot('import-summary.png');
   await h.click('استبدل بياناتي');
-  await h.expectToast('اتم الاستيراد');
+  await h.expectToast('تم الاستيراد');
+  assert.equal(await page.locator('.toast', { hasText: 'اتم الاستيراد' }).count(), 0, 'the import toast says تم الاستيراد');
   assert.equal((await h.state()).transactions.length, txCount);
+  // after another change its undo is refused, and the warning says where the data from before the import is kept
+  await h.dispatch({ type: 'settings/update', patch: { payday: 3 } });
+  await page.locator('.toast', { hasText: 'تم الاستيراد' }).last().locator('.toast-action').click();
+  await h.expectToast('«النسخ التلقائية»');
+  assert.equal((await h.state()).transactions.length, txCount, 'the refused undo keeps the imported data');
 
   // a broken file is refused with an Arabic message
   const bad = tmp('bad.json');
   fs.writeFileSync(bad, 'مش json');
   await page.locator('input[name="importFile"]').setInputFiles(bad);
-  await h.expectToast('نسخة');
+  await h.expectToast('الملف ليس ملف نسخة احتياطية صالحًا');
   assert.equal((await h.state()).transactions.length, txCount);
 
   // a file far bigger than any backup is refused before it is read (a sparse 21 MB file: no disk used)
@@ -277,7 +396,8 @@ async function demoData({ page, h, assert }) {
   await h.submit();
   await h.expectText('فترة المعاملات');
   await h.click('استبدل بياناتي');
-  await h.expectToast('اتم الاستيراد');
+  await h.expectToast('تم الاستيراد');
+  assert.equal(await page.locator('.toast', { hasText: 'اتم الاستيراد' }).count(), 0, 'the import toast says تم الاستيراد');
   assert.equal((await h.state()).transactions.length, txCount);
 
   // CSV of everything
@@ -290,6 +410,8 @@ async function demoData({ page, h, assert }) {
   await page.waitForSelector('[data-testid="backups"] [data-backup-id]', { timeout: 8000 });
   const n = await page.locator('[data-testid="backups"] [data-backup-id]').count();
   assert.ok(n >= 1);
+  const backupsText = await page.locator('[data-testid="backups"]').innerText();
+  assert.ok(backupsText.includes('قبل استبدال البيانات') && !/before-|autopost|corrupt/.test(backupsText), `backup reasons are labelled:\n${backupsText}`);
   await page.locator('[data-testid="backups"] [data-backup-id] button:has-text("استرجاع")').first().click();
   await h.expectText('استرجاع نسخة');
   await h.closeModal();
@@ -304,10 +426,14 @@ async function demoData({ page, h, assert }) {
   await h.goto('reports');
   noJunk(assert, await h.mainText(), 'reports demo');
   await h.expectText('التدفق النقدي');
+  // the period tabs control the report under them, the category tabs the breakdown under them
+  assert.ok((await assertTabPanel(page, assert, 'فترة التقرير', 'reports periods')).text.includes('التدفق النقدي'), 'the period panel holds the report');
   for (const p of ['هذا الشهر', '6 شهور', '12 شهر', 'هذه السنة', 'آخر 3 شهور']) { await h.click(p); noJunk(assert, await h.mainText(), `reports ${p}`); }
   await page.getByRole('tab', { name: 'الدخل', exact: true }).click();
   await h.settle(150);
   await h.expectText('منين جه دخلك');
+  const incomePanel = await assertTabPanel(page, assert, 'نوع التصنيفات', 'reports categories');
+  assert.ok(incomePanel.tab === 'الدخل' && incomePanel.text.includes('منين جه دخلك'), `the income tab controls its breakdown: ${incomePanel.text.slice(0, 120)}`);
   await page.getByRole('tab', { name: 'المصروفات', exact: true }).click();
   await h.settle(150);
   await h.expectText('أكبر 5 مصروفات');
@@ -315,6 +441,8 @@ async function demoData({ page, h, assert }) {
   await h.shot('reports-demo.png', { fullPage: true });
   const rep = await download(page, () => page.locator('button:has-text("تصدير المعاملات CSV")').click());
   assert.match(rep.name, /^mizan-transactions-\d{4}-\d{2}-\d{2}_\d{4}-\d{2}-\d{2}\.csv$/);
+  await h.expectToast('اتصدّرت');
+  assert.match(await page.locator('.toast', { hasText: 'اتصدّرت' }).last().innerText(), /اتصدّرت (?:معاملة واحدة|معاملتين|\d+ معاملات|\d{2,} معاملة)/);
 
   // reports empty state
   await h.dispatch({ type: 'state/reset' });

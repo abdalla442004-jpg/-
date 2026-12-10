@@ -16,6 +16,7 @@
 .settings-sample-part { white-space: nowrap; }
 .settings-more { display: flex; justify-content: center; padding: var(--space-2); }
 .settings-list .list-item.is-archived { opacity: 0.6; }
+.settings-cat-panel { min-width: 0; }
 .settings-actions { display: flex; align-items: center; gap: 2px; flex: none; }
 .settings-list .list-trailing { max-width: none; }
 
@@ -88,6 +89,10 @@
 .settings-examples { display: flex; flex-direction: column; gap: var(--space-2); }
 .settings-example { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-1) var(--space-3); border-radius: var(--radius); background: var(--surface-2); border: 1px solid var(--border); }
 .settings-example-text { font-weight: 600; line-height: 1.6; }
+.settings-requests .list { border: 1px solid var(--border); border-radius: var(--radius); }
+.settings-request { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-3); border-block-end: 1px solid var(--border); min-height: 60px; }
+.settings-request:last-child { border-block-end: 0; }
+.settings-request-error { margin: var(--space-1) 0 0; color: var(--danger); font-size: 0.8125rem; line-height: 1.6; overflow-wrap: anywhere; }
 .settings-about-head { display: flex; align-items: center; gap: var(--space-3); font-size: 1.25rem; }
 
 /* risk quiz */
