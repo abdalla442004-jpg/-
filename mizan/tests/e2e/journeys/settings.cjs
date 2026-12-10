@@ -148,8 +148,9 @@ async function basics({ page, h, assert, shotsDir }) {
   // zakat choices
   // The gold nisab's karat (settings.nisabGoldKarat), shown with the gold basis only: 21 by default, Dar al-Ifta's
   // figure (its note names Dar al-Ifta and the field links fatwas 8087 and 8848, outside the option buttons); 24, pure
-  // gold, is the other known figure and names no one. With no 21K price saved, a hint says the nisab has no price (or,
-  // with a 24K price, that the 21K gram is worked out from it) and its button opens the metal prices form.
+  // gold, is an option no verified page states: its note says only that scholars differ on the karat and names no one.
+  // With no 21K price saved, a hint says the nisab has no price (or, with a 24K price, that the 21K gram is worked out
+  // from it) and its button opens the metal prices form.
   const [{ findUnverifiedTerms }, { sourcesFor }] = await Promise.all([esm('tests/unit/_investTerms.js'), esm('src/core/sources.js')]);
   const karatField = page.locator('[data-field="nisabGoldKarat"]');
   const karatState = () => karatField.locator('button.settings-option').evaluateAll((els) => els.map((b) => `${b.dataset.value}:${b.getAttribute('aria-checked')}`));
@@ -158,7 +159,7 @@ async function basics({ page, h, assert, shotsDir }) {
   assert.deepEqual(await karatState(), ['21:true', '24:false'], 'the karat field shows 21 chosen');
   const karatText = await karatField.innerText();
   assert.ok(karatText.includes('85 جرام عيار 21') && karatText.includes('رقم دار الإفتاء المصرية: النصاب قيمة 85 جرام ذهب عيار 21 غير مشغول، وميزان بيحسبه بسعر الجرام من غير مصنعية.'), `karat 21 option:\n${karatText}`);
-  assert.ok(karatText.includes('85 جرام عيار 24 (ذهب خالص)') && karatText.includes('الرقم المعروف التاني: قيمة 85 جرام ذهب خالص.'), `karat 24 option:\n${karatText}`);
+  assert.ok(karatText.includes('85 جرام عيار 24 (ذهب خالص)') && karatText.includes('قيمة 85 جرام ذهب خالص. والعلماء مختلفين في العيار اللي يتحسب بيه النصاب.'), `karat 24 option:\n${karatText}`);
   assert.ok(karatText.includes('النصاب قيمة 85 جرام ذهب من العيار اللي تختاره، بسعر الجرام من غير مصنعية.'), `karat hint:\n${karatText}`);
   assert.deepEqual(findUnverifiedTerms(karatText, sourcesFor(['ifta-fatwa-8087', 'ifta-fatwa-8848'])).map(String), [], 'the karat field names only the fatwas it links');
   const karatLinks = await karatField.locator('a.source-link').evaluateAll((els) => els.map((a) => a.getAttribute('href')));

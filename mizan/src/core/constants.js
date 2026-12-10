@@ -29,9 +29,9 @@ export const ZAKAT_RATE_GREGORIAN = 2.577; // % per Gregorian year (2.5 x 365.25
  * fatwa 8087 says the nisab in practice is what equals 85 g of unworked 21K gold (Mizan reads "unworked" as the gram
  * price without workmanship), and fatwa 8848 says 85 g of 21K "or what equals it in the other karats", so with only
  * the 24K price saved the 21K gram is priced from it (x 21/24, see nisabInfo). The 21 option cites both claims
- * (ZAKAT_NISAB_CLAIMS). 24 is 85 g of pure gold, offered as the other known figure: no verified page in the registry
- * states it, so its note names no one and it cites nothing (SPEC §15.0). `metal`: the settings.metalPrices key the
- * nisab is valued from.
+ * (ZAKAT_NISAB_CLAIMS). 24 is 85 g of pure gold, offered as an option: no verified page in the registry states it, so
+ * its note says only that scholars differ on the karat, names no one and cites nothing (SPEC §15.0). `metal`: the
+ * settings.metalPrices key the nisab is valued from.
  */
 export const ZAKAT_NISAB_CLAIMS = Object.freeze(['sharia:ifta-8087-gold-nisab-21', 'sharia:ifta-8848-gold-nisab-21-or-equivalent']);
 export const NISAB_GOLD_KARATS = Object.freeze([21, 24]);
@@ -48,7 +48,7 @@ export const NISAB_GOLD_KARAT_OPTIONS = Object.freeze({
     karat: 24,
     metal: 'gold24',
     label: 'عيار 24 (ذهب خالص)',
-    note: 'الرقم المعروف التاني: قيمة 85 جرام ذهب خالص.',
+    note: 'قيمة 85 جرام ذهب خالص. والعلماء مختلفين في العيار اللي يتحسب بيه النصاب.',
     claimIds: Object.freeze([]),
     sourceIds: Object.freeze([]),
   }),
@@ -552,10 +552,12 @@ for (const item of PROHIBITED_INSTRUMENTS) {
 
 /**
  * Ranks no view: Mizan's defaults are not all the cautious choices (jewelry exempt, the gold nisab, debts deducted,
- * capital gains not purified), and no verified page ranks the views, so it says what Mizan rests on and that the rest
- * follows its stated rules and the user's choices in settings.
+ * capital gains not purified), and no verified page ranks the views, so it says what Mizan rests on: the AAOIFI
+ * standards and IIFA resolutions it cites, Dar al-Ifta's figure for the gold nisab, its default (fatwas 8087 and 8848,
+ * ZAKAT_NISAB_CLAIMS), and Dar al-Ifta's view where it differs; the rest follows its stated rules and the user's
+ * choices in settings. Every number it names is in the registry (sources.test.js).
  */
-export const SHARIA_DISCLAIMER = 'ميزان أداة تنظيم وحساب، وليس جهة فتوى. يستند في مواضع محددة إلى المعايير الشرعية لأيوفي (17 و21 و35) وقرارات مجمع الفقه الإسلامي الدولي (28 و63 و84 و121 و178)، ويذكر رأي دار الإفتاء المصرية حين يختلف، وفي باقي المسائل يتبع قواعده المعلنة واختياراتك في الإعدادات. راجع عالمًا تثق فيه في حالتك الخاصة.';
+export const SHARIA_DISCLAIMER = 'ميزان أداة تنظيم وحساب، وليس جهة فتوى. يستند في مواضع محددة إلى المعايير الشرعية لأيوفي (17 و21 و35) وقرارات مجمع الفقه الإسلامي الدولي (28 و63 و84 و121 و178)، ويأخذ في نصاب الذهب برقم دار الإفتاء المصرية (فتوى 8087 و8848)، ويذكر رأيها حين يختلف، وفي باقي المسائل يتبع قواعده المعلنة واختياراتك في الإعدادات. راجع عالمًا تثق فيه في حالتك الخاصة.';
 
 export const EGYPT_IFTA_NOTE = 'ملاحظة: في فوائد البنوك وشهاداتها خلاف معروف بين العلماء المعاصرين، وميزان لا يقترح أي عائد ثابت محدد مسبقًا، ويقترح البدائل الإسلامية دائمًا. ولدار الإفتاء المصرية رأي يخالف اختيار ميزان في مسائل أخرى، منها عقد تمويل الشراء بالهامش الوارد في فتواها 5075 وبيع المشغولات الذهبية بالتقسيط، ويذكره ميزان في موضعه. اسأل عالمًا تثق فيه في حالتك.';
 

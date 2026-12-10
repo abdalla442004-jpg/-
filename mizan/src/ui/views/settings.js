@@ -490,9 +490,9 @@ function zakatCard(ctx) {
 /**
  * The karat of the gold nisab (settings.nisabGoldKarat), shown with the gold basis only (silver does not use it).
  * 21 is Dar al-Ifta's figure: its note names Dar al-Ifta and the field links fatwas 8087 and 8848 under its hint
- * (ZAKAT_NISAB_CLAIMS); 24 (85 g of pure gold) is the other known figure and names no one (SPEC §11, §15.0). With
- * karat 21 and no 21K price saved, a hint sends the user to the metal prices (nisabInfo then prices the 21K gram from
- * the 24K one, or the nisab has no price at all).
+ * (ZAKAT_NISAB_CLAIMS); 24 (85 g of pure gold) is an option no verified page states: its note says only that scholars
+ * differ on the karat and names no one (SPEC §11, §15.0). With karat 21 and no 21K price saved, a hint sends the user
+ * to the metal prices (nisabInfo then prices the 21K gram from the 24K one, or the nisab has no price at all).
  */
 function karatField(ctx) {
   const s = ctx.state.settings;

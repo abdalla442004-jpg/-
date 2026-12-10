@@ -12,6 +12,7 @@ import {
 } from '../../src/core/adviceSources.js';
 import {
   ASSET_CLASSES, PROHIBITED_INSTRUMENTS, SHARIA_DISCLAIMER, ZAKAT_JEWELRY_OPTIONS, ZAKAT_JEWELRY_CLAIMS,
+  ZAKAT_NISAB_CLAIMS,
 } from '../../src/core/constants.js';
 import { ZAKAT_TRADE_GOODS_CLAIMS } from '../../src/domain/zakat.js';
 import { findUnverifiedTerms, hasUnnegatedGuarantee } from './_investTerms.js';
@@ -285,10 +286,17 @@ test('constants: each condition and prohibited instrument names a body only when
   // gold and currencies with deferred delivery: IIFA 84 and 63, and the three Dar al-Ifta fatwas it mentions, in order
   const deferred = PROHIBITED_INSTRUMENTS.find((x) => x.name.startsWith('شراء الذهب أو العملات'));
   assert.deepEqual(deferred.sourceIds, ['iifa-84', 'iifa-63', 'ifta-fatwa-820', 'ifta-fatwa-4001', 'ifta-fatwa-5018']);
-  // the disclaimer names only standards and resolutions the registry holds
+  // the disclaimer names only standards, resolutions and fatwas the registry holds; the gold nisab's fatwas (8087 and
+  // 8848) are the ones whose claims back the default karat (ZAKAT_NISAB_CLAIMS)
   for (const n of ['17', '21', '35']) assert.ok(sourceById(`aaoifi-ss${n}`), `SS ${n}`);
   for (const n of ['28', '63', '84', '121', '178']) assert.ok(sourceById(`iifa-${n}`), `IIFA ${n}`);
+  for (const n of ['8087', '8848']) assert.ok(sourceById(`ifta-fatwa-${n}`), `fatwa ${n}`);
+  assert.deepEqual(sourceIdsForClaims(ZAKAT_NISAB_CLAIMS), ['ifta-fatwa-8087', 'ifta-fatwa-8848']);
   assert.ok(SHARIA_DISCLAIMER.includes('(17 و21 و35)') && SHARIA_DISCLAIMER.includes('(28 و63 و84 و121 و178)'));
+  assert.ok(SHARIA_DISCLAIMER.includes('ويأخذ في نصاب الذهب برقم دار الإفتاء المصرية (فتوى 8087 و8848)'));
+  // every number in it is one of those
+  assert.deepEqual([...SHARIA_DISCLAIMER.matchAll(/\d+/g)].map((m) => m[0]),
+    ['17', '21', '35', '28', '63', '84', '121', '178', '8087', '8848']);
 });
 
 test('Dar al-Ifta fatwas 8848 (jewelry) and 6851 (a trader who waits for a rise): who holds each view, as quoted', () => {

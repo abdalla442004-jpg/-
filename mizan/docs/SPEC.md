@@ -711,8 +711,10 @@ next step. Never show raw ids or English to the user.
   says that what is applied in our time is that the nisab is what equals 85 g of unworked 21K gold, and fatwa 8848 puts
   it at 85 g of 21K gold or what equals it in the other karats. Mizan reads "unworked" (غير المشغول) as the gram price
   without workmanship (من غير مصنعية), and, with no 21K price but a 24K one, prices the 21K gram as 24K × 21 / 24 (its
-  own arithmetic, said as such). Karat 24 (85 g of pure gold) is offered as the other known figure and attributed to no
-  one. The silver weight has no verified claim and is Mizan's rule. Saved data without the key gets 21 (migrate fills
+  own arithmetic, said as such: the zakat screen's nisab line states only Dar al-Ifta's figure, whatever price it is
+  valued from, and the nisab card's first-person note gives the arithmetic). Karat 24 (85 g of pure gold) is offered as
+  an option no verified page states: the copy says only that scholars differ on the karat and names no one. The silver
+  weight has no verified claim and is Mizan's rule. Saved data without the key gets 21 (migrate fills
   the default; `SCHEMA_VERSION` stays 2); any other value is refused by `settings/update`, reset to 21 by `repairState`
   and read as 21 by `nisabInfo`. Rate 2.5% per Hijri year (2.577% when the user chooses the Gregorian year); all cash and cash-like holdings are zakatable, except riba interest and impermissible profit waiting
   to be given away (not owned: deducted from the base, always); trade/investment gold & silver at market value;
@@ -754,7 +756,9 @@ next step. Never show raw ids or English to the user.
   margin-financing contract in fatwa 5075's question and on wrought gold.
 - The 2.5% rate is backed for shares by Dar al-Ifta fatwa 8767 and IIFA 28 ("ربع العشر"). The gold nisab of 85 g of 21K
   is backed by Dar al-Ifta fatwas 8087 and 8848 (above), and the copy names Dar al-Ifta only beside that figure, with
-  its links; 85 g of 24K is named for no one, and the 595 g silver nisab has no verified claim and is a Mizan rule.
+  its links (`SHARIA_DISCLAIMER` names it with the two fatwa numbers, without links, as it names the AAOIFI standards
+  and IIFA resolutions Mizan rests on); 85 g of 24K is named for no one (the copy says only that scholars differ on the
+  karat), and the 595 g silver nisab has no verified claim and is a Mizan rule.
 
 ## 12. Demo data (for demo.js and tests)
 Today 2026-12-09. Payday 1. Accounts: كاش (3,500), حساب جاري بنك مصر (opening ~35,000), فودافون كاش (1,200),
@@ -1223,8 +1227,11 @@ Hidden when `sample` resolves null or a call rejects `not_granted`/`sampling_dis
     names Dar al-Ifta only beside it, with its links: the 21K option and its links in settings and onboarding, the zakat
     screen's nisab line and method line, the learn screen's nisab paragraph (its references line names 8087 and
     8848), and the 21K note in the assistant's `getZakatDetails` result (`nisab.goldKarats`, whose sources it lists
-    whatever the setting). Reading "unworked" as the price without workmanship and pricing the 21K gram from the 24K
-    one are Mizan's. 85 g of 24K (pure) gold is offered as the other known figure and attributed to no one.
+    whatever the setting); `SHARIA_DISCLAIMER` names the figure with its two fatwa numbers, without links, as it names
+    the AAOIFI standards and IIFA resolutions. Reading "unworked" as the price without workmanship and pricing the 21K
+    gram from the 24K one are Mizan's: the nisab line states only the figure, whatever price it is valued from, and the
+    nisab card's first-person note says the 21K gram was priced from the 24K one. 85 g of 24K (pure) gold is offered as
+    an option no verified page states: the copy says only that scholars differ on the karat and names no one.
   - Schools of law and the majority (الحنفية، المالكية، الشافعية، الحنابلة، جمهور الفقهاء) are named only in a text that
     cites a verified claim whose quote names them, and only as the quote does: today the personal-jewelry notes and the
     learn screen's jewelry paragraph (fatwa 8848) and the trade real-estate note (fatwa 6851, which also cites 8767).
@@ -1314,7 +1321,7 @@ export function validateRegistry(sources = SOURCES, claims = CLAIMS) → string[
 | IIFA resolutions 77 (8/8) and 87 (9/4) (not reached) | `sharia-stocks` (whether the academy later tolerated small ratios) | resolution 63's footnote [2] points to them; the academy site search found no page for either |
 | IIFA resolution on credit cards (not reached) | `PROHIBITED_INSTRUMENTS` credit-card reason | resolution 63 deferred the question and its footnote [3] points to 96 (10/4); no page opened, so no number is cited |
 | Scholars' positions on purifying capital gains, and on bank certificates (not reached) | `sharia-purify`, `sharia-certificates`, the purification hints | no verified page states them; the copy names no position |
-| Who holds which view on the continuity of the hawl when the wealth falls below the nisab during it (not reached, 2026-12-10) | the running-hawl `below_nisab` message (§6.2) and the learn screen's hawl paragraph | no Dar al-Ifta fatwa page found that names the holders (fatwas 2140, 8087 and 8115 on the conditions and nisab of zakat, and 4084 and 7503 on paying it early, were opened; none says who holds which view on this question); www.islamweb.net and www.aliftaa.jo were refused (403); the AAOIFI SS 35 PDF returns 404; the IIFA site search found no resolution on it. The copy gives both views without naming who holds them and says which one Mizan applies |
+| Who holds which view on the continuity of the hawl when the wealth falls below the nisab during it (not reached, 2026-12-10) | the running-hawl `below_nisab` message (§6.2) and the learn screen's hawl paragraph | no Dar al-Ifta fatwa page found that names the holders (fatwas 2140, 8087 and 8115 on the conditions and nisab of zakat, and 4084 and 7503 on paying it early, were opened; none says who holds which view on this question); www.islamweb.net and www.aliftaa.jo were refused (403); the AAOIFI SS 35 PDF answered 404 at the time (a re-check on 2026-12-10 found it, and SS 17, served again; SS 35 has not been searched for this question since); the IIFA site search found no resolution on it. The copy gives both views without naming who holds them and says which one Mizan applies |
 
   When a claim is verified, the content agent adds the source and the claim, sets the tip's `claimIds` (its
   `sourceIds` always equal `sourceIdsForClaims(claimIds)`), and switches its `provenance` to `'source'` only if the
@@ -1458,7 +1465,7 @@ export function findTip(id) → { section, tip } | null
   - `ifta-fatwa-820`, `ifta-fatwa-4001` and `ifta-fatwa-5018`: gold condition 1; prohibited [7].
   The learn screen, the holding form and the plan screen may render them with `sourceLinks`. A test (`sources.test.js`)
   checks alignment, freezing, that every claim is verified, that a field names only bodies it cites and cites only where
-  it names a body, and that every standard or resolution number in `SHARIA_DISCLAIMER` exists in the registry.
+  it names a body, and that every standard, resolution or fatwa number in `SHARIA_DISCLAIMER` exists in the registry.
 - **Tone.** Short Egyptian Arabic that is friendly and humble ("الأحسن…", "فكّر…", "ميزان بيقترح…"); never "يجب شرعًا".
   Returns: "متوقع". Each tip is two to four sentences. No emojis in the guide copy.
 - `SOURCES_PENDING_NOTE`: "مش كل النصايح ليها مصدر لسه. اللي عليها «المصدر» مربوطة بنص منقول حرفيًا من صفحة الجهة نفسها، وتقدر تفتح

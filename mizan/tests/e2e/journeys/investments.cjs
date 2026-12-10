@@ -465,8 +465,8 @@ async function metalPrices({ openApp, assert }, { sar }) {
   assert.ok(main.includes('والأرصدة بتاريخ'), 'the breakdown names the balances date');
 
   // only the 24-karat price was typed: the nisab (85 g of 21K, the default karat) prices the 21K gram from it,
-  // 7,200 x 21 / 24 = 6,300, and the nisab line says so
-  assert.ok(plain(main).includes('قيمة 85 جرام ذهب عيار 21 (سعر جرامه محسوب من سعر عيار 24 × 21 ÷ 24)'), 'the nisab is priced from the 24K price');
+  // 7,200 x 21 / 24 = 6,300, and the nisab card's first-person note says so
+  assert.ok(plain(main).includes('فحسبناه من سعر عيار 24 × 21 ÷ 24'), 'the nisab is priced from the 24K price');
   // 500,000 ج.م against a nisab of 85 g x 6,300 = 535,500 ج.م: no zakat, the hawl ends there
   await h.click('اقفل الحول');
   const confirm = page.locator('.modal', { hasText: 'والحول بينتهي هنا' });
@@ -640,7 +640,8 @@ async function shariaCopy({ openApp, assert, shotsDir }) {
     'وللاقتناء فيها رأيين: بنصيبك من الأصول الزكوية للشركة، ولو ما عندهاش أصول زكوية ففي الربح بس (أيوفي ومجمع الفقه)',
     'أو لو الشركة مش تجارية (خدمية أو إنتاجية أو صناعية) ففي الربح بس، وأسهم الشركة التجارية بقيمتها السوقية (دار الإفتاء المصرية)',
     'النصاب بيتفحص في يوم تمام الحول: لو الصافي أقل منه مفيش زكاة عن الحول ده، والحول بينتهي هنا، وأول ما أموالك توصل للنصاب تاني حدّد بداية حول جديد.',
-    'ويذكر رأي دار الإفتاء المصرية حين يختلف، وفي باقي المسائل يتبع قواعده المعلنة واختياراتك في الإعدادات.',
+    // the disclaimer: the gold nisab is Dar al-Ifta's figure (fatwas 8087 and 8848), Mizan's default
+    'ويأخذ في نصاب الذهب برقم دار الإفتاء المصرية (فتوى 8087 و8848)، ويذكر رأيها حين يختلف، وفي باقي المسائل يتبع قواعده المعلنة واختياراتك في الإعدادات.',
     // the nisab in force (silver here), then the three choices: 85 g of 21K named as Dar al-Ifta's figure and Mizan's
     // default, 85 g of 24K named for no one
     'النصاب دلوقتي: قيمة 595 جرام فضة. والاختيارات في الإعدادات: قيمة 85 جرام ذهب عيار 21 (رقم دار الإفتاء المصرية، وده افتراض ميزان)، أو 85 جرام ذهب عيار 24 (ذهب خالص)، أو 595 جرام فضة. بنحسبه من سعر الجرام اللي سجلته، من غير مصنعية.',
@@ -733,12 +734,13 @@ async function nisabBasisLine({ openApp, assert, shotsDir }) {
   assert.deepEqual(n.links, [], 'silver links nothing');
   assert.match(n.card, /قيمة النصاب 46,410/, '595 x 78');
 
-  // karat 21 with only a 24K price: the 21K gram is 6,600 x 21 / 24 = 5,775, and the card says it was worked out
+  // karat 21 with only a 24K price: the 21K gram is 6,600 x 21 / 24 = 5,775. The nisab line states only Dar al-Ifta's
+  // figure; the arithmetic is Mizan's and only the card's first-person note says it, away from the attribution
   n = await show({ nisabBasis: 'gold', nisabGoldKarat: 21, metalPrices: { gold21: 0 } });
-  assert.equal(n.text, 'النصاب: قيمة 85 جرام ذهب عيار 21 (سعر جرامه محسوب من سعر عيار 24 × 21 ÷ 24)، وده رقم دار الإفتاء المصرية.');
+  assert.equal(n.text, 'النصاب: قيمة 85 جرام ذهب عيار 21، وده رقم دار الإفتاء المصرية.');
   assert.deepEqual(n.links, ifta);
   assert.match(n.card, /قيمة النصاب 490,875/, '85 x 6,600 x 21 / 24');
-  assert.equal(plain(await card.locator('.zk-nisab-from24').innerText()), 'سعر عيار 21 مش متسجل، فحسبناه من سعر عيار 24. سجّل سعر جرام عيار 21 من غير مصنعية عشان النصاب يبقى بسعر السوق.');
+  assert.equal(plain(await card.locator('.zk-nisab-from24').innerText()), 'سعر عيار 21 مش متسجل، فحسبناه من سعر عيار 24 × 21 ÷ 24. سجّل سعر جرام عيار 21 من غير مصنعية عشان النصاب يبقى بسعر السوق.');
   await card.screenshot({ path: path.join(shotsDir, 'zakat-nisab-21-from-24.png'), style: NO_CHROME });
 
   // no gold price at all: the alert names the 21K price, and the 24K one as the other way

@@ -156,9 +156,10 @@ function zakat(ctx) {
     sub('النصاب'),
     // the gold nisab: 85 g of 21K "or what equals it in the other karats" is Dar al-Ifta's figure (fatwas 8087 and 8848,
     // ZAKAT_NISAB_CLAIMS), linked under the references line (REFS.zakat); reading "unworked" as the price without
-    // workmanship is Mizan's; 85 g of pure gold (24K) is the other known figure, named for no one; the silver weight is
-    // Mizan's rule (no verified claim). The basis in force is nisabInfo's label (SPEC §11, §15.0).
-    p(digitize(`نصاب الذهب قيمة ${NISAB_GOLD_GRAMS} جرام ذهب. ودار الإفتاء المصرية بتقدّره بالذهب عيار 21 غير المشغول أو ما يساويه من العيارات التانية (فتوى 8087 و8848)، وميزان بيحسبه افتراضيًا بسعر جرام عيار 21 من غير مصنعية. والرقم المعروف التاني ${NISAB_GOLD_GRAMS} جرام ذهب خالص (عيار 24)، وتقدر تختاره من الإعدادات. أما نصاب الفضة فميزان بيحسبه ${NISAB_SILVER_GRAMS} جرام فضة. وميزان بيحسب دلوقتي على `), strong(nisab.label), ' حسب اختيارك في الإعدادات.'),
+    // workmanship is Mizan's; 85 g of pure gold (24K) is offered saying only that scholars differ on the karat (no
+    // verified page states it), named for no one; the silver weight is Mizan's rule (no verified claim). The basis in
+    // force is nisabInfo's label (SPEC §11, §15.0).
+    p(digitize(`نصاب الذهب قيمة ${NISAB_GOLD_GRAMS} جرام ذهب. ودار الإفتاء المصرية بتقدّره بالذهب عيار 21 غير المشغول أو ما يساويه من العيارات التانية (فتوى 8087 و8848)، وميزان بيحسبه افتراضيًا بسعر جرام عيار 21 من غير مصنعية. والعلماء مختلفين في العيار، فتقدر تختار بدله من الإعدادات ${NISAB_GOLD_GRAMS} جرام ذهب خالص (عيار 24). أما نصاب الفضة فميزان بيحسبه ${NISAB_SILVER_GRAMS} جرام فضة. وميزان بيحسب دلوقتي على `), strong(nisab.label), ' حسب اختيارك في الإعدادات.'),
     h('div.learn-facts',
       kv('النصاب الحالي', !nisab.missingPrice ? h('span.amount', money(nisab.value)) : 'لسه مفيش سعر مدخل'),
       kv('نسبة الزكاة', h('span', pct(gregorian ? ZAKAT_RATE_GREGORIAN : ZAKAT_RATE_HIJRI, gregorian ? 3 : 1), gregorian ? ' (سنة ميلادية)' : ' (سنة هجرية)')),

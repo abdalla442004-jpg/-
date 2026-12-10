@@ -41,14 +41,18 @@ const STATUS = {
   due: { label: 'حان موعد الزكاة', tone: 'success' },
 };
 /**
- * The nisab basis as the screen names it, from nisabInfo (the same words wherever the nisab is named): «النصاب: قيمة
- * 85 جرام ذهب عيار 21» and, with karat 21, that it is Dar al-Ifta's figure with its sources beside it (fatwas 8087 and
- * 8848, ZAKAT_NISAB_CLAIMS); karat 24 and silver are the user's choice and name no one (SPEC §11, §15.0).
+ * The nisab basis on the nisab card. With karat 21 the line states only the claim, whatever price it is valued from:
+ * «النصاب: قيمة 85 جرام ذهب عيار 21», Dar al-Ifta's figure, with its sources beside it (fatwas 8087 and 8848,
+ * ZAKAT_NISAB_CLAIMS). Pricing the 21K gram from the 24K one (fromGold24) is Mizan's own arithmetic, so it is never
+ * said next to the attribution: the card's first-person note says it (SPEC §11). Karat 24 and silver are the user's
+ * choice, named by nisabInfo's label, and name no one (SPEC §15.0).
  */
 function nisabLine(n) {
   const sources = n.sourceIds.length ? sourceLinks(sourcesFor(n.sourceIds), { compact: true }) : null;
-  return h('p.zk-nisab-line', { dataset: { karat: n.karat ? String(n.karat) : '' } },
-    h('span', `النصاب: ${n.label}${n.karat === 21 ? '، وده رقم دار الإفتاء المصرية' : '، حسب اختيارك في الإعدادات'}.`), sources);
+  const text = n.karat === 21
+    ? digitize(`النصاب: قيمة ${NISAB_GOLD_GRAMS} جرام ذهب عيار 21، وده رقم دار الإفتاء المصرية.`)
+    : `النصاب: ${n.label}، حسب اختيارك في الإعدادات.`;
+  return h('p.zk-nisab-line', { dataset: { karat: n.karat ? String(n.karat) : '' } }, h('span', text), sources);
 }
 
 /**
@@ -60,7 +64,7 @@ function methodLines(settings, nisab) {
   const jewelry = ZAKAT_JEWELRY_OPTIONS[settings.zakatJewelry] || ZAKAT_JEWELRY_OPTIONS.exempt;
   const shareSources = sourceLinks(sourcesFor(sourceIdsForClaims(ZAKAT_SHARES_CLAIMS)), { compact: true });
   // the basis in force (nisabInfo), then the choices: 85 g of 21K is Dar al-Ifta's figure, so its sources are linked
-  // on this line whatever the setting; 85 g of pure gold (24K) is the other known figure, named for no one
+  // on this line whatever the setting; 85 g of pure gold (24K) is an option no verified page states, named for no one
   const nisabSources = sourceLinks(sourcesFor(NISAB_GOLD_KARAT_OPTIONS[21].sourceIds), { compact: true });
   const choices = digitize(`والاختيارات في الإعدادات: قيمة ${NISAB_GOLD_GRAMS} جرام ذهب عيار 21 (رقم دار الإفتاء المصرية، وده افتراض ميزان)، أو ${NISAB_GOLD_GRAMS} جرام ذهب عيار 24 (ذهب خالص)، أو ${NISAB_SILVER_GRAMS} جرام فضة.`);
   return [
@@ -178,7 +182,8 @@ function nisabCard(ctx, z) {
         kv('الوزن', `${num(n.grams, 0)} جرام`),
         kv('سعر الجرام', n.missingPrice ? '—' : amountText(n.pricePerGram, { currency: mcur, tone: 'neutral' })),
         kv('قيمة النصاب', n.missingPrice ? '—' : amountText(n.value, { currency: base, tone: 'neutral' }))),
-      n.fromGold24 ? h('p.small.muted.zk-nisab-from24', digitize('سعر عيار 21 مش متسجل، فحسبناه من سعر عيار 24. سجّل سعر جرام عيار 21 من غير مصنعية عشان النصاب يبقى بسعر السوق.')) : null,
+      // Mizan's own arithmetic, said in the first person and away from the attribution in the nisab line (SPEC §11)
+      n.fromGold24 ? h('p.small.muted.zk-nisab-from24', digitize('سعر عيار 21 مش متسجل، فحسبناه من سعر عيار 24 × 21 ÷ 24. سجّل سعر جرام عيار 21 من غير مصنعية عشان النصاب يبقى بسعر السوق.')) : null,
       mcur !== base && !n.missingPrice ? h('p.small.muted', `سعر الجرام بـ${currencyName(mcur)} وبيتحوّل لـ${currencyName(base)} بسعر الصرف.`) : null),
   });
 }

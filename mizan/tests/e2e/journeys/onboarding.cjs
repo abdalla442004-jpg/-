@@ -117,8 +117,8 @@ async function freshEgpFlow({ page, h, assert, shotsDir }) {
   assert.ok(goldHint.includes('ميزان بيحسب النصاب بالذهب (85 جرام) أو بالفضة (595 جرام)') && goldHint.includes('خلاف معروف بين العلماء'), `the nisab hint: Mizan's weights, a known difference (${goldHint})`);
   assert.ok(!/المعتمد|أغلب الفقهاء|الأحوط|أنفع|الأفضل|الأرجح/.test(goldHint), `the nisab hint ranks no view (${goldHint})`);
   // The gold karat (settings.nisabGoldKarat): 21 by default, Dar al-Ifta's figure, its note names it and links fatwas
-  // 8087 and 8848; 24 (pure gold) is the other known figure, names no one and links nothing. The price asked is the
-  // chosen karat's, without workmanship.
+  // 8087 and 8848; 24 (pure gold) is an option no verified page states: its note says only that scholars differ on the
+  // karat, names no one and links nothing. The price asked is the chosen karat's, without workmanship.
   const { sourcesFor } = await esm('src/core/sources.js');
   const karatField = page.locator('.onboarding .field[data-field="karat"]');
   const karatState = () => karatField.locator('button[role="radio"]').evaluateAll((els) => els.map((b) => `${b.dataset.value}:${b.getAttribute('aria-checked')}:${b.textContent.trim()}`));
@@ -132,7 +132,7 @@ async function freshEgpFlow({ page, h, assert, shotsDir }) {
   await page.locator('.onboarding .field[data-field="karat"] button[data-value="24"]').click();
   await h.settle(40);
   assert.deepEqual(await karatState(), ['21:false:عيار 21', '24:true:عيار 24 (ذهب خالص)'], 'karat 24 chosen');
-  assert.equal(await karatField.locator('.field-hint').innerText(), 'الرقم المعروف التاني: قيمة 85 جرام ذهب خالص.');
+  assert.equal(await karatField.locator('.field-hint').innerText(), 'قيمة 85 جرام ذهب خالص. والعلماء مختلفين في العيار اللي يتحسب بيه النصاب.');
   assert.deepEqual(await karatLinks(), [], 'karat 24 names no one and links nothing');
   assert.ok((await priceLabel()).includes('سعر جرام الذهب عيار 24'), 'the 24K price is asked');
   await page.locator('.onboarding .field[data-field="karat"] button[data-value="21"]').click();
@@ -242,9 +242,10 @@ async function skipFlow({ page, h, assert }) {
   await page.locator('#learn-zakat > summary').click();
   await h.settle(60);
   const zakat = await page.locator('#learn-zakat').innerText();
-  // the gold nisab: 85 g of 21K, Dar al-Ifta's figure (fatwas 8087 and 8848), by default; 24K offered, named for no one
+  // the gold nisab: 85 g of 21K, Dar al-Ifta's figure (fatwas 8087 and 8848), by default; 24K offered saying only that
+  // scholars differ on the karat, named for no one
   assert.ok(zakat.includes('دار الإفتاء المصرية بتقدّره بالذهب عيار 21 غير المشغول أو ما يساويه من العيارات التانية (فتوى 8087 و8848)')
-    && zakat.includes('والرقم المعروف التاني 85 جرام ذهب خالص (عيار 24)')
+    && zakat.includes('والعلماء مختلفين في العيار، فتقدر تختار بدله من الإعدادات 85 جرام ذهب خالص (عيار 24).')
     && zakat.includes('وميزان بيحسب دلوقتي على قيمة 85 جرام ذهب عيار 21 حسب اختيارك'), `gold basis wording (${zakat.slice(0, 600)})`);
   assert.ok(zakat.includes('ادخل سعر جرام الذهب عيار 21 (أو سعر عيار 24 ونحسب منه) عشان يظهر لك النصاب'), `the missing price names the 21K price (${zakat.slice(0, 900)})`);
   await h.click('سجّل أسعار الذهب والفضة');
@@ -326,7 +327,7 @@ async function learnGuideFlow({ page, h, assert }) {
   // Mizan's choice, purification that is not alms, and no English word.
   const zakatText = await page.locator('#learn-zakat').innerText();
   assert.ok(zakatText.includes('وميزان بيحسب دلوقتي على قيمة 595 جرام فضة حسب اختيارك') && zakatText.includes('أما نصاب الفضة فميزان بيحسبه 595 جرام فضة')
-    && zakatText.includes('والرقم المعروف التاني 85 جرام ذهب خالص (عيار 24)'), `nisab basis wording (${zakatText.slice(0, 600)})`);
+    && zakatText.includes('والعلماء مختلفين في العيار، فتقدر تختار بدله من الإعدادات 85 جرام ذهب خالص (عيار 24).'), `nisab basis wording (${zakatText.slice(0, 600)})`);
   assert.ok(zakatText.includes('يفضل الحول شغّال') && !/بـ(الفضة|الذهب)|جرام الفضة\)|وفضل الحول/.test(zakatText), 'no broken phrases in the zakat section');
   // Who holds a view (SPEC 15.0): a paragraph that names a school or the majority cites fatwa 8848, which names them.
   // The hawl's continuity names no one (no verified page does) and labels the view Mizan applies as Mizan's.

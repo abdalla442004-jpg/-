@@ -50,9 +50,11 @@ test('karat 21 is Dar al-Ifta\'s figure: its claims quote the 21K sentence of fa
   assert.deepEqual([...NISAB_GOLD_KARAT_OPTIONS[21].claimIds], [...ZAKAT_NISAB_CLAIMS]);
   assert.deepEqual([...NISAB_GOLD_KARAT_OPTIONS[21].sourceIds], sourceIdsForClaims(ZAKAT_NISAB_CLAIMS));
   assert.match(NISAB_GOLD_KARAT_OPTIONS[21].note, /^رقم دار الإفتاء المصرية: .*من غير مصنعية\.$/);
-  // the other known figure is offered without naming anyone
+  // 24K: no verified page states it, so it is offered without naming anyone or claiming a standing ("the other known
+  // figure"): its note says only that scholars differ on the karat (SPEC §15.0)
   assert.deepEqual([[...NISAB_GOLD_KARAT_OPTIONS[24].claimIds], [...NISAB_GOLD_KARAT_OPTIONS[24].sourceIds]], [[], []]);
-  assert.doesNotMatch(NISAB_GOLD_KARAT_OPTIONS[24].note + NISAB_GOLD_KARAT_OPTIONS[24].label, /دار الإفتاء|مجمع|أيوفي|جمهور|مذهب/);
+  assert.doesNotMatch(NISAB_GOLD_KARAT_OPTIONS[24].note + NISAB_GOLD_KARAT_OPTIONS[24].label, /دار الإفتاء|مجمع|أيوفي|جمهور|مذهب|المعروف/);
+  assert.equal(NISAB_GOLD_KARAT_OPTIONS[24].note, 'قيمة 85 جرام ذهب خالص. والعلماء مختلفين في العيار اللي يتحسب بيه النصاب.');
 });
 
 test('karat 21 with a 21K price: 85 x the 21K gram price', () => {
