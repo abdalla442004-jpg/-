@@ -3,7 +3,13 @@
 .advice-body { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
 .advice-live { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
 .advice-tabs { overflow-x: auto; }
-.advice-sources-card .card-title { font-size: 1rem; }
+
+/* Sources notice above the tabs: one sentence and a toggle holding the full note and the grouped list. */
+.advice-sources { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.advice-sources-lead { display: flex; align-items: flex-start; gap: var(--space-2); color: var(--text-2); font-size: 0.875rem; line-height: 1.7; }
+.advice-sources-icon { flex: none; margin-block-start: 3px; color: var(--primary-fg, var(--primary)); }
+.advice-sources-details { margin: 0; }
+.advice-source-count { font-size: 0.9375rem; }
 .advice-source-group { display: flex; flex-direction: column; gap: var(--space-2); }
 .advice-source-kind { font-size: 0.8125rem; color: var(--muted); font-weight: 700; }
 
@@ -19,7 +25,8 @@
 .advice-row-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .advice-row-meta:empty { display: none; }
 .advice-row-action { flex: none; align-self: center; }
-.advice-chip { border: 0; cursor: pointer; font-family: inherit; }
+/* The chip's own box reaches 24px (WCAG 2.5.8); components.css already widens its touch area to 44px. */
+.advice-chip { border: 0; cursor: pointer; font-family: inherit; min-block-size: 24px; }
 .advice-chip-wrap { display: inline-flex; }
 .advice-ready-icon { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: 50%; background: var(--surface-3); }
 .advice-ready-icon.is-success { background: var(--success-soft); color: var(--success); }
@@ -62,6 +69,7 @@
 .advice-plan-row p { margin: 0; }
 .advice-plan-sub { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); flex-wrap: wrap; }
 .advice-plan-sub-main { display: flex; flex-direction: column; min-width: 0; }
+.advice-block[data-block="after"] .kv-value { font-size: 0.875rem; font-weight: 600; }
 .advice-conc-row { display: flex; justify-content: space-between; gap: var(--space-2); }
 .advice-conc-row.is-warn { color: var(--warning); }
 
@@ -83,4 +91,4 @@
 .advice-tip-title { margin: 0; font-size: 0.9375rem; }
 .advice-guide-section { margin: 0; }
 .advice-check { display: flex; align-items: center; gap: var(--space-2); cursor: pointer; font-size: 0.9375rem; min-height: 44px; }
-.advice-check input { width: 22px; height: 22px; flex: none; accent-color: var(--primary); }
+.advice-check input { width: 24px; height: 24px; flex: none; accent-color: var(--primary); }

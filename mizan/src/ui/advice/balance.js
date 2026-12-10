@@ -28,17 +28,21 @@ const HEADLINES = {
 
 const clsLabel = (assetClass, label) => `${(ASSET_CLASSES[assetClass] || {}).icon || ''} ${label}`.trim();
 const curOf = (code, base) => (isCurrencyCode(code) ? code : base);
+/** A class's share now and its target, each named, so the two numbers cannot be read the wrong way round. */
+const shareText = (row) => `الحالي ${pct(row.currentPct, 0)} · المستهدف ${pct(row.targetPct, 0)}`;
+/** The same after the plan: the share the class will have, then its target. */
+const afterText = (row) => `هيبقى ${pct(row.currentPct, 0)} · المستهدف ${pct(row.targetPct, 0)}`;
 
 function driftCard(plan) {
   const band = plan.bandPct;
   const rows = plan.before.drift.filter((r) => r.targetPct > 0 || r.currentPct > 0).map((r) => {
     const out = plan.before.outsideBand.includes(r.assetClass);
-    return h('div.advice-drift-row', { dataset: { cls: r.assetClass } },
+    return h('div.advice-drift-row', { dataset: { cls: r.assetClass, side: out ? (r.diffPct > 0 ? 'over' : 'under') : 'within' } },
       h('div.row.row-between',
         h('span.strong', clsLabel(r.assetClass, r.label)),
-        h('span.small', { class: out ? 'advice-off' : 'muted' }, `${pct(r.currentPct, 0)} من ${pct(r.targetPct, 0)}`)),
-      progressBar({ value: r.currentPct, max: 100, tone: out ? 'warning' : 'primary', label: r.label }),
-      out ? h('div', badge('برّه الحد المسموح', 'warning')) : null);
+        h('span.small', { class: out ? 'advice-off' : 'muted' }, shareText(r))),
+      progressBar({ value: r.currentPct, max: 100, tone: out ? 'warning' : 'primary', label: `${r.label}: النسبة الحالية` }),
+      out ? h('div', badge(r.diffPct > 0 ? 'أكتر من المستهدف' : 'أقل من المستهدف', 'warning')) : null);
   });
   return card({
     title: 'توزيعك والمستهدف', icon: 'scale',
@@ -98,7 +102,7 @@ function afterBlock(plan) {
   if (!plan.buys.length && !plan.sells.length) return null;
   const rows = plan.after.drift.filter((r) => r.targetPct > 0 || r.currentPct > 0);
   return h('div.advice-block', { dataset: { block: 'after' } }, h('h4.advice-block-title', 'بعد التنفيذ'),
-    rows.map((r) => kv(clsLabel(r.assetClass, r.label), `${pct(r.currentPct, 0)} من ${pct(r.targetPct, 0)}`)),
+    rows.map((r) => kv(clsLabel(r.assetClass, r.label), afterText(r))),
     plan.after.withinBand ? h('p.small', badge('جوه الحد المسموح', 'success')) : null);
 }
 

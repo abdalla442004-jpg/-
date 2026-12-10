@@ -1,7 +1,7 @@
 // Settings screen: every card saves immediately with settings/update (toast "اتحفظ").
 // Cards: appearance, income and expenses, liquidity, investing, zakat, metal prices, currencies, categories,
 // recurring transactions, data (backup, import, linked file, automatic backups, demo, reset), Claude, about.
-import { h } from '../dom.js';
+import { h, domId } from '../dom.js';
 import {
   money, num, pct, date, digitize, currencySymbol, currencyName, relative,
 } from '../format.js';
@@ -21,7 +21,8 @@ import {
 } from '../../core/constants.js';
 import { CURRENCIES, FX_STALE_DAYS, isCurrencyCode } from '../../core/currencies.js';
 import { rateFor, fxStatus } from '../../core/fx.js';
-import { formatMoney, formatNumber, normalizeDigits } from '../../core/money.js';
+import { formatMoney, normalizeDigits } from '../../core/money.js';
+import { formatDate } from '../../core/dates.js';
 import { scoreRisk } from '../../domain/risk.js';
 import { targetAllocation } from '../../domain/portfolio.js';
 import { hawlInfo } from '../../domain/zakat.js';
@@ -158,14 +159,20 @@ function settingsCard(id, props) {
 // Appearance
 // ---------------------------------------------------------------------------
 
-function digitSample(digits) {
+/** Preview of the chosen digits: an amount with piasters and today's date (a date, so the year is never grouped).
+ *  Two unbreakable halves, so a narrow screen wraps at the bullet instead of leaving the year alone on a line. */
+function digitSample(digits, today) {
   const sym = currencySymbol();
-  return `${formatMoney(123456789, { digits, currency: false, decimals: 'auto' })} ${sym}  •  ${formatNumber(2026, { digits, decimals: 0 })}`;
+  return [
+    h('span.settings-sample-part', `${formatMoney(123456789, { digits, currency: false, decimals: 'auto' })} ${sym}`),
+    '  •  ',
+    h('span.settings-sample-part', formatDate(today, { style: 'long', digits })),
+  ];
 }
 
 function appearanceCard(ctx) {
   const s = ctx.state.settings;
-  const sample = h('div.settings-sample', { dataset: { testid: 'digits-sample' } }, digitSample(s.digits));
+  const sample = h('div.settings-sample', { dataset: { testid: 'digits-sample' } }, digitSample(s.digits, ctx.today));
   const theme = segmented({
     name: 'theme', value: s.theme,
     options: [{ value: 'auto', label: 'تلقائي' }, { value: 'light', label: 'فاتح', icon: 'sun' }, { value: 'dark', label: 'داكن', icon: 'moon' }],
@@ -174,7 +181,7 @@ function appearanceCard(ctx) {
   const digits = segmented({
     name: 'digits', value: s.digits,
     options: [{ value: 'latn', label: '1234 (إنجليزية)' }, { value: 'arab', label: '١٢٣٤ (عربية)' }],
-    onChange: (v) => { sample.textContent = digitSample(v); save(ctx, { digits: v }); },
+    onChange: (v) => { sample.replaceChildren(...digitSample(v, ctx.today)); save(ctx, { digits: v }); },
   });
   return settingsCard('appearance', {
     title: 'المظهر', subtitle: 'شكل التطبيق والأرقام', icon: 'sun',
@@ -275,6 +282,16 @@ function riskBlock(ctx) {
       sc && sc.complete ? h('span.muted.small', `آخر تقييم: ${digitize(String(sc.score))} من ${digitize(String(sc.maxScore))} نقطة`) : null));
 }
 
+/**
+ * The visible name of an asset class as the <label> of its row's input, so screen readers say "ذهب" and not just
+ * "edit text" (the unit stays the input's description; the emoji is decoration and is hidden from them).
+ */
+function classLabel(c, inputEl) {
+  if (!inputEl.id) inputEl.id = domId('set');
+  return h('label.settings-alloc-label', { htmlFor: inputEl.id },
+    h('span.emoji', { attrs: { 'aria-hidden': 'true' } }, c.icon), ' ', c.short || c.label);
+}
+
 function allocationBlock(ctx) {
   const vs = ctx.viewState;
   const s = ctx.state.settings;
@@ -300,7 +317,7 @@ function allocationBlock(ctx) {
       });
       control.input.name = `alloc_${key}`;
       control.input.setAttribute('data-focus-key', `alloc-${key}`);
-      return h('div.settings-alloc-row', h('span.settings-alloc-label', h('span.emoji', c.icon), ' ', c.short || c.label), control);
+      return h('div.settings-alloc-row', classLabel(c, control.input), control);
     });
     saveBtn.addEventListener('click', () => {
       const out = {};
@@ -310,7 +327,7 @@ function allocationBlock(ctx) {
     refresh();
     return h('div.settings-block', h('h4.settings-h4', 'توزيع مخصص'),
       h('p.muted.small', 'وزّع 100% على الأنواع الحلال اللي تحبها. التوزيع ده بيحل محل التوزيع الجاهز لمستواك.'),
-      h('div.settings-alloc', rows), totalEl,
+      h('div.settings-alloc', { role: 'group', ariaLabel: 'نسبة كل نوع في التوزيع المخصص' }, rows), totalEl,
       h('div.row', saveBtn, button('إلغاء', { variant: 'secondary', size: 'sm', onClick: () => { vs.alloc = null; ctx.rerender(); } })));
   }
 
@@ -342,13 +359,13 @@ function returnsBlock(ctx) {
       if (v === current) { showFieldError(f, ''); return; }
       save(ctx, { expectedReturns: { [key]: v } }, f);
     });
-    return h('div.settings-return-row', h('span.settings-alloc-label', h('span.emoji', c.icon), ' ', c.short || c.label), f);
+    return h('div.settings-return-row', classLabel(c, control.input), f);
   });
   return details({
     summary: 'العائد المتوقع لكل نوع استثمار',
     children: h('div.stack-sm',
       h('p.muted.small', 'كل الأرقام دي متوقعة مش مضمونة، بنستخدمها بس لتقدير أرباحك المحتملة. غيّرها لو عندك معلومات أدق.'),
-      h('div.settings-returns', rows),
+      h('div.settings-returns', { role: 'group', ariaLabel: 'العائد المتوقع سنويًا لكل نوع' }, rows),
       button('رجّع العوائد الافتراضية', {
         variant: 'ghost', size: 'sm', icon: 'refresh',
         onClick: () => save(ctx, { expectedReturns: { ...DEFAULT_EXPECTED_RETURNS } }),
@@ -387,13 +404,15 @@ function zakatCard(ctx) {
   return settingsCard('zakat', {
     title: 'الزكاة', subtitle: 'اختياراتك الفقهية بنحسب على أساسها', icon: 'coins',
     children: h('div.form',
+      // No verified page states which basis scholars or fatwa bodies favour (src/core/sources.js), so the notes give
+      // only what each choice does and the hint says that scholars differ (SPEC §15.2).
       field({
-        label: 'النصاب بيتحسب على', name: 'nisabBasis',
+        label: 'النصاب بيتحسب على', name: 'nisabBasis', hint: 'العلماء مختلفين في الاختيار ده. اختار اللي بتتبعه أو اللي أفتاك بيه عالم تثق فيه.',
         control: optionCards({
           name: 'nisabBasis', value: s.nisabBasis, onChange: (v) => save(ctx, { nisabBasis: v }),
           options: [
-            { value: 'gold', label: `الذهب (${digitize(String(NISAB_GOLD_GRAMS))} جرام عيار 24)`, note: 'النصاب أعلى، وده الأشهر في الفتاوى المعاصرة.' },
-            { value: 'silver', label: `الفضة (${digitize(String(NISAB_SILVER_GRAMS))} جرام)`, note: 'النصاب أقل، فبيشمل ناس أكتر وبيبقى أنفع للفقراء (الأحوط عند بعض العلماء).' },
+            { value: 'gold', label: `الذهب (${digitize(String(NISAB_GOLD_GRAMS))} جرام عيار ${digitize('24')})`, note: 'النصاب أعلى، فالزكاة بتجب على ناس أقل.' },
+            { value: 'silver', label: `الفضة (${digitize(String(NISAB_SILVER_GRAMS))} جرام)`, note: 'النصاب أقل، فالزكاة بتجب على ناس أكتر، وده أنفع للفقراء.' },
           ],
         }),
       }),
@@ -403,7 +422,7 @@ function zakatCard(ctx) {
           name: 'zakatCalendar', value: s.zakatCalendar, onChange: (v) => save(ctx, { zakatCalendar: v }),
           options: [
             { value: 'hijri', label: `السنة الهجرية — ${pct(ZAKAT_RATE_HIJRI, 1)}`, note: 'الأصل الشرعي: الحول بالشهور القمرية.' },
-            { value: 'gregorian', label: `السنة الميلادية — ${pct(ZAKAT_RATE_GREGORIAN, 3)}`, note: 'لو حولك بالميلادي بنزوّد النسبة عشان تغطي فرق الأيام (حوالي 11 يوم في السنة).' },
+            { value: 'gregorian', label: `السنة الميلادية — ${pct(ZAKAT_RATE_GREGORIAN, 3)}`, note: `لو حولك بالميلادي بنزوّد النسبة عشان تغطي فرق الأيام (حوالي ${digitize('11')} يوم في السنة).` },
           ],
         }),
       }),
@@ -420,8 +439,10 @@ function zakatCard(ctx) {
       }),
       hawlField,
       hawl.dueDate ? h('p.settings-hawl', icon_calendar(), h('span', `ينتهي الحول في ${date(hawl.dueDate, 'long')} (${hawl.dueDateHijri} هجريًا)${hawl.daysLeft > 0 ? ` — ${relative(hawl.dueDate, ctx.today)}` : ' — الزكاة مستحقة'}`)) : null,
+      // AAOIFI SS 21 (claim sharia:aaoifi-ss21-purification) is silent on capital gains and no page states a
+      // position on them, so none is named (SPEC §15.0, the sharia-purify tip says the same).
       field({
-        name: 'purifyCapitalGains', hint: 'الأحوط عند كثير من العلماء تطهير الأرباح الرأسمالية من أسهم فيها نسبة محظور، زي تطهير التوزيعات.',
+        name: 'purifyCapitalGains', hint: `المعيار الشرعي لأيوفي رقم ${digitize('21')} ما اتكلمش عن الأرباح الرأسمالية، وتطهيرها اختيارك، ولو محتار اسأل عالم تثق فيه.`,
         control: toggle({ name: 'purifyCapitalGains', checked: s.purifyCapitalGains, label: 'طهّر أرباح البيع (الأرباح الرأسمالية) كمان', onChange: (v) => save(ctx, { purifyCapitalGains: v }) }),
       })),
   });
@@ -433,7 +454,7 @@ function metalsCard(ctx) {
   const s = ctx.state.settings;
   const cur = isCurrencyCode(s.metalPricesCurrency) ? s.metalPricesCurrency : 'EGP';
   const prices = s.metalPrices || {};
-  const rows = [['gold24', 'ذهب عيار 24'], ['gold21', 'ذهب عيار 21'], ['gold18', 'ذهب عيار 18'], ['silver', 'فضة']];
+  const rows = [['gold24', `ذهب عيار ${digitize('24')}`], ['gold21', `ذهب عيار ${digitize('21')}`], ['gold18', `ذهب عيار ${digitize('18')}`], ['silver', 'فضة']];
   const any = rows.some(([k]) => prices[k] > 0);
   return settingsCard('metals', {
     title: 'أسعار المعادن', subtitle: `سعر الجرام بـ${currencyName(cur)}`, icon: 'coins',
@@ -450,12 +471,11 @@ function metalsCard(ctx) {
 // Currencies and exchange rates
 // ---------------------------------------------------------------------------
 
-function fmtRate(r, minDecimals = 2) {
-  let t = Number(r).toFixed(4).replace(/0+$/, '');
-  const dec = (t.split('.')[1] || '').length;
-  if (dec < minDecimals) t = t.replace(/\.$/, '') + (dec === 0 ? '.' : '') + '0'.repeat(minDecimals - dec);
-  return digitize(t.replace(/\.$/, ''));
-}
+/**
+ * A rate in the app's number style, as the accounts, dashboard, onboarding and transfer screens show it ("14.5",
+ * "١٤٫٥" with Arabic digits), with up to 4 decimals here so the saved value shows exactly.
+ */
+const fmtRate = (r) => num(r, 4);
 
 function parseRate(raw) {
   const n = Number(normalizeDigits(raw));
@@ -488,8 +508,8 @@ function fxRow(ctx, row) {
       h('h4.settings-h4', `${info.name} (${info.symbol})`),
       row.missing || row.estimated ? badge('سعر تقريبي', 'warning') : row.stale ? badge(`قديم: من ${digitize(String(row.ageDays))} يوم`, 'warning') : badge('محدَّث', 'success')),
     h('div.settings-fx-rates',
-      h('div.settings-fx-line', { dataset: { testid: `fx-forward-${row.code}` } }, `1 ${info.short} = ${fmtRate(row.rate)} ${CURRENCIES.EGP.short}`),
-      h('div.settings-fx-line.muted', `1 ${CURRENCIES.EGP.short} = ${fmtRate(1 / row.rate, 4)} ${info.short}`)),
+      h('div.settings-fx-line', { dataset: { testid: `fx-forward-${row.code}` } }, `${num(1, 0)} ${info.short} = ${fmtRate(row.rate)} ${CURRENCIES.EGP.short}`),
+      row.rate > 0 ? h('div.settings-fx-line.muted', `${num(1, 0)} ${CURRENCIES.EGP.short} = ${fmtRate(1 / row.rate)} ${info.short}`) : null),
     row.estimated || row.missing
       ? h('p.settings-fx-note', 'لسه محدّدتش سعر. بنستخدم سعر تقريبي لحد ما تحدد سعرك، وكده الأرقام ممكن تفرق شوية.')
       : h('p.muted.small', `آخر سعر محفوظ بتاريخ ${date(row.date, 'long')} (${relative(row.date, ctx.today)})${row.stale ? `. عدّى عليه أكتر من ${digitize(String(FX_STALE_DAYS))} يوم، حدّثه.` : ''}`),
@@ -791,7 +811,16 @@ function confirmImport(ctx, parsed, fileName) {
   });
 }
 
+// A real backup is small (the demo's is ~175 KB, ~300 bytes per transaction): 20 MB is ~70,000 transactions. A bigger
+// file is refused before it is read, so picking a wrong or huge file cannot freeze or crash the tab (reading,
+// JSON.parse, migrate and validateState all run on the main thread).
+const MAX_IMPORT_BYTES = 20 * 1024 * 1024;
+
 async function importFile(ctx, file) {
+  if (Number(file.size) > MAX_IMPORT_BYTES) {
+    ctx.toast(`الملف كبير قوي (أكتر من ${digitize('20')} ميجا)، وشكله مش نسخة احتياطية من ميزان.`, { type: 'danger', duration: 7000 });
+    return;
+  }
   let text;
   try { text = await file.text(); } catch { ctx.toast('مقدرناش نقرا الملف', { type: 'danger' }); return; }
   let parsed = parseBackup(text);

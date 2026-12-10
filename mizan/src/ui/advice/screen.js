@@ -164,7 +164,8 @@ function purifyCard(ctx) {
       field({ label: 'نسبة التطهير %', name: 'pct', control: pctIn }),
       field({ label: 'أرباح رأسمالية من البيع (اختياري)', name: 'capitalGain', control: gain, hint: 'بنفس عملة الأرباح الموزعة' }),
       toggleGains,
-      h('p.small.muted', 'في تطهير الأرباح الرأسمالية العلماء ليهم رأيين'),
+      // No verified page states scholars' views on purifying capital gains (SPEC 15.0, 15.2): name none.
+      h('p.small.muted', { dataset: { hint: 'gains' } }, 'تطهير الأرباح الرأسمالية اختيارك، ولو محتار اسأل عالم تثق فيه'),
       result.el),
   });
 }

@@ -1,6 +1,6 @@
 // Provenance chip and source links of the advice screen (SPEC 15.4). The source links are the only <a href> in the
 // app: absolute https:// URLs from the SOURCES registry, opened outside the page.
-import { h } from '../dom.js';
+import { h, domId } from '../dom.js';
 import { badge } from './widgets.js';
 import { digitize } from '../format.js';
 import { PROVENANCE_LABELS } from '../../core/investGuide.js';
@@ -28,17 +28,36 @@ export function provenanceChip(provenance, { navigate } = {}) {
 
 const isHttps = (u) => typeof u === 'string' && /^https:\/\/[^\s]+$/.test(u);
 
+/**
+ * A registry name reads "{who}: {what}" ("FINRA الأمريكية: مخاطر التركّز"). The link shows only the "what" and the meta
+ * line shows the "who" in place of the bare publisher, so each source names its publisher once, in Arabic and with the
+ * qualifier the registry gives it ("MSCI (مزوّد مؤشرات)", "أبحاث Vanguard"). A name without that form keeps its full
+ * text, and the publisher goes on the meta line unless the name already contains it.
+ */
+export function sourceParts(s) {
+  const name = String(s?.name ?? '').trim();
+  const publisher = String(s?.publisher ?? '').trim();
+  const i = name.indexOf(': ');
+  if (i > 0 && name.slice(i + 2).trim()) return { who: name.slice(0, i).trim(), title: name.slice(i + 2).trim() };
+  return { who: publisher && !name.includes(publisher) ? publisher : '', title: name || publisher };
+}
+
 function sourceItem(s) {
-  const meta = [s.publisher, s.year ? digitize(String(s.year)) : null, s.number ? `رقم ${digitize(String(s.number))}` : null]
-    .filter(Boolean).join(' · ');
+  const { who, title } = sourceParts(s);
+  const parts = [who, s.year ? digitize(String(s.year)) : null, s.number ? `رقم ${digitize(String(s.number))}` : null]
+    .filter(Boolean);
+  // The publisher left the link text: tie the meta line to the link so it is still announced with it.
+  const metaId = parts.length ? domId('source-meta') : null;
+  // Each part is isolated, so a Latin name next to the year ("أبحاث Vanguard · 2023") keeps its reading order.
+  const meta = parts.flatMap((p, i) => (i ? [' · ', h('bdi', null, p)] : [h('bdi', null, p)]));
   return h('li.source-item', null,
-    h('a.source-link', { href: s.url, target: '_blank', rel: 'noopener noreferrer' }, s.name),
-    meta ? h('span.source-meta', null, meta) : null);
+    h('a.source-link', { href: s.url, target: '_blank', rel: 'noopener noreferrer', attrs: { 'aria-describedby': metaId } }, title),
+    parts.length ? h('span.source-meta', { id: metaId }, meta) : null);
 }
 
 /**
- * sourceLinks(sources, { label, compact }) -> a list of external links (name, publisher, year, number), or null when
- * there is nothing to show. Entries without an https URL are skipped. compact adds a "المصادر:" lead.
+ * sourceLinks(sources, { label, compact }) -> a list of external links (title, then publisher · year · number), or null
+ * when there is nothing to show. Entries without an https URL are skipped. compact adds a "المصادر:" lead.
  */
 export function sourceLinks(sources, { compact = false, label = 'المصادر:' } = {}) {
   const list = (Array.isArray(sources) ? sources : []).filter((s) => s && isHttps(s.url));

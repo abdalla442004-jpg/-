@@ -26,26 +26,35 @@ const TAB_IDS = TABS.map((t) => t.id);
 const STATUS_ICON = { ok: 'check', check: 'info', partial: 'alert', todo: 'alert', unknown: 'info' };
 const STATUS_TONE = { ok: 'success', check: 'info', partial: 'warning', todo: 'danger', unknown: 'info' };
 
+// The one sentence the sources notice keeps on screen; the toggle under it holds SOURCES_PENDING_NOTE and the list.
+const SOURCES_LEAD = 'جنب كل نصيحة مكتوب هي جاية منين، وده كله مش فتوى ولا استشارة مالية مرخّصة.';
+
 /** Sources grouped by their kind label, one block per kind. */
 function groupedSources() {
   const blocks = [];
   for (const [kind, meta] of Object.entries(SOURCE_KINDS)) {
     const list = SOURCES.filter((s) => s.kind === kind);
     if (!list.length) continue;
-    blocks.push(h('div.advice-source-group', h('h4.advice-source-kind', meta.label), sourceLinks(list)));
+    blocks.push(h('div.advice-source-group', h('h3.advice-source-kind', meta.label), sourceLinks(list)));
   }
   return blocks;
 }
 
-function sourcesCard() {
-  return card({
-    title: 'عن مصادر النصايح', icon: 'book', cls: 'advice-sources-card',
-    children: h('div.stack-sm',
-      h('p.small', SOURCES_PENDING_NOTE),
-      SOURCES.length
-        ? details({ summary: `المصادر (${digitize(String(SOURCES.length))})`, cls: 'advice-sources-details', children: h('div.stack', groupedSources()) })
-        : null),
-  });
+/**
+ * The sources notice above the tabs: one sentence and a toggle ("اعرف مصدر كل نصيحة") that opens the full note and
+ * every source, so the tabs and their content start near the top of the screen on every tab.
+ */
+function sourcesNotice() {
+  const count = SOURCES.length;
+  return h('div.advice-sources',
+    h('p.advice-sources-lead', icon('book', { size: 18, cls: 'advice-sources-icon' }), h('span', SOURCES_LEAD)),
+    details({
+      summary: 'اعرف مصدر كل نصيحة', key: 'advice-sources', cls: 'advice-sources-details',
+      children: h('div.stack',
+        h('p.small', SOURCES_PENDING_NOTE),
+        count ? h('h2.advice-source-count', `المصادر (${digitize(String(count))})`) : null,
+        count ? groupedSources() : null),
+    }));
 }
 
 // ---------------------------------------------------------------------------
@@ -135,7 +144,7 @@ export const view = {
         title: 'نصايح الاستثمار',
         subtitle: 'إزاي تبني محفظتك وتديرها بالحلال خطوة بخطوة. العوائد كلها متوقعة مش مضمونة.',
       }),
-      sourcesCard(),
+      sourcesNotice(),
       tabs({ items: TABS, active: vs.tab, cls: 'advice-tabs', onChange: (id) => { vs.tab = id; ctx.rerender(); } }),
       h('div.advice-body', { dataset: { tab: vs.tab } }, body));
   },
