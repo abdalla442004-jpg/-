@@ -696,9 +696,23 @@ installments (some paid). Goals: عمرة (80,000, 2027-10), عربية (400,000
 Budgets default for main categories. Metal prices = INDICATIVE_METAL_PRICES; hawlStartDate ~ 10 months ago; a few
 months of snapshots. The demo should naturally produce: some idle money in the bank account, a partially funded
 emergency fund, zakat approaching, a goal behind schedule.
-As built: two extra accounts (an old conventional bank account that receives riba interest, and a cash "حصّالة العمرة"
-linked to the umra goal); the gold holding is linked to the car goal; net worth is ~303,000 EGP, below the gold nisab
-(85 g × 24K ≈ 561,000) but above the silver nisab (595 g × ~78 ≈ 46,400), so the demo uses `nisabBasis: 'silver'`.
+As built (checked by running `buildDemoState({ today: '2026-12-09' })`, the numbers below are what the demo produces now):
+7 accounts, 5 holdings, 2 debts, 2 goals, 5 recurring rules, 6 monthly snapshots and 446 transactions. Besides the
+accounts above there are two extra ones: an old conventional bank account that receives riba interest, and a cash
+"حصّالة العمرة" linked to the umra goal; the gold holding is linked to the car goal. The Saudi side (SPEC §13.7) adds
+a SAR bank account, a SAR money-market fund and the monthly SAR salary and remittance.
+- Net worth is 549,433 EGP: cash 326,975, investments 225,457, receivables 3,000, liabilities 6,000; in native
+  currency 402,184 EGP plus 10,275.58 SAR (6,557.00 cash and 3,718.58 in the fund, about 147,249 EGP at 14.33).
+- The zakatable net is 549,355 EGP (after 78.08 of purification still to give away). It is just under the gold nisab
+  (85 g × 6,600 EGP per 24K gram = 561,000) and well above the silver nisab (595 g × 78 = 46,410), so the demo uses
+  `nisabBasis: 'silver'`. The hawl started 2026-01-17 and is due on 2027-01-06 (Hijri year, status running), so the
+  estimate is 13,733.87 EGP (2.5%) and the `zakat-soon` insight shows.
+- Liquidity: 262,168 EGP in operating accounts against a target of 46,063, so 201,293 EGP is idle (`idle-money`
+  insight); the emergency fund holds 78,998 of 323,921 EGP (about 1.5 of 6 months, status building).
+- Goals: umra is behind schedule, the car goal is on track.
+- Insights, in order: `zakat-soon`, `idle-money`, `emergency-fund` (warnings), `purification`, `rebalance` (info),
+  `savings-rate` (success).
+- Metal prices are `INDICATIVE_METAL_PRICES` (24K 6,600 EGP, 21K 5,775, 18K 4,950, silver 78 per gram).
 
 ## 13. Multi-currency: Egyptian pound + Saudi riyal
 
@@ -832,6 +846,33 @@ SAR salary, a few SAR expenses (rent in Riyadh, food, transport), a monthly remi
 account with `toAmount` at a slightly worse rate than the reference), a small SAR Islamic money-market fund holding, FX rate
 entries once a month for the six months (drifting around 14.0–14.4), `fxRates` latest = 14.33 on 2026-12-07. Base currency EGP.
 Totals must stay plausible and the demo must still produce the situations listed in §12.
+
+**As built (13.1 to 13.7).** Everything above exists and is covered by tests (`tests/unit/fx.test.js`,
+`reducer.test.js`, `zakat.test.js`, `purification.test.js`, `ledger.test.js`, `demo.test.js` and the others that name a
+currency). Where the code goes past or differs from the text above:
+- **Zakat is owed per currency.** `computeZakat` converts every item to the base currency only to judge the nisab and
+  to total the wealth. What is owed is split by the currency of the wealth (`dueByCurrency`, `currentByCurrency`; a
+  saved record keeps `dueByCurrency`), and a payment settles its own currency first, any excess converting at the later
+  of its date and the hawl's valuation date (zakat paid early is added back to the wealth at its value on that date, so
+  it is credited at the same value). Changing the base currency therefore never changes how many pounds or riyals are
+  owed. Valuation uses the rate of `min(asOf, hawl due date)`. The nisab is valued the same way, with a warning
+  (`fx_estimated`, `fx_stale`) when a used rate is missing or old.
+- **Purification** is tracked per currency (`byCurrency`: due, disposed, remaining, remainingBase); a disposal settles
+  its own currency first and any excess converts at the disposal's date.
+- **Rates.** `INDICATIVE_FX` (SAR 14.33, 2026-12-07) is the fallback when no rate is saved; the result is marked
+  `estimated` and the UI says so. `FX_STALE_DAYS` is 14. The only way to change a rate is Settings → «العملات وأسعار
+  الصرف» (one row per currency in use, plus SAR: new rate and date, the last 12 saved rates with delete and undo, and
+  the base-currency switch with its confirmation); the inbox accepts `fx/setRate`.
+- **Insights** `fx-missing:<code>` (warning) and `fx-stale:<code>` (info) exist; the idle-money text mentions money held
+  in another currency; `derive.fx` is `fxStatus`.
+- **UI.** Accounts, holdings, debts and goals have a currency control (locked once used, except goals, whose target converts); a transfer between two
+  currencies asks for the amount received and shows the implied rate; `amountInput` shows the symbol and a currency
+  switch; the accounts screen has a per-currency summary; the CSV export has the «العملة» and «المبلغ المستلم» columns.
+- **Demo** (13.7): the SAR account «الراجحي (ريال)» opens with 2,500 SAR, receives a 4,200 SAR salary on the 1st and
+  pays 1,200 SAR rent; 1,000 SAR is remitted every month to the Egyptian bank account at 0.5% below the reference rate
+  of that date; 300 SAR a month goes into a SAR Islamic money-market fund; one reference rate per month (14.04 to 14.38),
+  the latest 14.33 on 2026-12-07. See the end of §12 for the totals.
+- The metal price is entered in `metalPricesCurrency` (EGP by default); the app never fetches a price or a rate.
 
 ## 14. Running inside Claude (artifact mode)
 
