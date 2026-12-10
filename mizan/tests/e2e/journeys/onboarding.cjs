@@ -1,6 +1,12 @@
 // Onboarding journey: the six-step wizard on a fresh state (validation, back/next keeps the draft, skip, the risk quiz,
-// zakat, the summary and the final dispatches), the demo shortcut, the Saudi riyal flow (needs SPEC 13 domain) and the
-// same wizard inside fake Claude.
+// zakat, the summary and the final dispatches), the demo shortcut, the Sharia guide a new user reads next (verified
+// references only, reduced motion), the Saudi riyal flow (needs SPEC 13 domain) and the same wizard inside fake Claude.
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+
+const ROOT = path.resolve(__dirname, '../../..');
+/** ESM modules of the repo (read only): the verified sources registry and the §15 term check. */
+const esm = (rel) => import(pathToFileURL(path.join(ROOT, rel)).href);
 const noJunk = (assert, text, where) => assert.ok(!/(^|[^\p{L}\p{N}_])(undefined|NaN|null)([^\p{L}\p{N}_]|$)/u.test(text), `${where}: found undefined/NaN/null in "${text.slice(0, 200)}"`);
 
 const sel = (name) => `[data-name="${name}"] input`;
@@ -167,6 +173,78 @@ async function demoFlow({ page, h, assert }) {
   assert.ok(st.transactions.length > 100, 'demo transactions loaded');
 }
 
+// The verified sources (src/core/sources.js) each references line of the guide names and links (SPEC 15.0).
+const LEARN_REFS = {
+  invest: ['aaoifi-ss17', 'aaoifi-ss21', 'iifa-63', 'iifa-178', 'ifta-fatwa-3397'],
+  prohibited: ['aaoifi-ss21', 'iifa-63', 'iifa-84', 'iifa-178', 'ifta-fatwa-5075', 'ifta-fatwa-820', 'ifta-fatwa-4001', 'ifta-fatwa-5018'],
+  zakat: ['aaoifi-ss35', 'iifa-28', 'iifa-121', 'ifta-fatwa-8767'],
+  purify: ['aaoifi-ss21'],
+  currencies: ['iifa-63', 'iifa-84'],
+};
+
+// After the demo shortcut: the Sharia guide. Its references name only verified sources and link them, zakat on shares
+// cites the Academy's own resolution numbers and states Dar al-Ifta's view, zakat al-fitr names no school or fatwa
+// (no verified page), and the table of contents jumps without animation when the user asked for reduced motion.
+async function learnGuideFlow({ page, h, assert }) {
+  const [{ sourcesFor }, { findUnverifiedTerms }] = await Promise.all([esm('src/core/sources.js'), esm('tests/unit/_investTerms.js')]);
+  await h.goto('learn');
+  await page.evaluate(() => document.querySelectorAll('details.learn-section').forEach((d) => { d.open = true; }));
+  await h.settle(60);
+  const nums = (t) => (String(t ?? '').match(/\d+/g) || []).map(Number);
+  let total = 0;
+  for (const [id, ids] of Object.entries(LEARN_REFS)) {
+    const sources = sourcesFor(ids);
+    assert.equal(sources.length, ids.length, `${id}: every referenced id is in SOURCES`);
+    const refs = page.locator(`#learn-${id} .learn-refs`);
+    assert.equal(await refs.count(), 1, `${id}: one references block`);
+    const line = await refs.locator('.learn-source').innerText();
+    const links = await refs.locator('a.source-link').evaluateAll((els) => els.map((a) => ({ href: a.getAttribute('href'), target: a.getAttribute('target'), rel: a.getAttribute('rel') || '' })));
+    assert.deepEqual(links.map((l) => l.href), sources.map((s) => s.url), `${id}: links the verified sources it names, in order`);
+    for (const l of links) assert.ok(l.target === '_blank' && l.rel.includes('noopener'), `${id}: external link ${l.href}`);
+    assert.deepEqual(findUnverifiedTerms(line, sources).map(String), [], `${id}: names only the bodies it links`);
+    // every standard, resolution or fatwa number in the line is one of the linked sources (5 = SS 21's 5% income limit)
+    const allowed = new Set([...sources.flatMap((s) => nums(s.number)), 5]);
+    assert.deepEqual(nums(line).filter((n) => !allowed.has(n)), [], `${id}: unverified number in "${line}"`);
+    total += links.length;
+  }
+  const debtsLine = await page.locator('#learn-debts .learn-source').innerText();
+  assert.deepEqual(findUnverifiedTerms(debtsLine).map(String), [], 'debts: no body named (only the verse and Mizan rules)');
+  assert.deepEqual(nums(debtsLine), [282], 'debts: Al-Baqarah 282 only');
+  assert.equal(await page.locator('main a[href]').count(), total, 'the only links are the source links');
+
+  const shares = await page.locator('#learn-zakat li', { hasText: 'الأسهم والصناديق' }).innerText();
+  assert.ok(shares.includes('28 (4/3)') && shares.includes('121 (13/3)'), `zakat on shares: the Academy numbers resolutions 28 (4/3) and 121 (13/3) (${shares})`);
+  assert.ok(!/\(3\/4\)|\(3\/13\)|120/.test(shares), `zakat on shares: no mis-numbered resolutions (${shares})`);
+  assert.ok(shares.includes('فتوى 8767'), "zakat on shares: Dar al-Ifta's differing view is stated");
+  const fitr = await page.evaluate(() => {
+    const head = Array.from(document.querySelectorAll('#learn-zakat .learn-h3')).find((x) => x.textContent.trim() === 'زكاة الفطر');
+    return head && head.nextElementSibling ? head.nextElementSibling.textContent : '';
+  });
+  assert.ok(fitr.includes('خلاف معروف بين العلماء'), `zakat al-fitr: the difference is stated without positions (${fitr})`);
+  assert.deepEqual(findUnverifiedTerms(fitr).map(String), [], 'zakat al-fitr: no fatwa body named');
+  assert.ok(!/الحنفية|المالكية|الشافعية|الحنابلة|الجمهور|وعليه الفتوى/.test(fitr), 'zakat al-fitr: no school position without a verified page');
+  await h.shot('learn-guide.png', { fullPage: true });
+
+  // Reduced motion: the table of contents jumps at once (an explicit smooth scroll from script would ignore the CSS rule).
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.evaluate(() => { document.querySelectorAll('details.learn-section').forEach((d, i) => { d.open = i === 0; }); window.scrollTo(0, 0); });
+  await h.settle(60);
+  const jump = await page.evaluate(async () => {
+    const btn = Array.from(document.querySelectorAll('.learn-toc-link')).find((b) => b.textContent.includes('الجنيه والريال'));
+    const at = () => Math.round(document.scrollingElement.scrollTop);
+    const start = at();
+    btn.click();
+    const now = at();
+    for (let i = 0; i < 6; i++) await new Promise((r) => requestAnimationFrame(r));
+    const sec = document.getElementById('learn-currencies');
+    return { start, now, later: at(), open: sec.open, focused: document.activeElement === sec.querySelector('summary') };
+  });
+  assert.ok(jump.now > jump.start, `the section is reached at once (${JSON.stringify(jump)})`);
+  assert.equal(jump.later, jump.now, `no scroll animation under reduced motion (${JSON.stringify(jump)})`);
+  assert.ok(jump.open && jump.focused, 'the section opens and its heading takes focus');
+  await page.emulateMedia({ reducedMotion: null });
+}
+
 // needs SPEC 13 domain: settings/setBaseCurrency, fx/setRate and the account currency field
 async function sarFlow({ page, h, assert }) {
   await h.reset();
@@ -231,6 +309,7 @@ module.exports = {
     await freshEgpFlow(ctx);
     await skipFlow(ctx);
     await demoFlow(ctx);
+    await learnGuideFlow(ctx);
     await claudeFlow(ctx);
     await sarFlow(ctx); // needs SPEC 13 domain
   },

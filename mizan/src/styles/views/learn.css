@@ -27,6 +27,9 @@
 .learn-steps { padding-inline-start: 1.5rem; display: grid; gap: var(--space-2); }
 .learn-source { display: flex; gap: var(--space-2); align-items: flex-start; color: var(--muted); font-size: 0.85rem; line-height: 1.7; margin: 0; max-width: 70ch; }
 .learn-source .icon { flex: none; margin-block-start: 4px; }
+/* A references line with the verified sources it names linked under it, aligned with the line's text. */
+.learn-refs { display: grid; gap: var(--space-1); max-width: 70ch; }
+.learn-refs > .source-links { padding-inline-start: calc(14px + var(--space-2)); }
 .learn-links { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .learn-label { font-weight: 700; }
 .learn-quran { display: block; margin-block: var(--space-2); padding: var(--space-3); background: var(--gold-soft); color: var(--gold-fg); border-radius: var(--radius); font-size: 1.1rem; line-height: 2; }
