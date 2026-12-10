@@ -187,7 +187,7 @@ export function computeInsights(state, asOf, d) {
   } else if (z.warnings.some((w) => w.code === 'stale_price')) {
     const stale = z.warnings.find((w) => w.code === 'stale_price');
     const upd = String(settings.metalPricesUpdatedAt || '').slice(0, 10);
-    const days = isValidISO(upd) ? diffDays(upd, asOf) : null;
+    const ageDays = isValidISO(upd) ? diffDays(upd, asOf) : null;
     const metalsAction = { label: 'حدّث الأسعار', route: 'settings', params: { section: 'metals' } };
     if (stale.valuationDate && isValidISO(upd)) {
       // the hawl ended on a past day: zakat takes that day's price, not today's
@@ -196,8 +196,8 @@ export function computeInsights(state, asOf, d) {
         metalsAction, 46);
     } else {
       add('metal-price-stale', 'info', '🪙', 'سعر الذهب والفضة قديم',
-        days !== null && days > 0
-          ? `آخر تحديث من ${days(age)}. حدّث الأسعار عشان النصاب والزكاة يبقوا دقيقين`
+        ageDays !== null && ageDays > 0
+          ? `آخر تحديث من ${days(ageDays)}. حدّث الأسعار عشان النصاب والزكاة يبقوا دقيقين`
           : 'حدّث أسعار الذهب والفضة عشان النصاب والزكاة يبقوا دقيقين',
         metalsAction, 46);
     }
