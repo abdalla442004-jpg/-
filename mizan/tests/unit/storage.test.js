@@ -291,7 +291,7 @@ test('filelink link / write / permission / unlink flow with fake File System Acc
 
 import { BACKUP_QUOTAS } from '../../src/data/storage.js';
 import { confirmLinkDataFile, cancelPendingLink } from '../../src/data/filelink.js';
-import { serializeBackup } from '../../src/data/backup.js';
+import { serializeBackup, parseBackup, MAX_BACKUP_BYTES } from '../../src/data/backup.js';
 import { createEmptyState } from '../../src/core/schema.js';
 
 test('F2: saveRawBackup keeps text verbatim (not re-stringified) and loadRawBackup returns it', async () => {
@@ -492,6 +492,36 @@ test('F14: cancelling a pending link, unreadable and encrypted existing files', 
   });
   await withFakeFs(fileHandle({ content: '' }), async () => {
     assert.deepEqual(await linkDataFile(), { ok: true, name: 'mizan-data.json' });
+  });
+});
+
+test('a picked data file over MAX_BACKUP_BYTES is refused before it is read: not linked, never overwritten', async () => {
+  const notMizan = parseBackup('{}').error;
+  let reads = 0;
+  const writes = [];
+  const huge = fileHandle({ writes });
+  huge.getFile = async () => ({ size: MAX_BACKUP_BYTES + 1, lastModified: 1765000000000, text: async () => { reads += 1; return '{}'; } });
+  await withFakeFs(huge, async () => {
+    const r = await linkDataFile();
+    assert.deepEqual(r, { ok: false, error: notMizan });
+    assert.equal(reads, 0, 'file.text() is never called');
+    assert.equal((await linkedFileInfo()).linked, false);
+    assert.equal((await confirmLinkDataFile()).ok, false, 'nothing is pending: it cannot be linked and overwritten');
+    assert.equal((await writeLinkedFile('{"a":1}')).ok, false);
+    assert.deepEqual(writes, []);
+    await assert.rejects(openDataFile(), (e) => e.tooLarge === true && e.message === notMizan);
+    assert.equal(reads, 0);
+  });
+  // at the limit the file is read as before
+  const atLimit = fileHandle();
+  atLimit.getFile = async () => ({ size: MAX_BACKUP_BYTES, lastModified: 1765000000000, text: async () => { reads += 1; return 'not a backup'; } });
+  await withFakeFs(atLimit, async () => {
+    const r = await linkDataFile();
+    assert.equal(r.needsDecision, true);
+    assert.equal(r.existing, null);
+    cancelPendingLink();
+    assert.equal(await openDataFile(), 'not a backup');
+    assert.equal(reads, 2);
   });
 });
 

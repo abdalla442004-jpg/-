@@ -10,7 +10,7 @@ import { INVEST_DEFAULTS } from '../core/investDefaults.js';
 import { getDerived } from './derive.js';
 import { scoreRisk } from './risk.js';
 import { usesCustomAllocation } from './rebalance.js';
-import { investText, purificationText, quoted, riskProfileKey } from './investHelpers.js';
+import { completeFundAction, investText, purificationText, quoted, riskProfileKey } from './investHelpers.js';
 
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const own = (obj, key) => !!obj && Object.prototype.hasOwnProperty.call(obj, key);
@@ -121,7 +121,7 @@ function emergencyItem(d, t) {
   }[status];
   let action = null;
   if (status === 'unknown') action = { ...INCOME_SETTINGS };
-  if (status === 'partial' || status === 'todo') action = { label: 'كمّل الصندوق', route: 'plan' };
+  if (status === 'partial' || status === 'todo') action = completeFundAction(em);
   return readinessItem('emergency', status, true, {
     title: 'صندوق الطوارئ', body, action, provenance: 'data', settingsUsed: ['emergencyMonths'],
     data: { current: em.current, target: em.target, gap: em.gap, targetMonths: em.targetMonths },

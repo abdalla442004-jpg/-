@@ -106,9 +106,13 @@ test('emergency fund: none, low coverage, partial coverage, complete', () => {
   assert.ok(b.message.includes('2.5'));
   assert.ok(b.message.includes('35,000'));
 
+  // 'كمّل الصندوق' opens the plan for exactly what is missing (35,000 here), in manual mode
+  assert.deepEqual(b.action, { label: 'كمّل الصندوق', route: 'plan', params: { mode: 'manual', amount: egp(35000) } });
+
   const mid = healthy();
   mid.f.tx({ type: 'expense', amount: egp(20000), accountId: mid.emergency.id, categoryId: 'exp_other', date: '2026-12-08' });
   assert.equal(byId(run(mid.f), 'emergency-fund').severity, 'info');
+  assert.deepEqual(byId(run(mid.f), 'emergency-fund').action.params, { mode: 'manual', amount: egp(20000) });
 
   assert.equal(byId(run(healthy().f), 'emergency-fund'), undefined);
 });
@@ -525,7 +529,11 @@ test('an amount under one pound keeps its piasters, so money still owed never re
 
 test('settings actions open their own section (metals, data)', () => {
   const stale = healthy({ metalPricesUpdatedAt: '2026-11-01', lastBackupAt: '2026-11-01T10:00:00.000Z' });
-  assert.deepEqual(byId(run(stale.f), 'metal-price-stale').action, { label: 'حدّث الأسعار', route: 'settings', params: { section: 'metals' } });
+  const staleInsight = byId(run(stale.f), 'metal-price-stale');
+  assert.deepEqual(staleInsight.action, { label: 'حدّث أسعار الذهب والفضة', route: 'settings', params: { section: 'metals' } });
+  // the message says which prices, like the button: the gold and silver gram prices the nisab and zakat use
+  assert.match(staleInsight.message, /^آخر تحديث من .+\. حدّث أسعار الذهب والفضة عشان النصاب والزكاة يبقوا دقيقين$/);
+  assert.doesNotMatch(staleInsight.message, /حدّث الأسعار/);
   assert.deepEqual(byId(run(stale.f), 'backup').action.params, { section: 'data' });
   const none = healthy({ metalPrices: { gold24: 0, gold21: 0, gold18: 0, silver: 0 }, metalPricesUpdatedAt: null });
   assert.deepEqual(byId(run(none.f), 'metal-price-missing').action.params, { section: 'metals' });

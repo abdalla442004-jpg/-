@@ -18,6 +18,7 @@ import { computeBudget } from './budget.js';
 import { pendingRecurring } from './recurring.js';
 import { baseCurrency, fxStatus } from '../core/fx.js';
 import { INVEST_DEFAULTS } from '../core/investDefaults.js';
+import { completeFundAction } from './investHelpers.js';
 
 const SEVERITY_ORDER = { danger: 0, warning: 1, info: 2, success: 3 };
 const MAX_BUDGET_ALERTS = 3;
@@ -106,7 +107,7 @@ export function computeInsights(state, asOf, d) {
       const coveredText = Number.isInteger(covered) && covered >= 1 ? months(covered) : `${num(covered, 1)} شهر`;
       add('emergency-fund', low ? 'warning' : 'info', '🛟', 'صندوق الطوارئ لسه ناقص',
         `بيغطي ${coveredText} من ${num(em.targetMonths)}. ناقصك ${money(em.gap)} عشان يكتمل`,
-        { label: 'كمّل الصندوق', route: 'plan' }, low ? 30 : 60);
+        completeFundAction(em), low ? 30 : 60);
     }
   }
 
@@ -191,7 +192,7 @@ export function computeInsights(state, asOf, d) {
     const stale = z.warnings.find((w) => w.code === 'stale_price');
     const upd = String(settings.metalPricesUpdatedAt || '').slice(0, 10);
     const ageDays = isValidISO(upd) ? diffDays(upd, asOf) : null;
-    const metalsAction = { label: 'حدّث الأسعار', route: 'settings', params: { section: 'metals' } };
+    const metalsAction = { label: 'حدّث أسعار الذهب والفضة', route: 'settings', params: { section: 'metals' } };
     if (stale.valuationDate && isValidISO(upd)) {
       // the hawl ended on a past day: zakat takes that day's price, not today's
       add('metal-price-stale', 'info', '🪙', `محتاج سعر ${z.nisab.basis === 'silver' ? 'الفضة' : 'الذهب'} يوم الحول`,
@@ -200,7 +201,7 @@ export function computeInsights(state, asOf, d) {
     } else {
       add('metal-price-stale', 'info', '🪙', 'سعر الذهب والفضة قديم',
         ageDays !== null && ageDays > 0
-          ? `آخر تحديث من ${days(ageDays)}. حدّث الأسعار عشان النصاب والزكاة يبقوا دقيقين`
+          ? `آخر تحديث من ${days(ageDays)}. حدّث أسعار الذهب والفضة عشان النصاب والزكاة يبقوا دقيقين`
           : 'حدّث أسعار الذهب والفضة عشان النصاب والزكاة يبقوا دقيقين',
         metalsAction, 46);
     }

@@ -5,7 +5,7 @@
 // Imports cleanly in Node.
 
 import { openIdb, idbRun } from './storage.js';
-import { parseBackup } from './backup.js';
+import { backupSizeError, parseBackup } from './backup.js';
 
 const DB_NAME = 'mizan-filelink';
 const STORE = 'handles';
@@ -77,6 +77,7 @@ async function permissionOf(handle, request) {
  * resolves { ok: false, needsDecision: true, name, mtime, existing: state | null, encrypted?, error } instead.
  * The UI then either loads `existing` (state/replace, which takes its own safety backup) and/or calls
  * confirmLinkDataFile() to link the file (and overwrite it), or cancelPendingLink().
+ * A file over MAX_BACKUP_BYTES (backup.js) is neither read nor linked: { ok: false, error } with parseBackup's error.
  */
 export async function linkDataFile() {
   if (!fileLinkSupported()) return { ok: false, error: MSG_UNSUPPORTED };
@@ -90,6 +91,11 @@ export async function linkDataFile() {
   try {
     const file = typeof handle.getFile === 'function' ? await handle.getFile() : null;
     if (file && file.size > 0) {
+      const tooLarge = backupSizeError(file.size);
+      if (tooLarge) {
+        pendingHandle = null; // never overwritten by a link: it is not a Mizan file
+        return { ok: false, error: tooLarge };
+      }
       const text = await file.text();
       const parsed = parseBackup(text);
       pendingHandle = handle;
@@ -178,13 +184,23 @@ export async function writeLinkedFile(text) {
   return run;
 }
 
-/** Lets the user pick a data file and returns its text; null when cancelled or unsupported. */
+/**
+ * Lets the user pick a data file and returns its text; null when cancelled or unsupported. A file over
+ * MAX_BACKUP_BYTES (backup.js) is not read: rejects with an Error whose message is parseBackup's error for it
+ * (`tooLarge: true`), the error the text would have got from parseBackup.
+ */
 export async function openDataFile() {
   const picker = g('showOpenFilePicker');
   if (typeof picker !== 'function') return null;
+  let file;
   try {
     const [handle] = await picker({ types: FILE_TYPES, multiple: false });
     if (!handle) return null;
-    return await (await handle.getFile()).text();
+    file = await handle.getFile();
+  } catch { return null; }
+  const tooLarge = file ? backupSizeError(file.size) : null;
+  if (tooLarge) throw Object.assign(new Error(tooLarge), { tooLarge: true });
+  try {
+    return await file.text();
   } catch { return null; }
 }

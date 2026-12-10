@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { screenStock, purificationCalc } from '../../src/domain/screening.js';
 import { INVEST_DEFAULTS, PROVENANCES } from '../../src/core/investDefaults.js';
-import { SOURCES, CLAIMS, sourceIdsForClaims } from '../../src/core/sources.js';
+import { SOURCES, CLAIMS, sourceIdsForClaims, sourcesFor } from '../../src/core/sources.js';
+import { screenCitations } from '../../src/core/adviceSources.js';
 import { findUnverifiedTerms, hasUnnegatedGuarantee } from './_investTerms.js';
 
 const near = (actual, expected, msg = '') => {
@@ -200,4 +201,26 @@ test('the inputs are not mutated', () => {
   assert.doesNotThrow(() => screenStock(input));
   const calc = Object.freeze({ dividends: 100, pct: 5 });
   assert.doesNotThrow(() => purificationCalc(calc));
+});
+
+test('the result carries its context citations: verified sources, never in claimIds, the note to show with them', () => {
+  const custom = screenStock({ ...BASE, thresholds: { debtPct: 33 } });
+  const invalid = screenStock({ ...BASE, interestDebt: -1 });
+  for (const r of [screenStock(BASE), custom, invalid, screenStock(null)]) {
+    const cited = screenCitations(r);
+    assert.deepEqual(r.contextClaimIds, cited.contextClaimIds);
+    assert.deepEqual(r.contextSourceIds, cited.contextSourceIds);
+    assert.equal(r.contextNote, cited.contextNote);
+    assert.ok(r.contextClaimIds.length > 0, 'the context sources are in the registry');
+    assert.deepEqual(r.contextSourceIds, sourceIdsForClaims(r.contextClaimIds));
+    assert.ok(r.contextNote.length > 0);
+    for (const id of r.contextClaimIds) {
+      assert.ok(CLAIMS.some((c) => c.id === id), id);
+      assert.equal(r.claimIds.includes(id), false, 'context sets no ratios');
+    }
+    assert.deepEqual(findUnverifiedTerms(r.contextNote, sourcesFor(r.contextSourceIds)).map(String), []);
+  }
+  // other thresholds lose the ratio claim, never the context
+  assert.deepEqual(custom.claimIds, []);
+  assert.deepEqual(custom.contextSourceIds, screenStock(BASE).contextSourceIds);
 });

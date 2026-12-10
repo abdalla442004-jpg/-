@@ -6,6 +6,7 @@ import {
   investReadiness, buildAdvice, getAdvice, pickDashboardAdvice,
 } from '../../src/domain/advice.js';
 import { investReadiness as readinessDirect } from '../../src/domain/readiness.js';
+import { completeFundAction } from '../../src/domain/investHelpers.js';
 import { getDerived, derive } from '../../src/domain/derive.js';
 import { INVEST_DEFAULTS, PROVENANCES } from '../../src/core/investDefaults.js';
 import { SOURCES, CLAIMS, sourceIdsForClaims, sourcesFor } from '../../src/core/sources.js';
@@ -147,6 +148,8 @@ test('F with half an emergency fund: partial, blocking; with none: todo', () => 
   const em = ritem(a, 'emergency');
   assert.equal(em.status, 'partial');
   assert.equal(em.data.gap, 3400000);
+  // 'كمّل الصندوق' opens the plan in manual mode with what the fund still lacks
+  assert.deepEqual(em.action, { label: 'كمّل الصندوق', route: 'plan', params: { mode: 'manual', amount: 3400000 } });
   assert.equal(em.blocking, true);
   assert.equal(a.readiness.ready, false);
   assert.equal(a.readiness.blockingCount, 1);
@@ -163,6 +166,7 @@ test('F with half an emergency fund: partial, blocking; with none: todo', () => 
   const z = getAdvice(stateF({ savings: 0 }).state, TODAY);
   assert.equal(ritem(z, 'emergency').status, 'todo');
   assert.equal(ritem(z, 'emergency').data.gap, 8400000);
+  assert.deepEqual(ritem(z, 'emergency').action.params, { mode: 'manual', amount: 8400000 });
   assert.ok(ids(z).includes('emergency-first'));
 });
 
@@ -512,4 +516,11 @@ test('digits follow the settings', () => {
   const em = item(a, 'emergency-first');
   assert.ok(em.body.includes('٥٠٬٠٠٠') || em.body.includes('٥٠,٠٠٠'), em.body);
   assert.ok(!/[0-9]/.test(em.body), em.body);
+});
+
+test('completeFundAction: the plan in manual mode for the emergency gap, the plain plan when nothing is missing', () => {
+  assert.deepEqual(completeFundAction({ gap: 125000 }), { label: 'كمّل الصندوق', route: 'plan', params: { mode: 'manual', amount: 125000 } });
+  for (const em of [{ gap: 0 }, { gap: -5 }, { gap: 1.5 }, {}, null, undefined]) {
+    assert.deepEqual(completeFundAction(em), { label: 'كمّل الصندوق', route: 'plan' });
+  }
 });

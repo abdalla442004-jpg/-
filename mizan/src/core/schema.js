@@ -22,7 +22,16 @@ export const MAX_PRICE_HISTORY = 120;
 /** Free text caps (characters), so one item never approaches the storage limit of a single document. */
 export const MAX_NAME_LENGTH = 120;
 export const MAX_NOTE_LENGTH = 2000;
+/** An icon is a short emoji text: at most this many user-perceived characters (a flag or a family emoji is one). */
+export const MAX_ICON_GRAPHEMES = 8;
 const QTY_EPSILON = 1e-6;
+const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
+const DEFAULT_CATEGORY_COLOR = '#64748b';
+const DEFAULT_GOAL_ICON = '🎯';
+const defaultCategoryIcon = (kind) => (kind === 'income' ? '➕' : '📦');
+const GRAPHEMES = typeof Intl === 'object' && typeof Intl.Segmenter === 'function'
+  ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+  : null;
 
 const COLLECTIONS = ['accounts', 'categories', 'transactions', 'holdings', 'recurring', 'goals', 'debts', 'zakatRecords', 'snapshots'];
 
@@ -30,7 +39,8 @@ const clone = (v) => JSON.parse(JSON.stringify(v));
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isInt = (v) => Number.isSafeInteger(v);
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
-const str = (v, d = '') => (v === undefined || v === null ? d : String(v).trim());
+/** Text of a field: a string trimmed, a number or boolean as text; `d` for anything else (null, an object, a list). */
+const str = (v, d = '') => (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? String(v).trim() : d);
 const intOr = (v, d) => (Number.isSafeInteger(v) ? v : d);
 const numOr = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
 const isoOr = (v, d) => (isValidISO(v) ? v : d);
@@ -38,6 +48,33 @@ const pick = (v, allowed, d) => (Object.prototype.hasOwnProperty.call(allowed, v
 const currencyOr = (v, d) => (isCurrencyCode(v) ? v : d);
 /** Asset classes whose purification percentage is unknown (null) until the user enters one (SPEC §6.3). */
 const PURIFICATION_UNKNOWN_BY_DEFAULT = new Set(['stock', 'equity_fund']);
+
+/** User-perceived characters in `text`, counted up to limit + 1 (code points where Intl.Segmenter is missing). */
+function graphemeCount(text, limit) {
+  if (!GRAPHEMES) return [...text].length;
+  let n = 0;
+  for (const _segment of GRAPHEMES.segment(text)) {
+    n += 1;
+    if (n > limit) break;
+  }
+  return n;
+}
+
+/**
+ * An icon as stored and shown: a non-empty string of at most MAX_ICON_GRAPHEMES characters (and MAX_NAME_LENGTH
+ * UTF-16 units, the reducer's cap on any short text). Anything else (an object, a number, a long text) is not an icon.
+ */
+export function isValidIcon(v) {
+  if (typeof v !== 'string') return false;
+  const t = v.trim();
+  return t.length > 0 && t.length <= MAX_NAME_LENGTH && graphemeCount(t, MAX_ICON_GRAPHEMES) <= MAX_ICON_GRAPHEMES;
+}
+
+/** A color as stored and used in styles: '#rrggbb' only. */
+export const isValidColor = (v) => typeof v === 'string' && HEX_COLOR.test(v);
+
+const iconOr = (v, d) => (isValidIcon(v) ? v.trim() : d);
+const colorOr = (v, d) => (isValidColor(v) ? v : d);
 
 /**
  * The default currency of new entities: env.currency, else env.settings.currency (the base currency), else EGP.
@@ -97,7 +134,7 @@ export function makeAccount(data = {}, env) {
     expectedReturnPct: type === 'savings' ? numOr(data.expectedReturnPct, null) : null,
     isEmergencyFund: typeof data.isEmergencyFund === 'boolean' ? data.isEmergencyFund : type === 'savings',
     goalId: data.goalId || null,
-    color: data.color || null,
+    color: colorOr(data.color, null), // '#rrggbb' or null (automatic)
     notes: str(data.notes),
     archived: !!data.archived,
     createdAt: data.createdAt || e.now,
@@ -111,8 +148,8 @@ export function makeCategory(data = {}, env) {
     id: data.id || e.uid('cat'),
     name: str(data.name) || 'تصنيف',
     kind,
-    icon: data.icon || (kind === 'income' ? '➕' : '📦'),
-    color: data.color || '#64748b',
+    icon: iconOr(data.icon, defaultCategoryIcon(kind)),
+    color: colorOr(data.color, DEFAULT_CATEGORY_COLOR),
     essential: kind === 'expense' ? !!data.essential : false,
     dispose: kind === 'income' ? !!data.dispose : false,
     system: !!data.system,
@@ -211,7 +248,7 @@ export function makeGoal(data = {}, env) {
   return {
     id: data.id || e.uid('goal'),
     name: str(data.name) || 'هدف',
-    icon: data.icon || '🎯',
+    icon: iconOr(data.icon, DEFAULT_GOAL_ICON),
     currency: currencyOr(data.currency, e.currency), // targetAmount is in it
     targetAmount: Math.max(0, intOr(data.targetAmount, 0)),
     targetDate: isoOr(data.targetDate, null),
@@ -328,6 +365,43 @@ export function makeSnapshot(data = {}, env) {
 }
 
 // ---------------------------------------------------------------------------
+// Looks and texts of stored accounts, categories and goals (shown on every screen, used in styles)
+// ---------------------------------------------------------------------------
+
+const LOOKS = {
+  accounts: { what: 'حساب', name: (a) => ACCOUNT_TYPES[a.type]?.label || ACCOUNT_TYPES.cash.label },
+  categories: { what: 'تصنيف', name: () => 'تصنيف', icon: (c) => defaultCategoryIcon(c.kind) },
+  goals: { what: 'هدف', name: () => 'هدف', icon: () => DEFAULT_GOAL_ICON },
+};
+
+/**
+ * The fields of a stored account, category or goal that its factory would not have made, each with the value the
+ * factory would use: a name that is not text or is empty becomes text (else the default name), notes that are not
+ * text become text ('' for an object or a list), an icon that is not isValidIcon goes back to the default icon, and a
+ * color that is not '#rrggbb' goes back to the default (an account's to null, automatic; a category's to its grey).
+ * Returns [{ field, value }] ([] when the item is fine).
+ */
+function lookFixes(collection, item) {
+  const spec = LOOKS[collection];
+  const out = [];
+  if (!(typeof item.name === 'string' && item.name.trim())) out.push({ field: 'name', value: str(item.name) || spec.name(item) });
+  if (item.notes !== undefined && typeof item.notes !== 'string') out.push({ field: 'notes', value: str(item.notes) });
+  if (spec.icon && !isValidIcon(item.icon)) out.push({ field: 'icon', value: spec.icon(item) });
+  if (collection === 'accounts' && item.color !== undefined && item.color !== null && !isValidColor(item.color)) {
+    out.push({ field: 'color', value: null });
+  }
+  if (collection === 'categories' && !isValidColor(item.color)) out.push({ field: 'color', value: DEFAULT_CATEGORY_COLOR });
+  return out;
+}
+
+const LOOK_FIX_MESSAGES = {
+  name: (what) => `صلّحنا اسم ${what} كان فاضي أو مش مقروء`,
+  notes: (what) => `صلّحنا ملاحظات ${what} مكانتش مقروءة`,
+  icon: (what) => `رجّعنا أيقونة ${what} مش صحيحة للأيقونة الافتراضية`,
+  color: (what) => `رجّعنا لون ${what} مش صحيح للون الافتراضي`,
+};
+
+// ---------------------------------------------------------------------------
 // Migration: upgrade any older/partial state to the current shape.
 // ---------------------------------------------------------------------------
 
@@ -340,7 +414,9 @@ const CURRENCY_COLLECTIONS = ['accounts', 'holdings', 'debts', 'goals', 'zakatRe
  * account, holding, debt, goal, zakat record and snapshot without a currency gets the base currency (all data from
  * before currencies existed is in it); settings.fxRates is cleaned (default []) and settings.metalPricesCurrency
  * defaults to EGP; holding unit 'egp' becomes 'money'. A currency that is present but invalid is left for
- * validateState to report.
+ * validateState to report. The icons, colors, names and notes of accounts, categories and goals are made what their
+ * factories would make (lookFixes): an object or a long text as an icon, a color that is not '#rrggbb', a name stored
+ * as a number never reach a screen or a style.
  */
 export function migrate(raw) {
   if (!isObj(raw)) throw new Error('البيانات غير صالحة');
@@ -370,6 +446,13 @@ export function migrate(raw) {
     }
   }
   for (const h of out.holdings) if (isObj(h) && h.unit === 'egp') h.unit = 'money';
+  // an icon, a color, a name or notes stored as something else (an older version, an edited file): as the factories
+  // make them, so nothing but text and '#rrggbb' colors ever reaches a screen or a style
+  for (const c of Object.keys(LOOKS)) {
+    for (const item of out[c]) {
+      if (isObj(item)) for (const { field, value } of lookFixes(c, item)) item[field] = value;
+    }
+  }
   // make sure every system category exists (older backups, or deleted by mistake)
   const ids = new Set(out.categories.map((c) => c.id));
   for (const c of DEFAULT_CATEGORIES) if (!ids.has(c.id)) out.categories.push(makeCategory({ ...c, system: true }));
@@ -600,6 +683,8 @@ const optISO = (v) => v === null || v === undefined || isValidISO(v);
 const badCurrency = (v) => v !== undefined && !isCurrencyCode(v);
 const isAmount = (v) => isInt(v) && v > 0 && v <= MAX_MINOR;
 
+const LOOK_ERRORS = { notes: 'الملاحظات لازم تكون نص', icon: 'أيقونة غير صحيحة', color: 'لون غير صحيح' };
+
 export function validateState(state) {
   const errors = [];
   const warnings = [];
@@ -646,6 +731,15 @@ export function validateState(state) {
     if (c.kind !== 'income' && c.kind !== 'expense') err(`categories[${i}].kind`, 'نوع التصنيف غير صحيح');
     if (!hasText(c.name)) err(`categories[${i}].name`, 'اسم التصنيف مطلوب');
   });
+
+  // icons, colors and notes (names are checked above and below): repaired on load like any out-of-range value
+  for (const c of Object.keys(LOOKS)) {
+    state[c].forEach((item, i) => {
+      for (const { field } of lookFixes(c, item)) {
+        if (field !== 'name') err(`${c}[${i}].${field}`, LOOK_ERRORS[field]);
+      }
+    });
+  }
 
   state.holdings.forEach((h, i) => {
     const p = `holdings[${i}]`;
@@ -832,8 +926,9 @@ function defaultSetting(key, sub) {
  * key inside an object setting is dropped); invalid price points of a holding are dropped (the newest
  * MAX_PRICE_HISTORY kept) and an invalid current price falls back to the newest valid point (else 0, no date);
  * a recurring interval is brought into 1..MAX_INTERVAL and a rule whose next date cannot be read is paused (its
- * next date back to its start); an invalid budget amount is dropped. Never touches money already recorded
- * (transactions, balances, debts, zakat records). Pure: the input is not mutated.
+ * next date back to its start); an invalid budget amount is dropped; the icon, color, name or notes of an account,
+ * category or goal that its factory would not have made is replaced as migrate() does (lookFixes). Never touches
+ * money already recorded (transactions, balances, debts, zakat records). Pure: the input is not mutated.
  * Returns { state, fixes: [{ path, message }] } (state is the input itself when nothing was fixed).
  */
 export function repairState(state) {
@@ -902,6 +997,24 @@ export function repairState(state) {
       return next;
     });
     if (changed) out.recurring = recurring;
+  }
+
+  for (const c of Object.keys(LOOKS)) {
+    if (!Array.isArray(state[c])) continue;
+    let changed = false;
+    const items = state[c].map((item, i) => {
+      if (!isObj(item)) return item;
+      const fixesHere = lookFixes(c, item);
+      if (!fixesHere.length) return item;
+      changed = true;
+      const next = { ...item };
+      for (const { field, value } of fixesHere) {
+        next[field] = value;
+        fix(`${c}[${i}].${field}`, LOOK_FIX_MESSAGES[field](LOOKS[c].what));
+      }
+      return next;
+    });
+    if (changed) out[c] = items;
   }
 
   if (isObj(state.budgets)) {

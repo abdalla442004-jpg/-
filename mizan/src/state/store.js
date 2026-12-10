@@ -47,7 +47,7 @@ function autoPostMessage(posted, held, digits) {
   }
   for (const h of held.slice(0, 2)) {
     const times = countPhrase(h.count, ['مرة واحدة', 'مرتين', 'مرات', 'مرة'], digits);
-    parts.push(`فيه ${times} فاتت من «${h.name}» من ${formatMonthKey(monthKey(h.from), { digits })} ومتسجّلتش تلقائي. راجعها من المعاملات وقرّر تسجّلها ولا تبدأ من الجاية.`);
+    parts.push(`فيه ${times} فاتت من «${h.name}» من ${formatMonthKey(monthKey(h.from), { digits })} ومتسجّلتش تلقائي. راجعها من «المعاملات المتكررة» في الإعدادات وقرّر تسجّلها ولا تبدأ من الجاية.`);
   }
   return parts.length ? parts.join(' ') : null;
 }

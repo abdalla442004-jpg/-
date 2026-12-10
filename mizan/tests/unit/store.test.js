@@ -404,6 +404,9 @@ test('a rule further behind than 31 days is never auto-posted: it is held for th
     ['r_long', 154, '2024-01-01', '2026-12-07'],
   ]);
   assert.match(store.status().autoPost.message, /^فيه 84 مرة فاتت من «إيجار» من يناير 2020 ومتسجّلتش تلقائي/);
+  // it says where the held rule is handled: the recurring transactions card in Settings
+  assert.match(store.status().autoPost.message, /راجعها من «المعاملات المتكررة» في الإعدادات وقرّر تسجّلها ولا تبدأ من الجاية\./);
+  assert.doesNotMatch(store.status().autoPost.message, /راجعها من المعاملات /);
   assert.equal(store.canUndo(), false);
   await store.flush();
   assert.equal(storage.backups.some((b) => b.reason === 'before-autopost'), false);

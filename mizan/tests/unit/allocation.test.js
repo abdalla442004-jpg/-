@@ -115,6 +115,8 @@ test('emergency-only plan: the gap is filled 50/50 in liquid halal vehicles', ()
       expectedMonthlyProfit: egp(142.5),
       vehicles: ASSET_CLASSES.islamic_savings.examples,
       conditions: ASSET_CLASSES.islamic_savings.conditions,
+      conditionClaimIds: ASSET_CLASSES.islamic_savings.conditionClaimIds,
+      conditionSourceIds: ASSET_CLASSES.islamic_savings.conditionSourceIds,
       reason: EMERGENCY_REASON,
     },
     {
@@ -130,6 +132,8 @@ test('emergency-only plan: the gap is filled 50/50 in liquid halal vehicles', ()
       expectedMonthlyProfit: 20188, // 1,425,000 x 17% / 12 = 20,187.5
       vehicles: ASSET_CLASSES.money_market.examples,
       conditions: ASSET_CLASSES.money_market.conditions,
+      conditionClaimIds: ASSET_CLASSES.money_market.conditionClaimIds,
+      conditionSourceIds: ASSET_CLASSES.money_market.conditionSourceIds,
       reason: EMERGENCY_REASON,
     },
   ]);
@@ -588,6 +592,31 @@ test('pure and deterministic; returned lists are copies of the catalog', () => {
   a.actions[0].conditions.push('y');
   assert.equal(ASSET_CLASSES[a.actions[0].assetClass].examples.length, before);
   assert.ok(!ASSET_CLASSES[a.actions[0].assetClass].conditions.includes('y'));
+});
+
+test('each action carries the verified sources of its conditions, aligned with them, as copies of the catalog', () => {
+  const f = setup({ customAllocation: { gold: 1, sukuk: 1, equity_fund: 1 }, metalPrices: { gold24: egp(6600), gold21: 0, gold18: 0, silver: 0 } });
+  withFullEmergency(f);
+  f.account({ type: 'bank', openingBalance: egp(11500 + 30000) });
+  const plan = buildAllocationPlan(f.state, TODAY);
+  assert.deepEqual(plan.actions.map((a) => a.assetClass).sort(), ['equity_fund', 'gold', 'sukuk']);
+  for (const a of plan.actions) {
+    const cls = ASSET_CLASSES[a.assetClass];
+    assert.equal(a.conditionSourceIds.length, a.conditions.length, a.assetClass);
+    assert.equal(a.conditionClaimIds.length, a.conditions.length, a.assetClass);
+    assert.deepEqual(a.conditionSourceIds, cls.conditionSourceIds);
+    assert.deepEqual(a.conditionClaimIds, cls.conditionClaimIds);
+    a.conditionSourceIds.forEach((ids, i) => {
+      assert.notEqual(ids, cls.conditionSourceIds[i], 'a fresh list, not the frozen catalog one');
+      assert.equal(Object.isFrozen(ids), false);
+    });
+  }
+  // the sukuk condition that cites AAOIFI SS 17 and the gold ones that cite IIFA 84 keep their sources
+  const sukuk = plan.actions.find((a) => a.assetClass === 'sukuk');
+  assert.deepEqual(sukuk.conditionSourceIds[2], ['aaoifi-ss17']);
+  const gold = plan.actions.find((a) => a.assetClass === 'gold');
+  assert.ok(gold.conditionSourceIds[0].includes('iifa-84'));
+  assert.ok(gold.conditionSourceIds[2].includes('iifa-84'));
 });
 
 test('a precomputed liquidity can be reused', () => {

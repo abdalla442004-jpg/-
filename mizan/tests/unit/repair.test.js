@@ -5,8 +5,9 @@ import assert from 'node:assert/strict';
 import { fixture, egp } from './_helpers.js';
 import { reduce, ValidationError } from '../../src/state/reducer.js';
 import {
-  validateState, repairState, loadableState, makeHolding, makeRecurring, normalizePrices,
-  MAX_MINOR, MAX_INTERVAL, MAX_PRICE_HISTORY, MAX_NAME_LENGTH, MAX_NOTE_LENGTH,
+  validateState, repairState, loadableState, migrate, makeHolding, makeRecurring, normalizePrices, makeAccount,
+  makeCategory, makeGoal, isValidIcon, isValidColor,
+  MAX_MINOR, MAX_INTERVAL, MAX_PRICE_HISTORY, MAX_NAME_LENGTH, MAX_NOTE_LENGTH, MAX_ICON_GRAPHEMES,
 } from '../../src/core/schema.js';
 import { nextOccurrence, pendingRecurring, upcomingRecurring, firstOccurrenceFrom } from '../../src/domain/recurring.js';
 import { getDerived } from '../../src/domain/derive.js';
@@ -177,4 +178,94 @@ test('state/replace restores a backup with out-of-range values (repaired) but st
   const broken = { ...backup, accounts: [{ id: 'a' }] };
   bad(() => run(state, { type: 'state/replace', state: broken }), 'state');
   assert.equal(loadableState(broken).state, null);
+});
+
+// --- icons, colors, names and notes (safety: they reach every screen and inline styles) ---------------------------
+
+test('factories keep an icon only as a short emoji text and a color only as #rrggbb', () => {
+  const env = { uid: (p) => `${p}_1`, now: NOW, today: '2026-12-09' };
+  assert.equal(makeGoal({ name: 'حج', icon: { toString: () => '<b>' } }, env).icon, '🎯');
+  assert.equal(makeGoal({ name: 'حج', icon: 42 }, env).icon, '🎯');
+  assert.equal(makeGoal({ name: 'حج', icon: 'مش إيموجي خالص' }, env).icon, '🎯'); // more than 8 characters
+  assert.equal(makeGoal({ name: 'حج', icon: ' 🕋 ' }, env).icon, '🕋');
+  assert.equal(makeGoal({ name: 'حج', icon: '👨‍👩‍👧' }, env).icon, '👨‍👩‍👧'); // one family emoji is one character
+  assert.equal(makeCategory({ name: 'x', icon: ['🛒'] }, env).icon, '📦');
+  assert.equal(makeCategory({ name: 'x', kind: 'income', icon: {} }, env).icon, '➕');
+  assert.equal(makeCategory({ name: 'x', color: 'red;background:url(https://example.com/x)' }, env).color, '#64748b');
+  assert.equal(makeCategory({ name: 'x', color: { a: 1 } }, env).color, '#64748b');
+  assert.equal(makeCategory({ name: 'x', color: '#0F766E' }, env).color, '#0F766E');
+  assert.equal(makeAccount({ name: 'x', color: 'url(javascript:alert(1))' }, env).color, null);
+  assert.equal(makeAccount({ name: 'x', color: '#fff' }, env).color, null); // 3 digits: not the stored form
+  assert.equal(makeAccount({ name: 'x', color: '#0ea5e9' }, env).color, '#0ea5e9');
+  // names and notes are text: a number becomes its text, an object or a list is not shown as "[object Object]"
+  assert.equal(makeAccount({ name: 1234, notes: { a: 1 } }, env).name, '1234');
+  assert.equal(makeAccount({ name: 1234, notes: { a: 1 } }, env).notes, '');
+  assert.equal(makeGoal({ name: { a: 1 }, notes: ['x'] }, env).name, 'هدف');
+  assert.equal(makeGoal({ name: '  عربية  ', notes: 7 }, env).notes, '7');
+  assert.equal(isValidIcon('👨‍👩‍👧'.repeat(MAX_ICON_GRAPHEMES)), true);
+  assert.equal(isValidIcon('👨‍👩‍👧'.repeat(MAX_ICON_GRAPHEMES + 1)), false);
+  assert.equal(isValidIcon(`a${'́'.repeat(MAX_NAME_LENGTH)}`), false); // one character, but far too long
+  assert.equal(isValidIcon(''), false);
+  assert.equal(isValidColor('#abcdef'), true);
+  assert.equal(isValidColor('#abcdeg'), false);
+});
+
+test('the reducer refuses an icon that is not text and stores only safe looks', () => {
+  const { run, state, cash } = base();
+  bad(() => run(state, { type: 'goal/add', goal: { name: 'عربية', targetAmount: egp(1000), icon: { evil: true } } }), 'icon');
+  bad(() => run(state, { type: 'goal/add', goal: { name: 'عربية', targetAmount: egp(1000), icon: 7 } }), 'icon');
+  bad(() => run(state, { type: 'category/add', category: { name: 'نادي', kind: 'expense', icon: ['⚽'] } }), 'icon');
+  let s = run(state, { type: 'goal/add', goal: { name: 'عربية', targetAmount: egp(1000), icon: '🚗' } });
+  const goal = s.goals.at(-1);
+  assert.equal(goal.icon, '🚗');
+  bad(() => run(s, { type: 'goal/update', id: goal.id, patch: { icon: { evil: true } } }), 'icon');
+  s = run(s, { type: 'goal/update', id: goal.id, patch: { icon: 'نص طويل مش أيقونة' } });
+  assert.equal(s.goals.at(-1).icon, '🎯'); // a long text is not an icon: the default instead
+  s = run(s, { type: 'category/add', category: { name: 'نادي', kind: 'expense', icon: '⚽', color: 'red' } });
+  const cat = s.categories.at(-1);
+  assert.equal(cat.icon, '⚽');
+  assert.equal(cat.color, '#64748b');
+  bad(() => run(s, { type: 'category/update', id: cat.id, patch: { icon: { evil: true } } }), 'icon');
+  s = run(s, { type: 'category/update', id: cat.id, patch: { color: 'expression(alert(1))' } });
+  assert.equal(s.categories.at(-1).color, '#64748b');
+  s = run(s, { type: 'account/update', id: cash.id, patch: { color: '"><img src=x>' } });
+  assert.equal(s.accounts.find((a) => a.id === cash.id).color, null);
+  assert.deepEqual(nonLedger(s), []);
+});
+
+test('stored icons, colors, names and notes of any type are repaired on load', () => {
+  const { f } = base();
+  f.goal({ name: 'حج', targetAmount: egp(50000) });
+  const stored = JSON.parse(JSON.stringify(f.state));
+  stored.goals[0].icon = { evil: '<img src=x onerror=alert(1)>' };
+  stored.goals[0].notes = ['x'];
+  const ci = stored.categories.findIndex((c) => c.id === 'exp_food');
+  stored.categories[ci].icon = 42;
+  stored.categories[ci].color = 'red;background:url(https://example.com/x)';
+  stored.accounts[0].color = { a: 1 };
+  stored.accounts[0].name = 1234;
+  const frozen = JSON.stringify(stored);
+  // as stored (before migrate), validateState rejects them and repairState lists every fix
+  const errors = nonLedger(stored).map((e) => e.path);
+  for (const path of ['goals[0].icon', 'goals[0].notes', `categories[${ci}].icon`, `categories[${ci}].color`, 'accounts[0].color', 'accounts[0].name']) {
+    assert.ok(errors.includes(path), path);
+  }
+  const { state: fixed, fixes } = repairState(stored);
+  assert.equal(JSON.stringify(stored), frozen); // pure
+  assert.deepEqual(nonLedger(fixed), []);
+  assert.equal(fixes.length, 6);
+  assert.ok(fixes.every((x) => /[؀-ۿ]/.test(x.message)));
+  assert.equal(fixed.goals[0].icon, '🎯');
+  assert.equal(fixed.goals[0].notes, '');
+  assert.equal(fixed.categories[ci].icon, '📦');
+  assert.equal(fixed.categories[ci].color, '#64748b');
+  assert.equal(fixed.accounts[0].color, null);
+  assert.equal(fixed.accounts[0].name, '1234');
+  assert.equal(fixed.holdings, stored.holdings); // untouched collections keep their identity
+  // the load path (migrate on every load) gives the same values, and loading twice changes nothing more
+  const loaded = loadableState(stored);
+  assert.ok(loaded.state);
+  for (const k of ['goals', 'categories', 'accounts']) assert.deepEqual(loaded.state[k], fixed[k]);
+  assert.deepEqual(migrate(loaded.state), loaded.state);
+  assert.equal(JSON.stringify(stored), frozen);
 });

@@ -1,6 +1,6 @@
 // Small helpers shared by the SPEC §15 text builders (readiness.js, advice.js, policy.js): settings numbers read
-// the way allocation.js reads them, the risk profile in use, and Arabic text bound to settings.digits and the base
-// currency. Pure functions.
+// the way allocation.js reads them, the risk profile in use, Arabic text bound to settings.digits and the base
+// currency, and the 'كمّل الصندوق' action (also used by insights.js). Pure functions.
 import { DEFAULT_SETTINGS, RISK_PROFILES } from '../core/constants.js';
 import { formatMoney, formatNumber } from '../core/money.js';
 import { baseCurrency } from '../core/fx.js';
@@ -60,4 +60,16 @@ export function purificationText(pur, t) {
   const rows = Object.entries(pur?.byCurrency || {}).filter(([, r]) => r && r.remaining > 0);
   if (rows.length) return rows.map(([code, r]) => t.money(r.remaining, code)).join(' و');
   return t.money(pur?.remainingBase ?? pur?.remaining ?? 0);
+}
+
+/**
+ * The 'كمّل الصندوق' action (readiness, advice and insights): the plan in manual mode for what the emergency fund still
+ * lacks (liquidity.emergency.gap, minor units of the base currency), so the page shows how to place exactly that
+ * amount; the plain plan when nothing is missing.
+ */
+export function completeFundAction(emergency) {
+  const gap = emergency && Number.isSafeInteger(emergency.gap) ? emergency.gap : 0;
+  return gap > 0
+    ? { label: 'كمّل الصندوق', route: 'plan', params: { mode: 'manual', amount: gap } }
+    : { label: 'كمّل الصندوق', route: 'plan' };
 }

@@ -241,8 +241,16 @@ function buildAction(a, settings, ctx) {
     expectedMonthlyProfit: roundMinor((a.amount * expectedReturnPct) / 1200),
     vehicles: cls.examples && cls.examples.length ? [...cls.examples] : [cls.label],
     conditions: [...(cls.conditions || [])],
+    // the verified claims and sources behind each condition, aligned with `conditions` ([] for one that cites none)
+    conditionClaimIds: alignedIds(cls.conditionClaimIds, cls.conditions),
+    conditionSourceIds: alignedIds(cls.conditionSourceIds, cls.conditions),
     reason: reasonFor(a, ctx),
   });
+}
+
+/** One fresh list per condition from an asset class's per-condition ids ([] where it has none for a condition). */
+function alignedIds(lists, conditions) {
+  return (conditions || []).map((_, i) => (Array.isArray(lists?.[i]) ? [...lists[i]] : []));
 }
 
 /**

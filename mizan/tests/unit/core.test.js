@@ -11,7 +11,7 @@ import {
 import { createEmptyState, migrate, validateState, makeTransaction, makeHolding } from '../../src/core/schema.js';
 import {
   DEFAULT_CATEGORIES, RISK_PROFILES, ASSET_CLASSES, EMERGENCY_ALLOCATION, HORIZONS, PROHIBITED_INSTRUMENTS,
-  SHARIA_DISCLAIMER, EGYPT_IFTA_NOTE,
+  SHARIA_DISCLAIMER, EGYPT_IFTA_NOTE, ZAKAT_JEWELRY_OPTIONS, DEFAULT_EXPECTED_RETURNS,
 } from '../../src/core/constants.js';
 
 const strip = (s) => s.replace(/[⁦⁩]/g, '');
@@ -183,6 +183,28 @@ test('Sharia texts: trade intent for real estate; only verified citations; sukuk
   assert.ok(stock.some((c) => /بالصورة الواردة في السؤال \(فتوى 5075\)/.test(c)));
   assert.doesNotMatch(stock.join(' '), /أقل من 30%/);
   assert.doesNotMatch(ASSET_CLASSES.equity_fund.conditions.join(' '), /5 سنوات/);
+});
+
+test('Sharia texts: foreign currency earns nothing of its own; the jewelry notes name a school and rank neither view', () => {
+  // the class says it has no return of its own, so its default expected return is 0 wherever a default is read
+  const fx = ASSET_CLASSES.foreign_currency;
+  assert.match(fx.desc, /لا عائد ذاتي لها/);
+  assert.equal(fx.expectedReturn, 0);
+  assert.equal(DEFAULT_EXPECTED_RETURNS.foreign_currency, 0);
+  assert.equal(DEFAULT_SETTINGS.expectedReturns.foreign_currency, 0);
+  assert.equal(createEmptyState({ now: '2026-12-09T00:00:00.000Z' }).settings.expectedReturns.foreign_currency, 0);
+  for (const [key, c] of Object.entries(ASSET_CLASSES)) {
+    if (/لا عائد ذاتي|بلا عائد|بدون عائد|مفيش عائد/.test(c.desc)) assert.equal(c.expectedReturn, 0, `${key}: ${c.desc}`);
+  }
+
+  // personal jewelry: Mizan's default is exempt (the majority view, SPEC §11); each note gives the school and its view,
+  // and no verified page ranks the two, so neither is called the cautious or the stronger one
+  assert.equal(DEFAULT_SETTINGS.zakatJewelry, 'exempt');
+  assert.match(ZAKAT_JEWELRY_OPTIONS.exempt.note, /^رأي جمهور الفقهاء/);
+  assert.equal(ZAKAT_JEWELRY_OPTIONS.zakatable.note, 'رأي الحنفية: تجب الزكاة في الحُلي إذا بلغ النصاب.');
+  for (const [key, o] of Object.entries(ZAKAT_JEWELRY_OPTIONS)) {
+    assert.doesNotMatch(`${o.label} ${o.note}`, /أحوط|الأرجح|الراجح|الأصح|الأقوى|المعتمد|وعليه الفتوى/, key);
+  }
 });
 
 test('schema: empty state validates, migrate fills defaults', () => {

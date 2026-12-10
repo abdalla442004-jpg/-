@@ -24,6 +24,11 @@ export const NISAB_SILVER_GRAMS = 595; // grams of pure silver
 export const ZAKAT_RATE_HIJRI = 2.5; // % per Hijri (lunar) year
 export const ZAKAT_RATE_GREGORIAN = 2.577; // % per Gregorian year (2.5 x 365.25 / 354.37)
 
+/**
+ * Personal jewelry: the user picks a school's view (SPEC §11); Mizan's default is exempt (settings.zakatJewelry).
+ * Each note gives the school and its view and nothing more: no verified page ranks the two, so neither is called the
+ * cautious or the stronger one.
+ */
 export const ZAKAT_JEWELRY_OPTIONS = {
   exempt: {
     label: 'لا زكاة في الحُلي المستعمل',
@@ -31,7 +36,7 @@ export const ZAKAT_JEWELRY_OPTIONS = {
   },
   zakatable: {
     label: 'الحُلي فيه زكاة',
-    note: 'رأي الحنفية وهو الأحوط: تجب الزكاة في الحُلي إذا بلغ النصاب.',
+    note: 'رأي الحنفية: تجب الزكاة في الحُلي إذا بلغ النصاب.',
   },
 };
 
@@ -177,6 +182,7 @@ export const BUCKETS = {
  * expectedReturn: default annual % (editable in settings). Indicative for Egypt, Dec 2026:
  * CBE deposit rate 20%, urban inflation ~12.7%, Islamic money-market funds ~17%,
  * Islamic certificates ~13.5-18.5%. Profit-sharing returns are expected, never guaranteed.
+ * foreign_currency is 0: it earns nothing of its own (its desc says so); a move in the exchange rate is not a return.
  * zakatablePct: default share of the value subject to zakat.
  * conditionClaimIds / conditionSourceIds: aligned with `conditions`, the verified claims behind each condition and
  * the sources they point to ([] for a condition that names no outside body); filled in for every class below.
@@ -322,7 +328,7 @@ export const ASSET_CLASSES = {
   },
   foreign_currency: {
     label: 'عملة أجنبية', short: 'عملة أجنبية', icon: '💱', color: '#22c55e',
-    risk: 3, liquidity: 'instant', unit: 'usd', expectedReturn: 6, zakatablePct: 100,
+    risk: 3, liquidity: 'instant', unit: 'usd', expectedReturn: 0, zakatablePct: 100,
     contract: 'صرف', status: 'compliant',
     desc: 'الاحتفاظ بالدولار أو غيره للتحوط من انخفاض الجنيه. لا عائد ذاتي لها.',
     conditions: [

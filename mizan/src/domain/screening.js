@@ -132,9 +132,14 @@ export function screenStock(input) {
     claimIds: [],
   };
   // The ratios stay Mizan's defaults (provenance); a verified claim is attached only when they match it exactly.
+  // The context sources (cited for every result, setting no ratios) and their note travel with the result, so every
+  // screen that shows it cites the same context (SPEC §15.3.2).
   const cited = screenCitations(result);
   result.claimIds = cited.claimIds;
   result.sourceIds = cited.sourceIds;
+  result.contextClaimIds = cited.contextClaimIds;
+  result.contextSourceIds = cited.contextSourceIds;
+  result.contextNote = cited.contextNote;
   return result;
 }
 

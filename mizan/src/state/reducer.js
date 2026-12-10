@@ -95,6 +95,11 @@ function reqDate(raw, k, message, { nullable = false } = {}) {
 
 const MSG_PCT = 'النسبة لازم تكون بين 0 و100';
 
+/** An icon, when given, must be text (an emoji): an object or a number is refused, not stored (null = the default). */
+function reqIcon(raw) {
+  if (present(raw, 'icon') && raw.icon !== null && typeof raw.icon !== 'string') fail('الأيقونة لازم تكون إيموجي', 'icon');
+}
+
 /** Free text of an entity: every stored item stays far below the storage limit of one document (SPEC §7.1). */
 const TEXT_LIMITS = {
   name: [MAX_NAME_LENGTH, `الاسم طويل قوي، الحد ${MAX_NAME_LENGTH} حرف`],
@@ -443,6 +448,7 @@ function categoryAdd(state, action, env) {
   const raw = requireObj(action.category, 'category');
   if (!hasText(raw.name)) fail('اسم التصنيف مطلوب', 'name');
   if (raw.kind !== 'income' && raw.kind !== 'expense') fail('نوع التصنيف لازم يكون دخل أو مصروف', 'kind');
+  reqIcon(raw);
   const category = makeCategory({ ...raw, id: env.uid('cat'), system: false }, env);
   checkTexts(category);
   return withMeta(state, { categories: [...state.categories, category] }, env);
@@ -453,6 +459,7 @@ function categoryUpdate(state, action, env) {
   const patch = requirePatch(action);
   const merged = { ...old, ...patch, id: old.id, system: old.system };
   if (!hasText(merged.name)) fail('اسم التصنيف مطلوب', 'name');
+  reqIcon(merged);
   if (merged.kind !== old.kind) {
     const used = state.transactions.some((t) => t.categoryId === old.id)
       || state.recurring.some((r) => r.template.categoryId === old.id);
@@ -830,6 +837,7 @@ function checkGoalRaw(raw) {
   reqCurrency(raw);
   if (present(raw, 'priority') && ![1, 2, 3].includes(raw.priority)) fail('أولوية الهدف لازم تكون 1 أو 2 أو 3', 'priority');
   reqDate(raw, 'targetDate', 'تاريخ الهدف غير صحيح', { nullable: true });
+  reqIcon(raw);
 }
 
 function checkGoal(goal) {

@@ -9,6 +9,12 @@ export const BACKUP_APP = 'mizan';
 export const BACKUP_FORMAT = 1;
 export const KDF_ITERATIONS = 600000; // OWASP guidance for PBKDF2-HMAC-SHA256 (files store their own count)
 export const MIN_PASSWORD_LENGTH = 8;
+/**
+ * The largest backup Mizan reads, in bytes (the import screen has the same limit). A bigger file is refused with the
+ * usual "not a Mizan backup" error before it is read or parsed: no backup of a personal ledger comes near it, and a
+ * wrong file picked by mistake must not freeze the page (or run it out of memory) in file.text() and JSON.parse.
+ */
+export const MAX_BACKUP_BYTES = 20 * 1024 * 1024;
 const MAX_KDF_ITERATIONS = 2000000; // a hostile file must not be able to stall decryption
 
 const ERR = {
@@ -43,13 +49,23 @@ export function serializeBackup(state, now = new Date().toISOString()) {
 const looksLikeState = (o) => isObj(o) && isObj(o.settings) && Array.isArray(o.accounts) && Array.isArray(o.transactions);
 
 /**
+ * parseBackup's error for a file of `bytes` bytes when it is over MAX_BACKUP_BYTES, else null: callers that know the
+ * size of a file (File.size) refuse it with the same error before reading it.
+ */
+export function backupSizeError(bytes) {
+  return Number(bytes) > MAX_BACKUP_BYTES ? ERR.notMizan : null;
+}
+
+/**
  * Parses a backup file. Accepts the wrapper, a raw state object, or (rejects with encrypted: true)
  * an encrypted wrapper. Always runs migrate(), validateState() and the repair of out-of-range values (schema
- * loadableState: what was repaired is listed in the warnings, like state/replace does on import).
+ * loadableState: what was repaired is listed in the warnings, like state/replace does on import). A text longer
+ * than MAX_BACKUP_BYTES is refused unparsed (each UTF-16 unit is at least one byte of the file).
  * Returns { ok: true, state, warnings: string[] } or { ok: false, error, encrypted? }.
  */
 export function parseBackup(text) {
   if (typeof text !== 'string') return { ok: false, error: ERR.notJson };
+  if (text.length > MAX_BACKUP_BYTES) return { ok: false, error: ERR.notMizan };
   let obj;
   try { obj = JSON.parse(text.replace(/^﻿/, '')); } catch { return { ok: false, error: ERR.notJson }; }
   if (!isObj(obj)) return { ok: false, error: ERR.notMizan };

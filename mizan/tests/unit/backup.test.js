@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { fixture, egp, sar, sarRates } from './_helpers.js';
 import {
   serializeBackup, parseBackup, encryptBackup, decryptBackup, transactionsToCSV, csvCell, backupFileName,
-  downloadText, KDF_ITERATIONS, CSV_HEADERS,
+  downloadText, KDF_ITERATIONS, CSV_HEADERS, MAX_BACKUP_BYTES, backupSizeError,
 } from '../../src/data/backup.js';
 import { createEmptyState } from '../../src/core/schema.js';
 
@@ -295,4 +295,24 @@ test('parseBackup repairs out-of-range values (an oversized price or budget) and
   assert.deepEqual(r.state.budgets.default, {});
   assert.ok(r.warnings.some((w) => /سعر استثمار/.test(w)));
   assert.ok(r.warnings.some((w) => /ميزانية/.test(w)));
+});
+
+test('a backup text over MAX_BACKUP_BYTES is refused unparsed with the usual "not a Mizan backup" error', () => {
+  assert.equal(MAX_BACKUP_BYTES, 20 * 1024 * 1024);
+  const notMizan = parseBackup('{}').error;
+  assert.match(notMizan, /[؀-ۿ]/);
+  // a valid backup padded with whitespace (still valid JSON) past the limit: refused before JSON.parse
+  const text = serializeBackup(sampleState(), NOW);
+  const padded = text + ' '.repeat(MAX_BACKUP_BYTES - text.length + 1);
+  assert.equal(padded.length, MAX_BACKUP_BYTES + 1);
+  const r = parseBackup(padded);
+  assert.equal(r.ok, false);
+  assert.equal(r.error, notMizan);
+  // at the limit it is read as usual
+  assert.equal(parseBackup(padded.slice(0, MAX_BACKUP_BYTES)).ok, true);
+  // the same error for callers that only know the file size
+  assert.equal(backupSizeError(MAX_BACKUP_BYTES + 1), notMizan);
+  assert.equal(backupSizeError(MAX_BACKUP_BYTES), null);
+  assert.equal(backupSizeError(0), null);
+  assert.equal(backupSizeError(undefined), null);
 });
