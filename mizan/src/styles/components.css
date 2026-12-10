@@ -16,13 +16,15 @@
 .card-actions { display: flex; align-items: center; gap: var(--space-2); flex: none; }
 .card-gold { background: linear-gradient(160deg, var(--gold-soft), var(--surface) 70%); border-color: color-mix(in srgb, var(--gold) 35%, var(--border)); }
 /* The primary card is the same teal in both themes: its muted text stays >= 4.5:1 on the lighter end of the gradient
-   (0.88 white: 4.9:1; 0.78 was 4.0:1), and buttons that would be light-on-light here get their own colors. */
+   (0.88 white: 4.6:1; 0.78 was 4.0:1), and buttons that would be light-on-light here get their own colors (white
+   text on a darker wash: 7.1:1, 8.1:1 on hover; the white secondary button: 5.5:1). */
 .card-primary { background: linear-gradient(150deg, #0f766e, #0a5a54); border-color: transparent; color: #fff; --muted: rgba(255, 255, 255, 0.88); --text: #fff; --text-2: rgba(255, 255, 255, 0.9); --border: rgba(255, 255, 255, 0.2); --amount-in: #a7f3d0; --amount-out: #fecaca; --primary-fg: #fff; }
 .card-primary .card-icon { background: rgba(255, 255, 255, 0.16); color: #fff; }
 .card-primary .btn-secondary { background: #fff; color: #0f766e; border-color: transparent; }
 .card-primary .btn-secondary:hover:not(:disabled) { background: #e2f1ee; }
-.card-primary .btn-soft { background: rgba(255, 255, 255, 0.16); color: #fff; }
-.card-primary .btn-soft:hover:not(:disabled) { background: rgba(255, 255, 255, 0.24); }
+.card-primary .btn-soft { background: rgba(0, 0, 0, 0.16); color: #fff; }
+.card-primary .btn-soft:hover:not(:disabled),
+.card-primary .btn-ghost:hover:not(:disabled) { background: rgba(0, 0, 0, 0.24); }
 .card-primary .btn:focus-visible { box-shadow: 0 0 0 2px #0a5a54, 0 0 0 4px #fff; }
 .card-danger { border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); background: linear-gradient(160deg, var(--danger-soft), var(--surface) 70%); }
 .card-success { border-color: color-mix(in srgb, var(--success) 35%, var(--border)); background: linear-gradient(160deg, var(--success-soft), var(--surface) 70%); }
@@ -46,6 +48,13 @@
 .stat-gold .stat-icon { background: var(--gold-soft); color: var(--gold-fg); }
 .stat-info .stat-icon { background: var(--info-soft); color: var(--info); }
 @media (min-width: 640px) { .stat-value { font-size: 1.625rem; } }
+/* Stat cards share a row (two on a phone, four next to the side bar from 960px), so an amount in one can be wider than
+   the card. The amount then shrinks with the card (14.5% of its width fits a 12-character amount such as +134,206.27)
+   instead of spilling over the card's edge or pushing the page sideways; the number itself never breaks. */
+.grid-stats > .stat-card { container-type: inline-size; }
+@supports (width: 1cqi) {
+  .grid-stats > .stat-card .stat-value .amount { font-size: min(1em, 14.5cqi); }
+}
 
 /* Amount typography. In a cell too narrow for the whole amount (stat cards and grids at 320px) the currency goes under
    the number instead of pushing the page sideways; the number itself never breaks. */

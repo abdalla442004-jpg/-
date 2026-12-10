@@ -26,10 +26,10 @@
 
   --success: #15803d;
   --success-soft: #e3f4e8;
-  --success-fg: #166534; /* text on --success-soft (badges): 6.4:1, where --success is 4.39:1 */
+  --success-fg: #166534; /* text on --success-soft (badges): 6.2:1, where --success is 4.39:1 */
   --warning: #b45309;
   --warning-soft: #fcefd6;
-  --warning-fg: #92400e; /* text on --warning-soft: 6.6:1, where --warning is 4.41:1 */
+  --warning-fg: #92400e; /* text on --warning-soft: 6.2:1, where --warning is 4.41:1 */
   --danger: #b91c1c;
   --danger-soft: #fce8e6;
   --info: #0369a1;
