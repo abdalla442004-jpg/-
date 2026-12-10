@@ -184,9 +184,9 @@ export function computeInsights(state, asOf, d) {
       { label: 'حدّد الحول', route: 'zakat' }, 40);
   }
   if (z.nisab.missingPrice && z.totals.gross > 0) {
-    const metal = z.nisab.basis === 'silver' ? 'الفضة' : 'الذهب عيار 24';
+    // the price the nisab is valued from, as nisabInfo names it («سعر جرام الذهب عيار 21» by default)
     add('metal-price-missing', 'info', '🪙', 'سعر المعادن مش مسجّل',
-      `سعر ${metal} مش متسجل، فمش هنعرف النصاب ولا نحسب الزكاة بدقة. أدخله من الإعدادات`,
+      `${z.nisab.priceName} مش متسجل، فمش هنعرف النصاب ولا نحسب الزكاة بدقة. أدخله من الإعدادات`,
       { label: 'أدخل السعر', route: 'settings', params: { section: 'metals' } }, 45);
   } else if (z.warnings.some((w) => w.code === 'stale_price')) {
     const stale = z.warnings.find((w) => w.code === 'stale_price');

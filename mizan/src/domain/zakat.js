@@ -16,8 +16,8 @@
 // was made in (record.currency) and its per-currency dues (record.dueByCurrency; older records owe their whole due
 // in record.currency).
 import {
-  ASSET_CLASSES, NISAB_GOLD_GRAMS, NISAB_SILVER_GRAMS, ZAKAT_RATE_HIJRI, ZAKAT_RATE_GREGORIAN,
-  ZAKAT_JEWELRY_OPTIONS, ZAKAT_JEWELRY_CLAIMS,
+  ASSET_CLASSES, DEFAULT_SETTINGS, NISAB_GOLD_GRAMS, NISAB_GOLD_KARATS, NISAB_GOLD_KARAT_OPTIONS, NISAB_SILVER_GRAMS,
+  ZAKAT_RATE_HIJRI, ZAKAT_RATE_GREGORIAN, ZAKAT_JEWELRY_OPTIONS, ZAKAT_JEWELRY_CLAIMS,
 } from '../core/constants.js';
 import { CURRENCIES, CURRENCY_CODES, FX_PIVOT, FX_STALE_DAYS } from '../core/currencies.js';
 import {
@@ -126,29 +126,73 @@ const daysPhrase = (n, digits) => {
 };
 
 const metalName = (basis) => (basis === 'silver' ? 'الفضة' : 'الذهب');
-const priceFieldName = (basis) => (basis === 'silver' ? 'سعر جرام الفضة' : 'سعر جرام الذهب عيار 24');
 
 // ---------------------------------------------------------------------------
 // Nisab, rate, hawl
 // ---------------------------------------------------------------------------
 
+/** The karat of the 85 g gold nisab: settings.nisabGoldKarat when it is 21 or 24, else the default 21 (SPEC §11). */
+export function nisabGoldKarat(settings) {
+  const karat = settings?.nisabGoldKarat;
+  return NISAB_GOLD_KARATS.includes(karat) ? karat : DEFAULT_SETTINGS.nisabGoldKarat;
+}
+
+const NO_CLAIMS = Object.freeze([]);
+
 /**
- * Nisab value: 85 g x gold24 price (default) or 595 g x silver price.
- * pricePerGram is the saved metal price, in `priceCurrency` (settings.metalPricesCurrency); value and
- * pricePerGramBase are in the base currency (`currency`), converted at the rate of `date` (no date: the latest rate).
+ * The nisab: 595 g x the silver price (basis 'silver'), or 85 g of gold of the karat in settings.nisabGoldKarat
+ * (basis 'gold', the default): karat 21 (the default) x the gold21 price, karat 24 x the gold24 price. With karat 21
+ * and no 21K price but a 24K one, the 21K gram is priced from the 24K one by purity, gold24 x 21 / 24, so the value is
+ * roundMinor(85 x gold24 x 21 / 24) once converted (fromGold24, and the label says so): fatwa 8848 puts the nisab at
+ * 85 g of 21K "or what equals it in the other karats". (The metal prices form's fill button rounds the 21K price it
+ * types to a minor unit, so saving it can move the nisab by at most 85 half minor units.)
+ * Returns { basis, karat (21 | 24, null for silver), metal (the settings.metalPrices key of the nisab's metal),
+ * priceKey (the key its price was read from: 'gold24' when fromGold24, else metal), fromGold24, grams, pricePerGram,
+ * value, missingPrice, currency, priceCurrency, pricePerGramBase, label, priceName, claimIds, sourceIds }.
+ * pricePerGram is the metal price used, in `priceCurrency` (settings.metalPricesCurrency); value and pricePerGramBase
+ * are in the base currency (`currency`), converted at the rate of `date` (no date: the latest rate). label names the
+ * basis («قيمة 85 جرام ذهب عيار 21») and priceName the price it needs («سعر جرام الذهب عيار 21»), in the user's
+ * digits: every screen and message that names the nisab takes them from here. claimIds / sourceIds: the verified
+ * claims behind the basis (karat 21: Dar al-Ifta's figure, ZAKAT_NISAB_CLAIMS; none for karat 24 or silver).
  */
 export function nisabInfo(settings, date) {
   const basis = settings?.nisabBasis === 'silver' ? 'silver' : 'gold';
+  const karat = basis === 'gold' ? nisabGoldKarat(settings) : null;
+  const option = karat ? NISAB_GOLD_KARAT_OPTIONS[karat] : null;
   const grams = basis === 'silver' ? NISAB_SILVER_GRAMS : NISAB_GOLD_GRAMS;
-  const raw = settings?.metalPrices?.[basis === 'silver' ? 'silver' : 'gold24'];
-  const pricePerGram = isNum(raw) && raw > 0 ? raw : 0;
+  const metal = option ? option.metal : 'silver';
+  const saved = (key) => {
+    const raw = settings?.metalPrices?.[key];
+    return isNum(raw) && raw > 0 ? raw : 0;
+  };
+  let pricePerGram = saved(metal);
+  let priceKey = metal;
+  let fromGold24 = false;
+  if (karat === 21 && pricePerGram <= 0 && saved('gold24') > 0) {
+    // the 21K gram priced from the 24K one by purity; like every price here it is rounded only in `value` below
+    pricePerGram = (saved('gold24') * 21) / 24;
+    priceKey = 'gold24';
+    fromGold24 = true;
+  }
   const currency = baseCurrency(settings);
   const priceCurrency = metalPricesCurrency(settings);
   // Stock rule: the metal price converts into the base currency at the rate of the valuation date.
   const converted = pricePerGram > 0 ? convertPrice(pricePerGram, priceCurrency, currency, settings, date) : 0;
   const pricePerGramBase = converted > 0 ? converted : 0;
+  const n = (v) => formatNumber(v, { digits: digitsOf(settings), decimals: 0 });
+  let label = `قيمة ${n(NISAB_SILVER_GRAMS)} جرام فضة`;
+  let priceName = 'سعر جرام الفضة';
+  if (karat) {
+    label = `قيمة ${n(NISAB_GOLD_GRAMS)} جرام ذهب عيار ${n(karat)}${karat === 24 ? ' (ذهب خالص)' : ''}`;
+    if (fromGold24) label += ` (سعر جرامه محسوب من سعر عيار ${n(24)} × ${n(21)} ÷ ${n(24)})`;
+    priceName = `سعر جرام الذهب عيار ${n(karat)}`;
+  }
   return {
     basis,
+    karat,
+    metal,
+    priceKey,
+    fromGold24,
     grams,
     pricePerGram,
     value: roundMinor(grams * pricePerGramBase),
@@ -156,6 +200,10 @@ export function nisabInfo(settings, date) {
     currency,
     priceCurrency,
     pricePerGramBase,
+    label,
+    priceName,
+    claimIds: option ? option.claimIds : NO_CLAIMS,
+    sourceIds: option ? option.sourceIds : NO_CLAIMS,
   };
 }
 
@@ -928,9 +976,11 @@ function zakatWarnings(settings, nisab, hawl, aboveNisab, asOf, fx = { estimated
     });
   }
   if (nisab.missingPrice) {
+    // the price the nisab is valued from (nisabInfo): with karat 21 a 24K price also serves, the 21K one priced from it
+    const or24 = nisab.karat === 21 ? ` (أو سعر عيار ${formatNumber(24, { digits })} ليُحسب منه)` : '';
     warnings.push({
       code: 'missing_price',
-      message: `سعر ${metal} غير مُدخل: لا يمكن معرفة النصاب ولا حساب الزكاة المستحقة. أدخل ${priceFieldName(nisab.basis)} من الإعدادات.`,
+      message: `سعر ${metal} غير مُدخل: لا يمكن معرفة النصاب (${nisab.label}) ولا حساب الزكاة المستحقة. أدخل من الإعدادات ${nisab.priceName}${or24}.`,
     });
   } else {
     const updated = String(settings.metalPricesUpdatedAt || '').slice(0, 10);

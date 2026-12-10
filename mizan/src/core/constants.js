@@ -19,10 +19,40 @@ export const CURRENCY = { code: CURRENCIES.EGP.code, symbol: CURRENCIES.EGP.symb
 // ---------------------------------------------------------------------------
 // Zakat
 // ---------------------------------------------------------------------------
-export const NISAB_GOLD_GRAMS = 85; // grams of 24K gold
+export const NISAB_GOLD_GRAMS = 85; // grams of gold of the karat in settings.nisabGoldKarat (NISAB_GOLD_KARAT_OPTIONS)
 export const NISAB_SILVER_GRAMS = 595; // grams of pure silver
 export const ZAKAT_RATE_HIJRI = 2.5; // % per Hijri (lunar) year
 export const ZAKAT_RATE_GREGORIAN = 2.577; // % per Gregorian year (2.5 x 365.25 / 354.37)
+
+/**
+ * The karat of the 85 g gold nisab (settings.nisabGoldKarat; SPEC §11). 21, Mizan's default, is Dar al-Ifta's figure:
+ * fatwa 8087 says the nisab in practice is what equals 85 g of unworked 21K gold (Mizan reads "unworked" as the gram
+ * price without workmanship), and fatwa 8848 says 85 g of 21K "or what equals it in the other karats", so with only
+ * the 24K price saved the 21K gram is priced from it (x 21/24, see nisabInfo). The 21 option cites both claims
+ * (ZAKAT_NISAB_CLAIMS). 24 is 85 g of pure gold, offered as the other known figure: no verified page in the registry
+ * states it, so its note names no one and it cites nothing (SPEC §15.0). `metal`: the settings.metalPrices key the
+ * nisab is valued from.
+ */
+export const ZAKAT_NISAB_CLAIMS = Object.freeze(['sharia:ifta-8087-gold-nisab-21', 'sharia:ifta-8848-gold-nisab-21-or-equivalent']);
+export const NISAB_GOLD_KARATS = Object.freeze([21, 24]);
+export const NISAB_GOLD_KARAT_OPTIONS = Object.freeze({
+  21: Object.freeze({
+    karat: 21,
+    metal: 'gold21',
+    label: 'عيار 21',
+    note: 'رقم دار الإفتاء المصرية: النصاب قيمة 85 جرام ذهب عيار 21 غير مشغول، يعني بسعر الجرام من غير مصنعية.',
+    claimIds: ZAKAT_NISAB_CLAIMS,
+    sourceIds: Object.freeze(sourceIdsForClaims(ZAKAT_NISAB_CLAIMS)),
+  }),
+  24: Object.freeze({
+    karat: 24,
+    metal: 'gold24',
+    label: 'عيار 24 (ذهب خالص)',
+    note: 'الرقم المعروف التاني: قيمة 85 جرام ذهب خالص.',
+    claimIds: Object.freeze([]),
+    sourceIds: Object.freeze([]),
+  }),
+});
 
 /**
  * Personal jewelry: the user picks a view (SPEC §11); Mizan's default is exempt (settings.zakatJewelry). Dar al-Ifta
@@ -569,6 +599,7 @@ export const DEFAULT_SETTINGS = {
   roundingStep: 1000, // 10 EGP: plan amounts are rounded down to this step
   // zakat
   nisabBasis: 'gold', // 'gold' | 'silver'
+  nisabGoldKarat: 21, // 21 | 24: the karat of the 85 g gold nisab (NISAB_GOLD_KARAT_OPTIONS); used with nisabBasis 'gold'
   metalPrices: { gold24: 0, gold21: 0, gold18: 0, silver: 0 }, // minor units per gram, in metalPricesCurrency
   metalPricesCurrency: FX_PIVOT, // currency of metalPrices (EGP market prices by default)
   metalPricesUpdatedAt: null, // ISO date

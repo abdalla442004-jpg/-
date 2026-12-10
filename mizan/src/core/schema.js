@@ -4,7 +4,7 @@
 import {
   SCHEMA_VERSION, APP_VERSION, DEFAULT_SETTINGS, DEFAULT_CATEGORIES, ACCOUNT_TYPES, TX_TYPES,
   ASSET_CLASSES, UNITS, PRICE_SOURCES, SHARIA_STATUS, DEBT_DIRECTIONS, DEBT_KINDS,
-  RECURRING_FREQUENCIES, LIQUIDITY_LEVELS, RISK_PROFILES,
+  RECURRING_FREQUENCIES, LIQUIDITY_LEVELS, RISK_PROFILES, NISAB_GOLD_KARATS,
 } from './constants.js';
 import { CURRENCY_CODES, FX_PIVOT, isCurrencyCode } from './currencies.js';
 import { itemCurrency, isValidRateEntry, cleanRates } from './fx.js';
@@ -473,11 +473,13 @@ const SETTING_ENUMS = {
   digits: ['latn', 'arab'],
   theme: ['auto', 'light', 'dark'],
   nisabBasis: ['gold', 'silver'],
+  nisabGoldKarat: [...NISAB_GOLD_KARATS],
   zakatCalendar: ['hijri', 'gregorian'],
   zakatJewelry: ['exempt', 'zakatable'],
 };
 const ENUM_LABELS = {
-  digits: 'نوع الأرقام', theme: 'المظهر', nisabBasis: 'أساس النصاب', zakatCalendar: 'تقويم الزكاة', zakatJewelry: 'زكاة الحلي',
+  digits: 'نوع الأرقام', theme: 'المظهر', nisabBasis: 'أساس النصاب', nisabGoldKarat: 'عيار نصاب الذهب', zakatCalendar: 'تقويم الزكاة',
+  zakatJewelry: 'زكاة الحلي',
 };
 const METAL_KEYS = ['gold24', 'gold21', 'gold18', 'silver'];
 
