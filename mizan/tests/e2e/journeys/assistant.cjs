@@ -239,6 +239,7 @@ async function smartEntry({ page, h, assert }) {
   await h.expectToast('مقدرناش نتراجع');
   assert.equal(await txCount(h), before + 3, 'nothing was undone');
   assert.ok((await h.state()).transactions.some((t) => t.note === 'مصروف المستخدم بعد الحفظ'), "the user's entry is kept");
+  await h.settle(500); // let the toasts finish their entry animation before the screenshot
   await h.shot('smart-entry-undo-too-late-mobile.png');
   // tidy up for the next steps
   for (const note of ['مصروف المستخدم بعد الحفظ', 'شاي', 'فطار']) {

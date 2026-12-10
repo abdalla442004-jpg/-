@@ -162,7 +162,10 @@ function annualizedPct(flows) {
   const dates = flows.filter((f) => isValidISO(f.date)).map((f) => f.date).sort();
   if (dates.length < 2 || diffDays(dates[0], dates[dates.length - 1]) < MIN_ANNUALIZE_DAYS) return null;
   const rate = xirr(flows);
-  return rate === null ? null : rate * 100;
+  if (rate === null) return null;
+  // A flat position (value = cost) solves to ±1e-17 or so: report an exact 0, never a "-0%" or "+0%" sign.
+  const pct = rate * 100;
+  return Math.abs(pct) < 1e-6 ? 0 : pct;
 }
 
 // ---------------------------------------------------------------------------

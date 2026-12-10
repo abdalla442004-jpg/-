@@ -42,9 +42,10 @@ export function nextOccurrence(dateISO, rule) {
  * when the missed occurrences are skipped (not recorded).
  */
 export function firstOccurrenceFrom(rule, asOf) {
-  let d = isValidISO(rule.nextDate) ? rule.nextDate : rule.startDate;
+  if (!rule || !isValidISO(asOf)) return null;
+  let d = [rule.nextDate, rule.startDate].find((x) => isValidISO(x)) || null;
   for (let i = 0; d && d < asOf && i < SAFETY_LIMIT * 10; i += 1) d = nextOccurrence(d, rule);
-  return d && d >= asOf ? d : null;
+  return d && isValidISO(d) && d >= asOf ? d : null;
 }
 
 function withinEnd(rule, date) {

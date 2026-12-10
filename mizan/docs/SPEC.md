@@ -170,13 +170,22 @@ computePortfolio(state, asOf) → {
   byClass: [{ assetClass, label, color, value, pct }],                 // sorted desc
   byBucket: { emergency, goal, long },                                 // values
   longTerm: { value, byClass: {cls: value}, target: {cls: pct},
-              drift: [{ assetClass, label, currentPct, targetPct, diffPct, diffAmount }], maxAbsDriftPct, needsRebalance },  // needsRebalance when maxAbsDriftPct > 5 and value > 0
+              drift: [{ assetClass, label, currentPct, targetPct, diffPct, diffAmount, currentValue, inTarget }],
+              maxAbsDriftPct, needsRebalance,       // target classes only; needsRebalance when maxAbsDriftPct > 5 and value > 0
+              excluded: { noncompliant: [{ holdingId, name, assetClass, valueBase }],
+                          nonTarget: [{ assetClass, label, value, pct }] } },
   maturities: [{ holding, maturityDate, daysLeft, value }],            // maturity within 60 days or overdue, sorted
   noncompliant: [items with shariaStatus 'noncompliant'], review: [...'review'],
 }
 ```
 totalReturn = unrealized + realized + income; totalReturnPct = totalReturn / invested × 100 (invested = position.invested;
-0 if none). XIRR events = position.events + terminal value at asOf (if value > 0).
+0 if none). XIRR events = position.events + terminal value at asOf (if value > 0). A position worth exactly what it
+cost reports xirrPct 0 (the solver noise around 0, |xirrPct| < 1e-6, is reported as an exact 0, never a signed zero).
+`longTerm` counts the same holdings as `rebalancePlan` (§15.3.3), so the dashboard insight, the plan screen,
+`contributionPlan.monthsToBand` and the advice balance tab agree: long-bucket holdings except non-compliant ones (an exit
+is never part of the allocation; they are listed in `excluded.noncompliant`). A compliant class outside the target
+(`inTarget: false`, target 0) counts in `value`, `byClass` and every percentage but never drifts: `maxAbsDriftPct` and
+`needsRebalance` look at target classes only, and `excluded.nonTarget` lists those classes.
 
 ### 6.2 `zakat.js`
 Rules (§11): zakatable = all positive account balances (cash is zakatable regardless of account type) + holdings
@@ -202,8 +211,9 @@ zakatRate(settings) → pct                                                   //
 hawlInfo(state, asOf) → { startDate, dueDate, daysLeft, status: 'not_set'|'running'|'due', calendar, dueDateHijri }
    // dueDate = addZakatYear(startDate, calendar); status 'due' when asOf >= dueDate
 computeZakat(state, asOf) → {
-  asOf, nisab: nisabInfo, rate,
-  items: [{ kind: 'account'|'holding'|'receivable'|'deduction', id, label, value, pct, zakatable, note }],
+  asOf, valuationDate, wealthDate, nisab: nisabInfo, rate,   // valuationDate = min(asOf, hawl due date); wealthDate: below
+  items: [{ kind: 'account'|'holding'|'receivable'|'deduction', id, label, value, pct, zakatable, note,
+            claimIds?, sourceIds? }],                        // stocks and equity funds: ZAKAT_SHARES_CLAIMS
   totals: { cash, investments, receivables, gross, deductions, net },
   aboveNisab, due,                      // due = aboveNisab ? percentOf(net, rate) : 0
   hawl: hawlInfo,
@@ -212,7 +222,8 @@ computeZakat(state, asOf) → {
   remainingCurrent,                     // max(0, due − paidCurrent) (estimate until the hawl is closed)
   records: [{ record, paid, remaining }],   // saved records, newest first
   unpaidRecordsTotal,
-  warnings: [{ code: 'missing_price'|'stale_price'|'hawl_not_set'|'below_nisab', message }],   // stale: metalPricesUpdatedAt older than 7 days
+  warnings: [{ code: 'no_data_before_valuation'|'missing_price'|'stale_price'|'fx_estimated'|'fx_stale'|'hawl_not_set'
+              |'below_nisab', message, valuationDate? }],   // stale: price date unknown or > 7 days from valuationDate
 }
 buildZakatRecord(state, asOf, env) → ZakatRecord   // snapshot for closing the current hawl (uses balances as of min(asOf, dueDate))
 zakatPaidFor(state, hawlKey, asOf = END_OF_TIME) → minor   // payments dated <= asOf attributed to that hawl (rules above)
@@ -223,6 +234,26 @@ suggestHawlStart(state, asOf) → ISO|null           // earliest snapshot date (
 nisab; running hawl → states the applied Hanafi view (nisab at the start and end of the hawl) and the majority view (the
 hawl lapses whenever the wealth falls below the nisab and restarts when it reaches it again). A record built below the
 nisab notes that the hawl lapses and a new one starts only when the wealth reaches the nisab again.
+- **Valuation and wealth dates.** Balances, rates, the nisab and the deduction window are read on `valuationDate`
+  (a hawl closed after its due date still uses the due date). When nothing at all is recorded on or before it
+  (`firstRecordedDate(state)` in ledger.js is later: e.g. onboarding with a past hawl start while the opening balances
+  are dated today), the balances as first recorded stand for the wealth on that day: `wealthDate` = the first recorded
+  date (never after asOf), while rates, nisab and windows stay at `valuationDate`. A `no_data_before_valuation` warning
+  and the record note say so, and ask the user to correct the opening balances and dates before closing the hawl.
+  Otherwise `wealthDate = valuationDate`. `buildZakatRecord` and `zakatPaidFor` use the same dates, so the saved record
+  and the payments match the page.
+- **Metal price of the due date.** `stale_price` is raised when `metalPricesUpdatedAt` is unknown or more than 7 days
+  away from `valuationDate`. For a hawl that ended on a past day (valuationDate < asOf) the warning carries
+  `valuationDate` and asks for the gram price of that day: a price entered today is not the price of the due date.
+- **Rounding remainders.** A payment toward zakat owed in another currency is converted at the payment date. It settles
+  that currency completely when the shortfall is at most one minor unit of the owed currency, or when one more minor
+  unit of the payment currency would cover it, so paying the prefilled amount never leaves 0.01 owed; a larger shortfall
+  stays owed. `computePurification` settles disposals by the same rule.
+- **Shares.** Stock and equity-fund items carry `claimIds` = `ZAKAT_SHARES_CLAIMS` (AAOIFI SS 35, IIFA 121 (13/3), Dar
+  al-Ifta fatwa 8767, IIFA 28 (4/3)) and their `sourceIds`. The note (formal Arabic) gives both views: zakat on the share
+  of the company's zakatable assets per share (SS 35 and IIFA 121), else on the income only; fatwa 8767: no zakat on the
+  principal of shares not held for trade, 2.5% of the profit (set 0% to follow it). 100% is Mizan's precaution, and 0%
+  applies when the company or fund pays the zakat itself (IIFA 28).
 
 ### 6.3 `purification.js`
 ```js
@@ -237,6 +268,10 @@ computePurification(state, asOf) → {
   remaining,              // max(0, total − paid)
 }
 ```
+Disposals settle per currency (§13.4); a disposal of what is left, converted from the other currency, settles it (the
+rounding-remainder rule of §6.2). The note for a non-compliant holding says exiting is required (in the soonest
+opportunity), its impermissible returns are given away in full, and giving away its capital gains too is the cautious
+choice.
 
 ### 6.4 `debts.js`
 ```js
@@ -285,7 +320,11 @@ dueOccurrences(rule, asOf, max = 24) → ISO[] // from rule.nextDate while <= as
 pendingRecurring(state, asOf) → [{ rule, date }]           // all due occurrences, oldest first
 upcomingRecurring(state, asOf, days = 30) → [{ rule, date, amount }]   // occurrences after asOf within N days
 materializeRecurring(rule, date) → tx data object for makeTransaction (with recurringId), not yet validated
+firstOccurrenceFrom(rule, asOf) → ISO|null   // first occurrence on or after asOf: where a rule that fell behind continues
+                                             // when the missed occurrences are skipped (not recorded)
 ```
+A rule's `interval` is an integer 1–120 (`MAX_INTERVAL`); every function returns null/[] instead of throwing on a broken
+rule (unknown frequency, invalid dates), so one bad rule never breaks the home or plan screens.
 
 ### 6.8 `risk.js`
 ```js
@@ -317,7 +356,10 @@ Rules:
   records, and recurring outflows due within 30 days: expense and charity rules only when **yearly** (monthly/weekly ones
   are already in the average), repay_out and zakat rules at any frequency (never in the average; a repay_out rule whose
   debt has a dated schedule is already counted, and the occurrences of one debt together never reserve more than its
-  outstanding). A recurring item's label is `name (frequency label)`.
+  outstanding). A recurring item's label is `name (frequency label)`. Every non-archived account with a negative balance
+  (credit card, overdraft; any bucket) is owed now: kind 'debt', label "رصيد بالسالب في {name} (سحب على المكشوف أو بطاقة
+  ائتمان)", amount = −balance in the account currency, dueDate = asOf, refId = account id. So money is never called idle
+  (or handed to the allocation plan) while a card balance is unpaid.
 - `operating`/`emergency`/`idle` resolve buckets with `activeGoalIds(state)`: money linked to an archived goal is counted
   in its own bucket again.
 - idle.amount = max(0, available − target − obligations.total); deficit = max(0, target + obligations.total − available).
@@ -358,7 +400,9 @@ warning. Reasons are short Arabic sentences (e.g. "يكمّل صندوق الط�
 ```js
 cashflowSeries(state, asOf, months = 12) → [{ month, label, income, investIncome, expenses, giving, net, savingsRate }]  // oldest first, includes current month
 categoryBreakdown(state, from, to, kind = 'expense') → [{ category, amount, pct, count }]  // desc
-netWorthSeries(state, asOf, months = 12) → [{ month, label, netWorth, cash, investments }]  // snapshots + current month computed live
+netWorthSeries(state, asOf, months = 12) → [{ month, label, netWorth, cash, investments, hasData }]  // snapshots + current month computed live
+   // hasData false for a month that ended before anything was recorded (firstRecordedDate): its 0 means "not tracked yet",
+   // so the dashboard shows no month-over-month change against it
 topExpenses(state, from, to, n = 5) → Tx[]
 periodTotals(state, from, to) → summarizeRange(...)
 makeMonthSnapshot(state, asOf) → Snapshot           // for the month of asOf
@@ -372,14 +416,24 @@ computeInsights(state, asOf, d?) → [{ id, severity: 'danger'|'warning'|'info'|
 ```
 `d` is an optional `derive()` object to reuse computations. Rules (Arabic copy, short and actionable):
 idle money (> minActionAmount) with monthly lost profit; liquidity deficit; emergency fund coverage; savings rate vs
-target (current month, after day 20 or previous month); budget overruns; zakat due/overdue/approaching (≤30 days)
-and hawl not set; missing/stale metal prices; maturities ≤ 14 days; rebalance needed; noncompliant holdings
-(danger: exiting is required, give away the impermissible returns and keep the capital); purification remaining > 0;
+target (current month, after day 20 or previous month); budget overruns; zakat: when the hawl is due one danger item
+(`zakat-due`, this hawl's remainder plus unpaid records), otherwise unpaid records of closed hawls are their own danger
+item ("عليك زكاة متبقية", never folded into the next hawl) and `zakat-soon` (≤30 days, above the nisab) shows this hawl's
+estimate only; hawl not set; missing/stale metal prices (for a hawl that ended on a past day: "محتاج سعر الذهب يوم
+الحول", the price of the due date); maturities ≤ 14 days; rebalance needed (target classes only, the worst one named;
+§6.1); `non-target` (info) when compliant classes outside the target exceed the rebalance band, action settings
+`{ section: 'investing' }`; noncompliant holdings ("غير متوافق حسب قواعد ميزان", danger: exit in the soonest
+opportunity, give away the impermissible returns and keep the capital); purification remaining > 0;
 a holding with profits and no purification percentage (`purification-pct-missing`, info, action route investments with
 `{ holdingId }`); debts overdue/due ≤ 7 days; recurring pending;
 backup reminder (lastBackupAt older than backupReminderDays, or never with ≥ 20 transactions); Ramadan
 (Hijri month 9) zakat al-fitr reminder (for yourself and everyone you support, before the Eid prayer); no transactions
 in the last 3 days (gentle nudge); positive "all good" when nothing else.
+Settings actions carry the section to open: `{ section: 'metals' }` (metal prices), `'data'` (backup), `'fx'`,
+`'investing'`. Amounts are rounded to whole units, except an amount under one unit, which keeps its minor units (so
+money still owed never reads as 0). Counts read as Arabic: 1 "يوم واحد", 2 the dual alone ("يومين", never "2 يومين"),
+3–10 plural, 11+ singular; a whole number of months covered by the emergency fund is counted the same way
+("بيغطي شهرين من 6"), a fraction stays "1.5 شهر".
 
 ### 6.13 `derive.js`
 ```js
@@ -400,7 +454,7 @@ reduce(state, action, env) → newState   // env = { uid, now, today }; never mu
 Actions (`{ type, ...payload }`):
 | type | payload | rules |
 |---|---|---|
-| `settings/update` | `{ patch }` | shallow merge; `expectedReturns`, `metalPrices` merged one level; validate ranges (pcts 0–100, emergencyMonths 0–24, payday 0–31, digits latn/arab, theme, nisabBasis, zakatCalendar, zakatJewelry); setting any metal price sets `metalPricesUpdatedAt = env.today` |
+| `settings/update` | `{ patch }` | shallow merge; `expectedReturns`, `metalPrices` merged one level; validate ranges (pcts 0–100, emergencyMonths 0–24, payday 0–31, digits latn/arab, theme, nisabBasis, zakatCalendar, zakatJewelry); setting any metal price sets `metalPricesUpdatedAt` to the date sent with the prices (the day they were read; never after `env.today`, refused otherwise), else `env.today` |
 | `meta/update` | `{ patch }` | onboarded, demo |
 | `account/add` | `{ account }` | name required |
 | `account/update` | `{ id, patch }` | id immutable |
@@ -411,10 +465,10 @@ Actions (`{ type, ...payload }`):
 | `tx/update` | `{ id, patch }` | re-validate merged tx (type may change; irrelevant fields dropped via makeTransaction) |
 | `tx/delete` | `{ id }` | |
 | `holding/add` / `holding/update` / `holding/delete` | | delete refused if referenced by txs (suggest archive) |
-| `holding/setPrice` | `{ id, price, date }` | price > 0; sets price/priceDate; upserts prices[] by date (max 120 kept) |
+| `holding/setPrice` | `{ id, price, date }` | 0 < price ≤ MAX_MINOR; sets price/priceDate; upserts prices[] by date (newest `MAX_PRICE_HISTORY` = 120 kept) |
 | `budget/set` | `{ month: 'default'|'YYYY-MM', categoryId, amount: minor|null }` | null deletes |
 | `budget/copy` | `{ from, to }` | copies a month's overrides |
-| `recurring/add` / `recurring/update` / `recurring/delete` | | template validated like a tx |
+| `recurring/add` / `recurring/update` / `recurring/delete` | | template validated like a tx; `interval` an integer 1–120 (`MAX_INTERVAL`) |
 | `recurring/post` | `{ id, date, amount? }` | adds tx from template (recurringId), sets nextDate = nextOccurrence(date) |
 | `recurring/skip` | `{ id }` | advances nextDate |
 | `goal/add` / `goal/update` / `goal/delete` | | delete clears goalId on accounts/holdings |
@@ -423,14 +477,21 @@ Actions (`{ type, ...payload }`):
 | `zakat/closeHawl` | `{ record }` | push makeZakatRecord(record); set settings.hawlStartDate = record.hawlEnd |
 | `zakat/deleteRecord` | `{ id }` | |
 | `snapshot/upsert` | `{ snapshot }` | by month |
-| `state/replace` | `{ state }` | migrate + validateState; throw ValidationError listing the first errors |
+| `state/replace` | `{ state }` | `loadableState` (migrate + validateState, repairing out-of-range values); throw ValidationError listing the first errors |
 | `state/reset` | `{}` | createEmptyState |
 
 Entity input is validated, never silently coerced: a field that is present must be valid (account `openingBalance` integer,
 `type`/enums known, dates ISO, pcts 0–100, holding quantities/costs/prices finite and >= 0, goal `targetAmount` integer,
 debt `kind`/dates, zakat record figures integers >= 0 and rate 0–100, no duplicate `hawlEnd`); absent fields take defaults.
-Amounts above 1e13 minor units (quantities above 1e12) are refused so sums never lose precision. `settings/update` accepts
-only keys of `DEFAULT_SETTINGS`, with type checks (booleans, currency string, customAllocation 0–100 summing to 100, ...).
+Amounts above 1e13 minor units (`MAX_MINOR`; quantities above 1e12) are refused so sums never lose precision, budgets
+included. `settings/update` accepts only keys of `DEFAULT_SETTINGS`, with type checks (booleans, currency string,
+customAllocation 0–100 summing to 100, ...).
+Caps (so that no db item nears the 255 KB item limit of §14.2, and a state the reducer accepted always loads): names,
+person, institution, icon and color ≤ 120 characters (`MAX_NAME_LENGTH`), notes ≤ 2,000 (`MAX_NOTE_LENGTH`), at most 20
+tags of ≤ 120; a holding's `price` and every `prices[]` point valid (ISO date, 0 < price ≤ MAX_MINOR), the history
+capped at `MAX_PRICE_HISTORY` points (newest kept); a recurring `interval` 1–120. Stored or imported data with values out
+of these ranges is repaired on load (`repairState`: the bad value is dropped or clamped, money already recorded is never
+touched) instead of making the whole file unusable (§7.2, §8 `parseBackup`).
 Ledger consistency: after `tx/add` (sell, repay), `tx/update`, `tx/delete`, `holding/update` and `debt/update` the whole ledger is
 re-checked (`ledgerViolations` in schema.js): no holding may be sold beyond what is held (replayed chronologically, buys before
 sells within a day) and no debt may be repaid beyond what is owed. Only NEW violations are refused, so already inconsistent
@@ -443,17 +504,33 @@ debt exists and direction matches; repayments ≤ outstanding (+ the tx itself w
 
 ### 7.2 `store.js`
 ```js
-createStore({ storage, env? }) → {
-  init(): Promise<state>,       // load → migrate → (empty state if none); then maintenance: post due recurring rules with autoPost
-                                //   (up to today), upsert this month's snapshot, daily auto-backup via storage.saveBackup
+createStore({ storage, env?, saveDelayMs? }) → {
+  init(): Promise<state>,       // load → loadableState → (empty state if none); then maintenance: post due recurring rules with
+                                //   autoPost (rules) below, upsert this month's snapshot (in the base currency), daily auto-backup
   getState(), dispatch(action) → state (throws ValidationError), subscribe(fn(state, action)) → unsubscribe,
-  undo() → boolean, canUndo(), flush(): Promise, status(): { kind, saving, lastSavedAt, error },
-  onStatus(fn) → unsubscribe, storage,
+  undo() → boolean, canUndo(), flush(): Promise<boolean>, status(): { kind, saving, lastSavedAt, error, readOnly, stale,
+  warning, autoPost }, onStatus(fn) → unsubscribe, storage,
 }
 ```
 env defaults: `{ uid, now: () => new Date().toISOString(), today: () => todayISO() }` (functions, called per action).
 Saves are debounced (400 ms) and serialized; on failure keep the state in memory, set `error` (Arabic) and retry on the
-next dispatch. Undo stack: 30 states.
+next dispatch (a transient failure also retries by itself, backoff 1 s × 2ⁿ up to 30 s). Undo stack: 30 states.
+- **Repair on load.** Stored data goes through `loadableState` (schema.js): values out of the reducer's ranges (§7.1) are
+  repaired. The data as stored is kept first as a 'corrupt' backup, the repaired state is saved over it, and
+  `status().warning` tells the user (MSG_REPAIRED).
+- **Auto-post.** At start-up, autoPost rules are posted up to today only when their oldest pending occurrence is at most
+  31 days old (`AUTO_POST_WINDOW_DAYS`). A rule further behind (a past start date, or the app not opened for a long time)
+  posts nothing and is reported as held, so missed months are never recorded without the user deciding.
+  `status().autoPost` = `{ posted: [{ ruleId, name, date }], held: [{ ruleId, name, count, from, to }], message }` (Arabic
+  notice) or null; one `undo()` takes all start-up postings back; more than 3 postings are preceded by a
+  'before-autopost' backup. The UI shows the message once with an undo action, and for held rules offers to post them
+  (`recurring/post`) or to start from the next date (`recurring/update` with `nextDate = firstOccurrenceFrom(rule, today)`).
+- **Compare-and-swap.** After a save the store keeps the `savedAt` that `storage.save()` resolved with (re-reading could
+  return another device's newer save as its own). When `lastSavedAt()` cannot be read, nothing is written (never a save
+  without the check) and the save is retried later. A `conflict` error from `save()` marks the store stale once (reload
+  UI), not a generic error on every save. A revoked permission or an ended session (`readOnly` / `sessionExpired` errors)
+  makes the store read-only with that Arabic message; `reload()` then just retries the save, keeping the in-memory
+  changes. `flush()` resolves true only when the current state is stored (the inbox writes its final statuses only then).
 Data safety (the store never writes over data it could not read or that changed under it):
 - A failed initial load (retried `loadRetries` times for non-corrupt errors), corrupt/invalid stored data, or a degraded storage
   (`storage.degraded`) makes the store read-only (`status().readOnly`): edits stay in memory but nothing is written. `dispatch`
@@ -488,7 +565,8 @@ Data safety (the store never writes over data it could not read or that changed 
   `unlinkDataFile()`, `linkedFileInfo() → { linked, name, permission }`, `ensurePermission()`, `writeLinkedFile(text)`,
   `openDataFile() → text`. Handle stored in IndexedDB. Everything degrades gracefully when unsupported.
 - `backup.js`: `serializeBackup(state, now) → string` (wrapper `{ app: 'mizan', format: 1, exportedAt, schemaVersion,
-  state }`), `parseBackup(text) → { ok, state, warnings } | { ok: false, error }` (accepts wrapper, raw state, or an
+  state }`), `parseBackup(text) → { ok, state, warnings } | { ok: false, error }` (uses `loadableState`: out-of-range values
+  are repaired as on load (§7.2) and each repair is listed in `warnings`, in Arabic; accepts wrapper, raw state, or an
   encrypted wrapper → `{ ok: false, encrypted: true }`), `encryptBackup(text, password)` / `decryptBackup(text, password)`
   (WebCrypto PBKDF2-SHA256 600000 iterations + AES-GCM, password >= 8 chars, NFKC + Arabic digit normalization and an
   authenticated header for `pwNorm: 1` files; older files still decrypt; max 2,000,000 iterations on decrypt; works in Node 22 via globalThis.crypto), `transactionsToCSV(state, txs?) → string`
@@ -575,13 +653,18 @@ next step. Never show raw ids or English to the user.
 - Never recommend or model fixed guaranteed interest (conventional certificates/deposits, T-bills, bonds, conventional
   money-market funds), margin, short selling, derivatives, deferred gold/currency exchange, prize-linked products, or
   companies with impermissible core business. Recommended vehicles are the `ASSET_CLASSES` keys with status 'compliant'.
+  Where Dar al-Ifta differs (fatwa 5075 on the margin-financing contract described in its question; fatwas 820, 4001 and
+  5018 on wrought gold sold on deferred payment or online), Mizan keeps these rules and the copy states both views.
 - Profit-sharing returns are always called "متوقع" (expected), never guaranteed.
 - Zakat: nisab = 85 g of 24K gold (default) or 595 g silver; rate 2.5% per Hijri year (2.577% when the user chooses the
   Gregorian year); all cash and cash-like holdings are zakatable, except riba interest and impermissible profit waiting
   to be given away (not owned: deducted from the base, always); trade/investment gold & silver at market value;
   personal jewelry per the user's madhhab setting (default: exempt, majority view); stocks/funds by `zakatablePct`
   (default 100% as a precaution; for long-term holdings the user may lower it to the company's zakatable-asset ratio,
-  IIFA resolutions 28 (3/4) and 120 (3/13); 0% when the company or fund pays the zakat itself); a business share by its
+  IIFA resolutions 28 (4/3) and 121 (13/3) (a footnote on the Academy's page for 28 points to a resolution 120 (13/3) on
+  the same subject; the page Mizan verified is numbered 121) and AAOIFI SS 35 4/2/4; Dar al-Ifta fatwa 8767 levies zakat
+  on non-trade shares on the profit only, and the learn screen states both views; 0% when the company or fund pays the
+  zakat itself); a business share by its
   zakatable assets only (cash, stock at market value, collectible receivables, minus its near debts; no zakat on
   equipment and premises); real estate bought with the intent to trade (resell for profit) at market value (100%) even
   before it is offered for sale, personal-use/rental real estate 0% (rent saved is already cash); collectible
@@ -589,10 +672,18 @@ next step. Never show raw ids or English to the user.
   deducted (setting); zakat is due only if net ≥ nisab on the hawl date; a hawl that ends below the nisab lapses and a
   new one starts when the wealth reaches the nisab again.
 - Riba interest received is not income: it is tracked separately (`dispose` category) and must be given away to
-  public-benefit causes without intending reward; purification of stock income by `purificationPct`.
+  public-benefit causes without intending reward; purification of stock income by `purificationPct` (dividends × ratio),
+  a simpler method than AAOIFI SS 21 3/4/6/4 (the company's prohibited income per share × the shares held at the end of
+  the financial period, distributed or not), labelled as such in the UI; SS 21 says nothing on capital gains, so
+  `purifyCapitalGains` stays optional, and the copy states no scholars' positions on it.
 - Debts: documented (Al-Baqarah 2:282); qard hasan has no increase; murabaha/installment purchases are fine at a fixed
   sale price with no late-payment interest.
-- Always show `SHARIA_DISCLAIMER` where rulings are explained, and the Egypt Dar al-Ifta note in the learn guide.
+- Always show `SHARIA_DISCLAIMER` where rulings are explained, and `EGYPT_IFTA_NOTE` in the learn guide. The note calls
+  bank interest and certificates a known difference of opinion among contemporary scholars without attributing or
+  describing any position (no page verified), and says that Dar al-Ifta differs from Mizan's choice on the
+  margin-financing contract in fatwa 5075's question and on wrought gold.
+- The 2.5% rate is backed for shares by Dar al-Ifta fatwa 8767 and IIFA 28 ("ربع العشر"); the 85 g / 595 g nisab has no
+  verified claim yet and is a Mizan rule.
 
 ## 12. Demo data (for demo.js and tests)
 Today 2026-12-09. Payday 1. Accounts: كاش (3,500), حساب جاري بنك مصر (opening ~35,000), فودافون كاش (1,200),
@@ -721,8 +812,10 @@ INDICATIVE_FX = { SAR: 14.33, asOf: '2026-12-07' } // NBE ~14.28 buy / 14.38 sel
 - New actions: `fx/setRate { currency, rate, date }` (upsert; currency ≠ 'EGP' and in `CURRENCY_CODES`; 0 < rate < 1,000,000;
   valid ISO date) and `fx/deleteRate { currency, date }`; `settings/setBaseCurrency { currency }` converts the budgets and the
   base-denominated settings at the current rate (budgets and estimates rounded to whole units, `minActionAmount` to tens of
-  units with a floor of 10 units, `roundingStep` to whole units with a floor of 1 unit). `settings/update` rejects `currency`
-  and `fxRates` (use the dedicated actions).
+  units with a floor of 10 units, `roundingStep` to whole units with a floor of 1 unit). Switching back is lossless:
+  `meta.baseSwitch` keeps the values from before the last switch and what they became, so switching back restores every
+  value the user did not change since (no drift from rounding twice); values changed in between are converted again.
+  `settings/update` rejects `currency` and `fxRates` (use the dedicated actions).
 
 ### 13.6 Formatting and UI kit
 - `formatMoney(minor, { currency })`: `currency` may be `false` (number only), `true` (= 'EGP', old behaviour) or a code
@@ -761,68 +854,105 @@ and Claude itself (in any chat) can read the numbers and queue entries. Outside 
   carries a plain `#name`); route params live in memory (`#/route?k=v` is still accepted when read). The File System Access
   "linked file" feature is hidden.
 
-### 14.2 `src/data/dbstorage.js` — the `db` Storage adapter
-`openDbStorage({ db, uid, deviceId, now? }) → Promise<Storage>` with `kind: 'claude'`, implementing the full Storage interface of
-§8 (`load, lastSavedAt, save, saveBackup, saveRawBackup, listBackups, loadBackup, loadRawBackup, deleteBackup, clear,
-requestPersistence, onExternalSave, degraded:false, fallbackReason:null`) so `createStore` works unchanged.
+### 14.2 `src/data/dbstorage.js` — the `db` Storage adapter (layout format 2)
+`openDbStorage({ db, uid, deviceId, now?, ...tuning }) → Promise<Storage>` with `kind: 'claude'` and `deviceId`, implementing
+the full Storage interface of §8 (`load, lastSavedAt, save, saveBackup, saveRawBackup, listBackups, loadBackup,
+loadRawBackup, deleteBackup, clear, requestPersistence, onExternalSave, degraded: false, fallbackReason: null`) so
+`createStore` works unchanged. It resolves at once (nothing is read). A missing `db`, or a `uid` that is not one path
+segment, rejects with an Arabic `{ setup: true }` error (the app then stores on the device).
 Layout (all paths under `P = 'data/users/' + uid`; segment parity per the db grammar):
-- `P/profile` (doc) → `{ app: 'mizan', format: 1, schemaVersion, meta, settings, budgets, savedAt, writer, docs }` where
-  `docs` maps every data doc id to the `savedAt` of its last write (`{ accounts: '…', 'tx:2026-12': '…', … }`).
-- `P/accounts`, `P/categories`, `P/holdings`, `P/recurring`, `P/goals`, `P/debts`, `P/zakatRecords`, `P/snapshots` (docs) →
-  `{ items: [...], savedAt, writer }` (`fxRates` live in `settings`).
-- Transactions: collection `P/lists/tx`, one doc per month of `tx.date`: id `YYYY-MM` → `{ month, items: Tx[] (sorted by date,
-  createdAt), savedAt, writer }`. A month whose serialized doc would exceed 200,000 bytes is split into `YYYY-MM`, `YYYY-MM_2`,
-  `YYYY-MM_3`… (readers merge every doc whose id starts with the month). Empty months are deleted.
-- `writer` is the device id; `savedAt` is the ISO time of the save that wrote the doc.
+- `P/profile` (doc) → `{ app: 'mizan', format: 2, schemaVersion, meta, settings, extra?, savedAt, writer, session, parent,
+  docs }`. `docs` maps each **part** to the id of the doc that holds its current version; `parent` is the profile the save
+  was planned from; `extra` keeps unknown top-level state keys. `fxRates` live in `settings`.
+- Parts: each entity list (`accounts`, `categories`, `holdings`, `recurring`, `goals`, `debts`, `zakatRecords`, `snapshots`),
+  `budgets` (items `{ key, amounts }`) and the transactions of each month (`tx:YYYY-MM`). A part larger than
+  `DOC_MAX_BYTES` (200,000 bytes) is split (`accounts_2`, `tx:2026-12_2`, …).
+- `P/lists/data/<id>` → `{ part, items, savedAt, writer }` (+ `month` for transaction parts). Every version gets a new id
+  `<part, ':' written as '-'>.<session>-<seq>`.
+- `writer` is the device id (at most 64 characters), `session` a random id per page load, `savedAt` the ISO time of the save.
+- Backups live in the db too (local browser storage is unreliable inside Claude): collection `P/lists/backups`; meta doc
+  `<id>` `{ kind: 'meta', createdAt, reason, size, day?, chunks }` and chunk docs `<id>.0`, `<id>.1`… `{ kind: 'chunk', part,
+  text }`, each holding at most 200,000 characters of the backup JSON. While a backup is written or deleted, `<id>` holds a
+  `{ kind: 'pending', … }` marker instead, so `listBackups()` (meta docs only, `where('kind', '==', 'meta')`) never lists
+  half a backup; another device's unfinished backup is removed after a day. Quotas per reason: `auto`, `before-replace`,
+  `before-reset`, `corrupt` and `before-claude` 2 each, any other reason 3 (oldest deleted with their chunks).
+  `saveRawBackup` stores raw text the same way.
 Rules:
-- **load()**: read `P/profile`. Missing with `metadata.fromCache === false` → `null` (first run). Missing but `fromCache` true, or
-  any read error → throw a transient error (never report "nothing stored" unless the server said so). Then read the 8 entity docs
-  and `P/lists/tx` (one collection `get()`), and assemble the state object (top-level keys exactly as §4). Consistency: if a doc
-  is newer than `profile.docs` records (another device is mid-save), wait ~400 ms and re-read (up to 5 tries), then use what was
-  read. A doc whose body is not the expected shape throws `{ corrupt: true, rawJson }` with the raw text.
-- **save(state)**: serialize each doc; compare with the JSON last loaded/written for that doc and write only the changed ones
-  (`set`), one at a time, awaiting each; delete docs that no longer have data; write `P/profile` LAST (with the new `docs` map and
-  `savedAt`). Resolve with `savedAt`. Any rejection maps to an Arabic Error (`quota_exceeded` → "مساحة بيانات ميزان في Claude
-  اتملت…", `revoked`/`not_granted` → read-only message, `invalid_argument` on size → split or a clear message). Never write
-  during `load()`, from a snapshot callback, or with unchanged content.
-- **lastSavedAt()**: one `get()` of `P/profile` → `savedAt` (null if missing). Cheap: the store calls it before every save.
-- **onExternalSave(fn)**: ONE `onSnapshot` on `P/profile`; a delivery with `hasPendingWrites === false` and a `savedAt` different
-  from the last one this adapter loaded or wrote calls `fn({ savedAt })` (debounced 300 ms). Returns unsubscribe. The store
-  already adopts external saves when it has no local changes and marks itself stale otherwise (§7.2).
-- **Backups** live in the db too (local browser storage is unreliable inside Claude): collection `P/lists/backups`; meta doc `<id>`
-  `{ createdAt, reason, size, day?, chunks }` + chunk docs `<id>.0`, `<id>.1`… each holding ≤ 200,000 chars of the backup JSON
-  string (`{ part, text }`). Quotas per reason: `auto` 2, `before-replace` 2, `before-reset` 2, `corrupt` 2, any other 3 (oldest
-  deleted with their chunks). `saveRawBackup` stores the raw text the same way. `listBackups()` reads only meta docs
-  (`where('kind', '==', 'meta')`).
-- **clear()** deletes the profile, entity docs, tx docs and backups of this uid only. `requestPersistence()` → true.
-- 10 s loading rule: `openDbStorage` resolves at once; `load()` rejects after 15 s without a server answer (transient), so the
-  store goes read-only with a retry banner instead of hanging. Never reload the page to recover.
+- **save(state)** is copy-on-write, one write at a time (each awaited): (1) every changed part is written under a new id (a
+  doc that a profile points to is never overwritten); (2) compare-and-swap: the stored profile is read, and the save is
+  refused with a `conflict` error unless it is still the one the save planned from; (3) `P/profile` is written with the
+  new `docs` map. That single write switches every reader to the new version: readers never see a mix of two saves, and a
+  save interrupted half-way leaves the previous state intact. The profile is read back after a short delay; if another
+  device's profile replaced ours, the save reports a conflict instead of success. A save whose new docs are older than 5
+  minutes (`MAX_SAVE_MS`) does not commit. Resolves with `savedAt`. Unchanged content is never written, and nothing is
+  written during `load()` or from a snapshot callback.
+- **Garbage collection.** Versions that no profile points to are deleted later, a few at a time, after a grace period (10
+  minutes; 1 minute for versions no running save can commit any more), so readers and concurrent writers that still use
+  them are not disturbed.
+- **load()**: read `P/profile`. Missing with `metadata.fromCache === false` → `null` (first run). Missing but from a cache, or
+  any read error → a transient error (never "nothing stored" unless the server said so). Then read the parts the profile
+  points to and assemble the state (top-level keys exactly as §4). A profile that points to docs not visible yet (a stale
+  cache, or a profile read just before a newer commit) is re-read after ~400 ms, up to 5 times; then a transient error
+  (cache) or `{ corrupt: true, rawJson }`. A part whose body is not the expected shape is corrupt. Data stored in format 1
+  (one doc per entity under `P/`, transactions in `P/lists/tx/YYYY-MM`) is still read, and the next save rewrites it in
+  format 2.
+- **Time limits.** `load()` rejects after 15 s without a server answer (transient), so the store goes read-only with a retry
+  banner instead of hanging; every other db call is time-boxed at 15 s (`OP_TIMEOUT_MS`). Never reload the page to recover.
+- **Errors** map to Arabic Errors with flags (`mapDbError`): `quota_exceeded` → `quota` (the adapter first frees space:
+  unreferenced versions, then the oldest backup), `revoked`/`not_granted`/`permission_denied`/`unauthenticated` →
+  `readOnly`, `session_expired` → `readOnly` + `sessionExpired`, `resource_exhausted`/`rate_limited`/`unavailable` →
+  `transient`, `invalid_argument` about size → `tooLarge`. One item larger than the 256 KiB body limit
+  (`BODY_LIMIT_BYTES`) cannot be split and is refused (`itemTooBig` message); the reducer caps of §7.1 keep items far below.
+- **lastSavedAt()**: one `get()` of `P/profile` → `savedAt` (null only when the server confirms there is no profile).
+- **onExternalSave(fn)**: ONE `onSnapshot` on `P/profile`. Deliveries with `hasPendingWrites` or `fromCache` are ignored, and
+  so are this session's own writes (however late), the profile already loaded and versions older than it; another
+  device's save calls `fn({ savedAt })` (debounced 300 ms). Returns unsubscribe. The store adopts external saves when it
+  has no local changes and marks itself stale otherwise (§7.2).
+- **clear()** deletes the profile, the data docs and the backups of this uid only. `requestPersistence()` → true.
 - Tests use `tests/unit/_fakedb.js`: an in-memory implementation of the db surface used (`doc/collection/get/set/update/delete/
   where/orderBy/limit/onSnapshot`, frozen snapshots with `exists`, `data()`, `metadata { fromCache, hasPendingWrites }`, path
-  parity checks, 256 KiB body limit, error injection, a `fromCache` mode). Cover: first run, round trip of the demo state,
-  diff saves (only changed docs written), month chunking and merge, deletes, external save detection (and echo suppression),
-  mid-save consistency retry, corrupt doc, quota error mapping, backups with chunks and quotas, clear().
+  parity checks, the 256 KiB body limit, error injection, a `fromCache` mode).
 
 ### 14.3 Claude in chat: summary + inbox (`src/claude/summary.js`, `src/claude/inbox.js`)
 - **Summary doc** `P/summary`: the page writes a compact, human-readable snapshot of what it computed, so Claude in any chat answers
   with the app's own numbers: `{ updatedAt, today, baseCurrency, fx, netWorth, accounts: [{ id, name, type, currency, balance,
   balanceBase }], month: { key, income, expenses, net, savingsRatePct, topCategories: [{ id, name, amount }] }, budgets: [...],
   liquidity: { available, target, idle, deficit, emergency: { current, target, coverageMonths } }, zakat: { status, due,
-  remaining, hawlEnd, nisab }, purification: { remaining }, goals: [{ id, name, current, target, pct, targetDate }], debts: [...],
-  upcoming: [...next 30 days], insights: [{ severity, title }] (top 5), categories: [{ id, name, kind }], holdings: [{ id, name,
-  assetClass, currency, value }] }` (amounts in minor units, each with its currency). `buildClaudeSummary(state, d, today)` is pure
-  (tested); the app writes it debounced (5 s) only when its JSON changed, never more than once a minute.
-- **Inbox** collection `P/lists/inbox`: Claude (from a chat) adds one doc per request: `{ id, createdAt, source: 'claude', note,
-  status: 'pending', action: { type, payload } }` where `action` is a reducer action (§7.1) from this whitelist: `tx/add`,
-  `tx/update`, `tx/delete`, `account/add`, `account/update`, `holding/add`, `holding/update`, `holding/setPrice`, `goal/add`,
-  `goal/update`, `debt/add`, `debt/update`, `recurring/add`, `recurring/update`, `budget/set`, `settings/update` (only
-  `metalPrices`, `metalPricesUpdatedAt`) and the currency actions of §13 (`fx/setRate`) — use the reducer's real action names.
-  `createInboxProcessor({ db, uid, store, toast })`: subscribes to `P/lists/inbox` where `status == 'pending'`; when the store is
-  writable and initialized it dispatches each pending action in `createdAt` order through `store.dispatch` (full validation),
-  then updates that doc to `status: 'applied'|'rejected'`, `error` (Arabic, from ValidationError), `appliedAt`, `resultId` (id
-  of the created entity when any). Never applies an action twice (marks the doc first in memory by id; skips ids already handled
-  this session). Applied/rejected docs older than 30 days are deleted (at most 20 per run). The app shows one toast
-  "سجّلت N عمليات من Claude" with an undo action for the batch and lists them in Settings → "ميزان مع Claude".
+  remaining, hawlEnd, nisab, dueByCurrency, currentByCurrency, unpaidRecordsTotal, unpaidRecords }, purification:
+  { remaining }, goals: [{ id, name, current, target, pct, targetDate }], debts: [...], upcoming: [...next 30 days],
+  insights: [{ severity, title }] (top 5), categories: [{ id, name, kind }], holdings: [{ id, name, assetClass, currency,
+  value }] }` (amounts in minor units, each with its currency; `unpaidRecords` = saved hawls with zakat still owed).
+  `buildClaudeSummary(state, d, today)` is pure (tested); the app writes it debounced (5 s) only when its JSON changed,
+  never more than once a minute.
+- **Inbox** collection `P/lists/inbox`: Claude (from a chat) adds one doc per request: `{ createdAt, source: 'claude', note,
+  status: 'pending', action: { type, payload } }` where `action` is a reducer action (§7.1) from this whitelist
+  (`INBOX_ACTIONS`): `tx/add`, `tx/update`, `tx/delete`, `account/add`, `account/update`, `holding/add`, `holding/update`,
+  `holding/setPrice`, `goal/add`, `goal/update`, `debt/add`, `debt/update`, `recurring/add`, `recurring/update`,
+  `budget/set`, `settings/update` (only `metalPrices` and `metalPricesUpdatedAt`) and `fx/setRate` (§13.5); the payload is
+  dispatched as `{ ...payload, type }`. Size limits per request (`INBOX_LIMITS`): JSON ≤ 16 KiB, every text ≤ 500
+  characters, every list ≤ 120 items; a larger request is rejected with an Arabic reason.
+- `createInboxProcessor({ db, uid, store, onApplied?, deviceId?, now?, retryDelayMs?, maxRetryDelayMs?, claimTtlMs?,
+  saveBackup?, listBackups? }) → { start(), stop(), processNow() → Promise<{ applied, rejected }>, handled() }`. The db has
+  no transactions, so every step is ordered to stay safe when it is interrupted or races another device. Statuses:
+  `pending` → `claimed` `{ claimedBy, claimedAt, claimToken }` → `applied` | `rejected` (final, written once). A batch (at
+  most 20 requests, below the store's 30-state undo stack): read each request from the server (never a cached copy) →
+  claim it → read it back (claim and content still ours) → dispatch the batch synchronously in `createdAt` order through
+  `store.dispatch` (full validation; contiguous on the undo stack) → `store.flush()` → only when that save worked, write
+  the final statuses (`status`, `error` (Arabic, from ValidationError), `appliedAt`, `resultId` of a created entity),
+  retried with backoff until they land. A claim older than 2 minutes (`INBOX_CLAIM_TTL_MS`) may be taken over.
+  Transactions a request creates or updates carry the visible tag `claude:<docId>:<hash>` (a hash of `createdAt` and the
+  action), so a later session or another device finds the change in the saved state and only writes the status: a request
+  is never applied twice.
+- Safety limits per local calendar day (counted from the applied requests of every device and from this processor's own
+  work): at most 5 deletions and 100 changes in all (`INBOX_DAILY_LIMITS`); a request over a limit is rejected with an Arabic
+  reason. Before the day's first request that changes or deletes recorded data (`INBOX_DESTRUCTIVE`), the state is copied
+  to a 'before-claude' backup; when that backup fails, the request is not applied. Applied/rejected docs older than 30 days
+  are deleted (at most 20 per run).
+- `onApplied({ applied, rejected, recovered, dispatched, before, after, undoable, undo() })` is called once per saved batch
+  (there is no toast option): the app shows one toast "سجّلت N عمليات من Claude" with an undo action for the batch
+  (`undo()` works only while the store state is still `after`) and lists the requests in Settings → "ميزان مع Claude".
+  `recovered` requests were already in the state (an earlier session, another device, or a batch whose save failed) and
+  have no undo entry.
 - `docs/claude-guide.md` explains to Claude (and the user) how to find the artifact, get the uid (`db_whoami`), read `P/summary`
   first, read raw docs for detail, and queue inbox actions with exact payload shapes, minor units, ISO dates and real ids.
   A copy is written by Claude after publishing to the shared doc `guide/claude`.
@@ -866,9 +996,11 @@ Hidden when `sample` resolves null or a call rejects `not_granted`/`sampling_dis
 ### 15.0 Principles (all §15 code and copy)
 - **Provenance on every item.** Each advice item, guide tip, policy section and calculation result carries
   `provenance` ∈ `'source'|'data'|'mizan_default'|'mizan_rule'|'mizan_guidance'`, `sourceIds: string[]` and `claimIds: string[]`
-  (verified ids only; both `[]` in this release), and, where relevant, `defaultsUsed` (keys of `INVEST_DEFAULTS`) and
+  (verified ids only, from `CLAIMS` in 15.1; `[]` when no verified claim backs the item), and, where relevant,
+  `defaultsUsed` (keys of `INVEST_DEFAULTS`) and
   `settingsUsed` (keys of `settings`). Meaning, and the UI chip text (`PROVENANCE_LABELS`, 15.2):
-  - `source`: backed by a verified claim, shown with the source name and a link. **Unused in this release.**
+  - `source`: backed by verified claims whose quotes support all of it, shown with the source name and a link (advice
+    items get their claims from `ADVICE_CLAIMS` in `src/core/adviceSources.js`, which maps every advice rule).
   - `data`: a number calculated from the user's records. Chip "محسوبة من بياناتك".
   - `mizan_default`: a threshold or limit Mizan picked (`INVEST_DEFAULTS`, `HORIZONS`, model portfolios, or a setting's
     default value). Chip "افتراض من ميزان".
@@ -908,8 +1040,9 @@ Hidden when `sample` resolves null or a call rejects `not_granted`/`sampling_dis
     debt "does not exceed" 30% of its market capitalization, whose interest-bearing deposits do not exceed 30%, and whose
     prohibited income does not exceed 5% of its total income. Copy may attribute these numbers to SS 21 only when it
     cites that claim: a value equal to the limit passes, and the denominator is market capitalization. Where the
-    thresholds are explained, also say that IIFA Resolution 63 starts from the same prohibition with no tolerance (the
-    stricter view), that Dar al-Ifta fatwa 3397 sets no ratios, and that MSCI uses other denominators. The screen tool's
+    thresholds are explained, also say that IIFA Resolution 63's text starts from the same prohibition and sets no
+    tolerance (the stricter view; its footnote [2] points to resolutions 77 (8/8) and 87 (9/4), which were not
+    reviewed), that Dar al-Ifta fatwa 3397 sets no ratios, and that MSCI uses other denominators. The screen tool's
     values stay Mizan defaults (`INVEST_DEFAULTS.screen`, provenance `mizan_default`), editable in the tool. The English
     text was verified; the Arabic original was not reachable.
   - The 10% single-company limit is a Mizan default. FINRA only reports that "some experts recommend" no more than 10%
@@ -920,32 +1053,41 @@ Hidden when `sample` resolves null or a call rejects `not_granted`/`sampling_dis
     Mizan's setting and how to change it. Never reproduce FINRA's interest-bearing account wording: give the principle
     only (liquid, no investment risk).
   - Never state a position of Dar al-Ifta (or any body) on bank certificates or bank interest: no such page was verified.
+    Do not describe the scholars' positions either; say only that there is a known difference of opinion.
   - Sah (Saudi savings sukuk): say only what the Ministry of Finance pages say (`local:sah-launch-gov-savings-sukuk`,
     `local:sah-ijara-structure-2025`): a Sharia-compliant savings product for individuals, issued monthly in riyals by an
     announced calendar, available through the digital channels of several financial institutions, and in the ijara
-    form from the March 2025 round. Never give a rate, term, minimum, maximum or eligibility rule. Say instead that the
-    return can change from one issue to the next.
+    form from the March 2025 round. Describe these as dated announcements (the 2024 launch; the ijara form from the
+    March 2025 round, announced in February 2025), and tell the user to check that issues continue. Never give a rate,
+    term, minimum, maximum or eligibility rule. Say instead that the return can change from one issue to the next.
   - Never say that sovereign sukuk are available to Egyptian retail investors (no page verified).
   - EGX33 is not mentioned (its check failed). An index methodology (MSCI) may be cited only as an index methodology,
     never as a fatwa. A regulator's warning stays a warning, and a provider's view (Vanguard) stays a provider's view.
   - The rebalance band is a Mizan default. No opened source gives a band for individual investors: FINRA gives no band
-    and suggests a yearly review, and Vanguard's threshold research is about target-date funds that are monitored daily.
-    Never attribute the band to either.
+    and suggests a yearly review, and Vanguard's threshold research is about target-date funds that are monitored daily,
+    and its result is for a 60/40 portfolio. Never attribute the band to either.
   - No opened page requires a *written* investment plan. The policy card is Mizan's aid. Cite
-    `portfolio:finra-vanguard-written-plan` only for goals, allocation, costs and discipline.
+    `portfolio:finra-vanguard-written-plan` only for goals, allocation, costs and discipline. The id is historical: its
+    only source is Vanguard, and start-investing cites it as context only.
   - FINRA's interest examples (a credit-card rate, interest-bearing accounts) are never shown.
-  - Dar al-Ifta fatwas that differ from §11 are reported neutrally next to the rule Mizan keeps: fatwa 5075 (margin
-    financing contract), and 820, 4001 and 5018 (wrought gold on deferred payment or bought online). Copy names the view
-    Mizan applies and why, and tells the user to ask a scholar they trust.
+  - Dar al-Ifta fatwas that differ from §11 are reported neutrally next to the rule Mizan keeps: fatwa 5075 (the
+    margin-financing contract described in its question), and 820, 4001 and 5018 (wrought gold on deferred payment or
+    bought online). Copy names the view Mizan applies and why, and tells the user to ask a scholar they trust.
+  - IIFA 63 forbids currency trades with deferred delivery and allows spot trades under the known sarf conditions;
+    currency rules cite 63, because IIFA 84 covers gold and silver.
   - Purification: SS 21 3/4/6/4 computes the prohibited income per share times the shares held at the end of the
     financial period, distributed or not. Mizan's calculator (dividends times a ratio) is a simpler method and is
-    labelled as such. SS 21 says nothing on capital gains, so `purifyCapitalGains` stays optional.
+    labelled as such. SS 21 says nothing on capital gains, so `purifyCapitalGains` stays optional. Copy states no
+    scholars' positions on capital gains (none verified).
   - Zakat on shares: AAOIFI SS 35 4/2/4 and IIFA 121 (zakatable assets per share) differ from Dar al-Ifta fatwa 8767
-    (profit only, for shares not held for trade). State both.
+    (profit only, for shares not held for trade). State both (a footnote on the Academy's page for 28 names a resolution
+    120 (13/3) on the same subject; the verified page is numbered 121). `ZAKAT_SHARES_CLAIMS` (zakat.js) carries the four
+    claims; IIFA 28 (4/3) backs the 0% for a company or fund that pays the zakat itself.
 - **Sharia (§11 applies in full).** Never recommend a non-compliant class (only compliant classes, as in
   `targetAllocation`). Returns are always "متوقع" (expected) and never "مضمون" (guaranteed). Advice is never a fatwa, and
-  where scholars differ, both views are stated fairly ("فيه رأيين…"). Never recommend a specific company, fund, bank or
-  product. Explain the method and let the user apply it.
+  where verified sources differ, both views are stated fairly; where no verified page states the views, copy says only
+  that scholars differ. Never recommend a specific company, fund, bank or product. Explain the method and let the user
+  apply it.
 - **Money and purity.** Domain amounts are integer minor units in the **base currency**: read `valueBase ?? value` and
   convert stocks at `asOf` (§13). Exception: purification amounts stay in the currency they were earned in (§13.4).
   Percentages are plain numbers. Domain code is pure, takes an explicit `asOf` and never calls `Date`. Amounts in Arabic
@@ -1439,7 +1581,7 @@ investReadiness(state, asOf, d) → { ready, blockingCount, items: [ReadinessIte
 //                  provenance, defaultsUsed, settingsUsed, data }
 buildAdvice(state, asOf, d = getDerived(state, asOf)) → {
   asOf, currency, items: [AdviceItem], readiness, rebalance, contribution, concentration,
-  sources: Source[],                         // sourcesFor(all item sourceIds): [] in this release
+  sources: Source[],                         // sourcesFor(all item sourceIds): the verified sources the items cite
 }
 // AdviceItem: { id, priority, tone: 'danger'|'warning'|'info'|'success', title, body, action: { label, route, params? }|null,
 //               sourceIds, claimIds, provenance, defaultsUsed, settingsUsed, insightId: string|null, data }
@@ -1488,7 +1630,8 @@ pickDashboardAdvice(advice, insights) → AdviceItem | null
 | `screen-stocks` | 46 | info | held stock items (not noncompliant) with `purificationPct === null` | احسب نسبة التطهير لأسهمك | advice `{ tab: 'screen', holdingId }` (the first such holding) | mizan_rule | `purification-pct-missing` |
 | `all-good` | 90 | success | no item has tone danger or warning | ماشي تمام / "راجعها مرة كل {reviewEveryMonths} شهر مع الزكاة، وكل ما تضيف فلوس." | null | mizan_default | null |
 
-  Items are sorted by priority, then by id. `sourceIds` and `claimIds` are `[]` in this release. `data` holds the
+  Items are sorted by priority, then by id. `claimIds` come from `ADVICE_CLAIMS` (every rule is mapped; an item is
+  `provenance: 'source'` only when the quotes support all of it) and `sourceIds` from those claims. `data` holds the
   numbers used. `insightId` names the insight in `d.insights` that says the same thing, so the dashboard can skip
   duplicates.
 - **Tests** (`tests/unit/advice.test.js`). Fixture F (15.3.3), varying the savings opening balance:
@@ -1580,8 +1723,9 @@ The disclaimer is not included; the UI and summary append `ADVICE_DISCLAIMER`.
   Each tab module exports `render<Name>Tab(ctx)` and keeps its inputs in `ctx.viewState`. Every file stays under 600
   lines.
 - **Header.** `pageHeader({ title: 'نصايح الاستثمار', subtitle: 'إزاي تبني محفظتك وتديرها بالحلال خطوة بخطوة. العوائد
-  كلها متوقعة مش مضمونة.' })`. Under it, while `SOURCES` is empty, `alertBox({ tone: 'info', title: 'عن مصادر النصايح',
-  message: SOURCES_PENDING_NOTE })`. Once `SOURCES` is non-empty, it becomes a card "المصادر" with `sourceLinks(SOURCES)`.
+  كلها متوقعة مش مضمونة.' })`. Under it, a sources notice: one sentence ("جنب كل نصيحة مكتوب هي جاية منين، وده كله
+  مش فتوى ولا استشارة مالية مرخّصة.") and a toggle "اعرف مصدر كل نصيحة" that opens `SOURCES_PENDING_NOTE` (some advice
+  still has no source) and every verified source grouped by `SOURCE_KINDS`, under "المصادر (34)" (`sourceLinks`).
 - **Tabs** with `tabs({ items, active: vs.tab, onChange })`:
   - `tips` نصايح (default);
   - `balance` وازن;
@@ -1642,7 +1786,8 @@ The disclaimer is not included; the UI and summary append `ADVICE_DISCLAIMER`.
     for an incomplete verdict that has a pct. On `fail`, a `confirmDialog` asks before patching `{ shariaStatus:
     'noncompliant' }`. With no stock holdings: "مفيش أسهم مسجّلة".
   - A card "احسب التطهير": `amountInput` `dividends`, `pct`, `amountInput` `capitalGain`, and a checkbox `includeGains`
-    (default `settings.purifyCapitalGains`, with the hint "في تطهير الأرباح الرأسمالية العلماء ليهم رأيين"). Result: amount,
+    (default `settings.purifyCapitalGains`, with the hint "تطهير الأرباح الرأسمالية اختيارك، ولو محتار اسأل عالم تثق
+    فيه"). Result: amount,
     from dividends and from gains.
 - **Policy tab:**
   - A card "استثمارك الشهري" from `contribution`:
@@ -1718,8 +1863,9 @@ The disclaimer is not included; the UI and summary append `ADVICE_DISCLAIMER`.
   longTerm: { value, maxAbsDriftPct (1 dp), bandPct, withinBand }, readiness: { ready, items: [{ id, status }] },
   rebalance: { status, buys: [{ assetClass, amount }], exits: [{ id, name, value }] }, contribution: { amount, source },
   concentration: [{ kind, id, label, pct (1 dp), limitPct }], advice: [{ id, tone, title, body (≤ 200 chars) }] (top 5),
-  sources: [{ id, name, url }] (verified only, [] now), basis: 'mizan_calculations_and_defaults' }`.
-  Test it in `tests/unit/claude-summary.test.js` (shape, size, and no sources).
+  sources: [{ id, name, url }] (verified only: the sources cited by the advice rows shown), basis:
+  'mizan_calculations_and_defaults' }`.
+  Test it in `tests/unit/claude-summary.test.js` (shape, size, and only verified sources).
 - **`src/claude/assistant.js`** has these tools (results ≤ 32 KB via `fitResult`, amounts in base minor units):
   - `getInvestmentAdvice()` → `{ currency, ready, readiness: [{ id, status, title }], advice: [{ id, tone, title, body,
     provenance }], concentration, sources }`.

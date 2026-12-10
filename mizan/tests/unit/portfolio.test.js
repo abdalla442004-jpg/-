@@ -428,6 +428,23 @@ test('computePortfolio does not annualize periods shorter than 30 days', () => {
   assert.ok(later.items[0].xirrPct !== null, '30 days held');
 });
 
+test('a position worth exactly its cost reports an exact 0% a year, never a signed zero', () => {
+  // the solver lands on ±1e-17 for a flat position, which the screen showed as "-0%" or "+0%"
+  for (const openingDate of ['2025-03-01', '2026-01-01', '2026-06-01']) {
+    const f = fixture({ today: '2026-12-10' });
+    f.holding({
+      assetClass: 'stock', unit: 'unit', openingQuantity: 1000, price: egp(70), openingCost: egp(70000), openingDate, priceDate: '2026-12-01',
+    });
+    const p = computePortfolio(f.state, f.today);
+    assert.ok(Object.is(p.items[0].xirrPct, 0), `${openingDate}: ${p.items[0].xirrPct}`);
+    assert.ok(Object.is(p.totals.xirrPct, 0), `${openingDate}: totals ${p.totals.xirrPct}`);
+  }
+  // a real move is untouched
+  const f = fixture({ today: '2026-12-10' });
+  f.holding({ assetClass: 'stock', unit: 'unit', openingQuantity: 1000, price: egp(77), openingCost: egp(70000), openingDate: '2025-12-10', priceDate: '2026-12-01' });
+  near(computePortfolio(f.state, f.today).items[0].xirrPct, 10, 1e-6);
+});
+
 test('computePortfolio uses the class defaults for unknown asset classes', () => {
   const f = fixture();
   const h = f.holding({ name: 'شيء', assetClass: 'gold', price: egp(10), openingQuantity: 1, openingCost: egp(10), openingDate: '2026-01-01' });

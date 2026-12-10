@@ -583,14 +583,33 @@ test('F-1 through createStore: concurrent saves from two devices never mix; the 
   storeB.dispose();
 });
 
+// F-4 and F-5: the adapter's own compare-and-swap does not depend on its caller. A store may re-read lastSavedAt after
+// another device's save (and take that savedAt for its own) or skip its check; either way the adapter refuses a save
+// planned from before the other device's save. Through a real store, the other device's save is never lost and a save
+// the store reports as done is stored (a store that adopts the other save first may then save on top of it).
+const withGoalNamed = (s, id, name) => ({
+  ...s, goals: [...s.goals, makeGoal({ id, name, targetAmount: egp(1000), targetDate: '2027-06-01' }, ENV_AT)],
+});
+
 test('F-4: when the store adopts another device\'s savedAt, the adapter still refuses to overwrite that save', async () => {
   const fake = createFakeDb();
   const other = fake.connect();
   await seedViaStore(fake);
-  const raw = await open(fake, { deviceId: 'devA' });
+  // the adapter alone: a caller reads lastSavedAt after the other device saved, then saves its older plan
+  const storageA = await open(fake, { deviceId: 'devA' });
+  const planned = await storageA.load();
   const storageB = await openOn(other, 'devB', '2026-12-09T12:00:00Z');
+  const fromB = withGoal(await storageB.load());
+  await storageB.save(fromB);
+  assert.equal(await storageA.lastSavedAt(), profileOf(fake).savedAt, 'the caller now sees the other device\'s savedAt');
+  await assert.rejects(storageA.save(withGoalNamed(planned, 'goal_a', 'سفر')), (e) => e.conflict === true && e.message === DB_MESSAGES.conflict);
+  assert.deepEqual(await (await open(fake, { deviceId: 'devC' })).load(), normalize(fromB), 'the other device\'s save is intact');
+
+  // through a store: another device saves right after ours, before the store re-reads lastSavedAt
+  const raw = await open(fake, { deviceId: 'devD' });
+  const storageE = await openOn(fake.connect(), 'devE', '2026-12-09T13:00:00Z');
   let afterSave = null;
-  const storageA = {
+  const wrapped = {
     ...raw,
     async save(state) {
       const at = await raw.save(state);
@@ -598,23 +617,27 @@ test('F-4: when the store adopts another device\'s savedAt, the adapter still re
       return at;
     },
   };
-  const store = createStore({ storage: storageA, env: storeEnv('a'), saveDelayMs: 5 });
+  const store = createStore({ storage: wrapped, env: storeEnv('a'), saveDelayMs: 5 });
   await store.init();
   const accId = store.getState().accounts[0].id;
-  let fromB;
-  // another device saves right after ours, before the store re-reads lastSavedAt (the store then adopts its savedAt)
+  let fromE;
   afterSave = async () => {
-    const s = await storageB.load();
-    fromB = withGoal(s);
-    await storageB.save(fromB);
+    fromE = withGoalNamed(await storageE.load(), 'goal_e', 'عربية');
+    await storageE.save(fromE);
   };
   store.dispatch({ type: 'tx/add', tx: { type: 'expense', amount: egp(5), accountId: accId, categoryId: 'exp_food', date: '2026-12-09', note: 'A1' } });
   assert.equal(await store.flush(), true);
   await sleep(60);
   store.dispatch({ type: 'tx/add', tx: { type: 'expense', amount: egp(6), accountId: accId, categoryId: 'exp_food', date: '2026-12-09', note: 'A2' } });
-  assert.equal(await store.flush(), false);
-  assert.equal(store.status().error, DB_MESSAGES.conflict);
-  assert.deepEqual(await (await open(fake, { deviceId: 'devC' })).load(), normalize(fromB), 'the other device\'s save is intact');
+  const done = await store.flush();
+  const stored = await (await open(fake, { deviceId: 'devC' })).load();
+  assert.ok(stored.goals.some((g) => g.id === 'goal_e'), 'the other device\'s save is never lost');
+  if (done) {
+    assert.ok(stored.transactions.some((t) => t.note === 'A2'), 'a save the store reported as done is stored');
+  } else {
+    assert.equal(store.status().error === DB_MESSAGES.conflict || store.status().stale, true);
+    assert.deepEqual(stored, normalize(fromE));
+  }
   store.dispose();
 });
 
@@ -622,17 +645,27 @@ test('F-5: when the store cannot read lastSavedAt (its check is skipped), the ad
   const fake = createFakeDb();
   const other = fake.connect();
   await seedViaStore(fake);
-  const raw = await open(fake, { deviceId: 'devA' });
-  const storageA = { ...raw, async lastSavedAt() { throw new Error('read failed'); } };
-  const store = createStore({ storage: storageA, env: storeEnv('a'), saveDelayMs: 5 });
-  await store.init();
+  // the adapter alone: a save planned before the other device's save, with no lastSavedAt check at all
+  const storageA = await open(fake, { deviceId: 'devA' });
+  const planned = await storageA.load();
   const storageB = await openOn(other, 'devB', '2026-12-09T12:00:00Z');
   const fromB = withGoal(await storageB.load());
   await storageB.save(fromB);
-  store.dispatch({ type: 'budget/set', month: '2026-12', categoryId: 'exp_food', amount: egp(900) });
-  assert.equal(await store.flush(), false);
-  assert.equal(store.status().error === DB_MESSAGES.conflict || store.status().stale, true);
+  await assert.rejects(storageA.save({ ...planned, budgets: { ...planned.budgets, '2026-12': { exp_food: egp(900) } } }),
+    (e) => e.conflict === true);
   assert.deepEqual(await (await open(fake, { deviceId: 'devC' })).load(), normalize(fromB));
+
+  // through a store whose lastSavedAt always fails: it never overwrites the other device's save
+  const raw = await open(fake, { deviceId: 'devD' });
+  const storageD = { ...raw, async lastSavedAt() { throw new Error('read failed'); } };
+  const store = createStore({ storage: storageD, env: storeEnv('a'), saveDelayMs: 5 });
+  await store.init();
+  const storageE = await openOn(fake.connect(), 'devE', '2026-12-09T13:00:00Z');
+  const fromE = withGoalNamed(await storageE.load(), 'goal_e', 'عربية');
+  await storageE.save(fromE);
+  store.dispatch({ type: 'budget/set', month: '2026-12', categoryId: 'exp_food', amount: egp(950) });
+  assert.equal(await store.flush(), false, 'not reported as saved');
+  assert.deepEqual(await (await open(fake, { deviceId: 'devC' })).load(), normalize(fromE), 'the other device\'s save is intact');
   store.dispose();
 });
 

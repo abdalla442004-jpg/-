@@ -24,4 +24,8 @@ test('investText count: Arabic counting forms', () => {
   assert.equal(t.months(14), '14 شهر');
   assert.equal(t.points(5), '5 نقاط');
   assert.equal(t.points(2.5), '2.5 نقطة');
+  // the dual stands alone ("فاضل خطوتين", never "فاضل 2 خطوتين")
+  const steps = (n) => t.count(n, ['خطوة واحدة', 'خطوتين', 'خطوات', 'خطوة']);
+  assert.deepEqual([1, 2, 3, 10, 11].map(steps), ['خطوة واحدة', 'خطوتين', '3 خطوات', '10 خطوات', '11 خطوة']);
+  assert.equal(investText({ digits: 'arab' }).count(4, ['خطوة واحدة', 'خطوتين', 'خطوات', 'خطوة']), '٤ خطوات');
 });

@@ -23,7 +23,7 @@ import { CURRENCIES, CURRENCY_CODES, FX_PIVOT, FX_STALE_DAYS } from '../core/cur
 import {
   baseCurrency, convert, convertPrice, itemCurrency, metalPricesCurrency, rateFor, toBase,
 } from '../core/fx.js';
-import { allocateProportional, roundMinor, percentOf } from '../core/money.js';
+import { allocateProportional, formatNumber, roundMinor, percentOf } from '../core/money.js';
 import {
   addDays, addZakatYear, diffDays, formatDate, formatHijri, isValidISO, isValidMonthKey, minISO, monthStart,
   relativeDays,
@@ -85,8 +85,12 @@ export const ZAKAT_SHARES_CLAIMS = Object.freeze([
   'sharia:iifa-28-zakah-shares',
 ]);
 
-/** "n days" after أكثر من (يوم، يومين، 3 إلى 10 أيام، 11 يومًا فأكثر). */
-const daysPhrase = (n) => (n === 1 ? 'يوم' : n === 2 ? 'يومين' : n <= 10 ? `${n} أيام` : `${n} يومًا`);
+/** "n days" after أكثر من (يوم، يومين، 3 إلى 10 أيام، 11 يومًا فأكثر), in the user's digits. */
+const daysPhrase = (n, digits) => {
+  if (n === 1) return 'يوم';
+  if (n === 2) return 'يومين';
+  return `${formatNumber(n, { digits })} ${n <= 10 ? 'أيام' : 'يومًا'}`;
+};
 
 const metalName = (basis) => (basis === 'silver' ? 'الفضة' : 'الذهب');
 const priceFieldName = (basis) => (basis === 'silver' ? 'سعر جرام الفضة' : 'سعر جرام الذهب عيار 24');
@@ -901,7 +905,7 @@ function zakatWarnings(settings, nisab, hawl, aboveNisab, asOf, fx = { estimated
         ...(valuationDate < asOf ? { valuationDate } : {}),
         message: valuationDate < asOf
           // the hawl ended on a past day: the nisab and the gold are valued at that day's price
-          ? `سعر ${metal} المستخدم في حساب الزكاة محفوظ بتاريخ ${formatDate(updated, { digits })}، والزكاة تُحسب بسعر يوم تمام الحول (${formatDate(valuationDate, { digits })}): بينهما أكثر من ${daysPhrase(STALE_PRICE_DAYS)}. أدخل سعر الجرام في ذلك اليوم قبل أن تقفل الحول.`
+          ? `سعر ${metal} المستخدم في حساب الزكاة محفوظ بتاريخ ${formatDate(updated, { digits })}، والزكاة تُحسب بسعر يوم تمام الحول (${formatDate(valuationDate, { digits })}): بينهما أكثر من ${daysPhrase(STALE_PRICE_DAYS, digits)}. أدخل سعر الجرام في ذلك اليوم قبل أن تقفل الحول.`
           : `آخر تحديث لسعر ${metal} كان ${relativeDays(updated, asOf, { digits })}: حدّثه ليكون حساب النصاب والزكاة دقيقًا.`,
       });
     }

@@ -608,4 +608,16 @@ test('counts read as Arabic: one, the dual alone, 3 to 10 plural, 11 and up sing
   const em = run(empty).find((i) => i.id.startsWith('emergency'));
   assert.ok(em, ids(run(empty)).join());
   assert.match(em.message, /\(شهرين مصاريف\)/);
+  // a part-filled fund counts whole months the same way; a fraction stays "1.5 شهر"
+  const covers = (pounds) => {
+    const { f, emergency } = healthy();
+    emergency.openingBalance = egp(pounds);
+    const it = byId(run(f), 'emergency-fund');
+    assert.ok(it, `${pounds}: ${ids(run(f)).join()}`);
+    return it.message;
+  };
+  assert.match(covers(10000), /^بيغطي شهر واحد من 6\./);
+  assert.match(covers(20000), /^بيغطي شهرين من 6\./);
+  assert.match(covers(30000), /^بيغطي 3 شهور من 6\./);
+  assert.match(covers(15000), /^بيغطي 1\.5 شهر من 6\./);
 });

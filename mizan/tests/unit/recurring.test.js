@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture, egp, sar, sarRates } from './_helpers.js';
 import {
-  nextOccurrence, dueOccurrences, pendingRecurring, upcomingRecurring, materializeRecurring,
+  nextOccurrence, dueOccurrences, pendingRecurring, upcomingRecurring, materializeRecurring, firstOccurrenceFrom,
 } from '../../src/domain/recurring.js';
 
 const rule = (f, over = {}) => f.recurring({
@@ -173,4 +173,28 @@ test('materializeRecurring fills toAmount for a cross-currency transfer at the p
   const same = f.account({ type: 'bank', currency: 'SAR', openingBalance: 0, openingDate: '2026-01-01' });
   const r2 = { ...r, template: { ...r.template, toAccountId: same.id } };
   assert.equal('toAmount' in materializeRecurring(r2, '2026-11-20', f.state), false);
+});
+
+test('firstOccurrenceFrom: where a rule that fell behind continues when the missed occurrences are skipped', () => {
+  const rule = { frequency: 'monthly', interval: 1, startDate: '2026-01-31', nextDate: '2026-01-31', active: true };
+  assert.equal(firstOccurrenceFrom(rule, '2026-12-10'), '2026-12-31', 'keeps the anchor day');
+  assert.equal(firstOccurrenceFrom(rule, '2026-12-31'), '2026-12-31', 'on the day itself');
+  assert.equal(firstOccurrenceFrom(rule, '2025-06-01'), '2026-01-31', 'not started yet: its first date');
+  assert.equal(firstOccurrenceFrom({ ...rule, frequency: 'weekly', startDate: '2026-12-01', nextDate: '2026-12-01' }, '2026-12-10'), '2026-12-15');
+  assert.equal(firstOccurrenceFrom({ ...rule, startDate: 'x', nextDate: null }, '2026-12-10'), null);
+});
+
+test('a broken rule never throws: an unknown frequency or bad dates give null and []', () => {
+  const broken = [
+    { frequency: 'hourly', interval: 1, startDate: '2026-01-01', nextDate: '2026-01-01', active: true },
+    { frequency: 'monthly', interval: 1, startDate: 'never', nextDate: 'never', active: true },
+    { frequency: 'monthly', interval: 9000, startDate: '2026-01-01', nextDate: '2026-01-01', active: true },
+  ];
+  for (const rule of broken) {
+    assert.doesNotThrow(() => nextOccurrence(rule.nextDate, rule));
+    assert.doesNotThrow(() => dueOccurrences(rule, '2026-12-10'));
+    assert.doesNotThrow(() => firstOccurrenceFrom(rule, '2026-12-10'));
+    const due = dueOccurrences(rule, '2026-12-10');
+    assert.ok(Array.isArray(due) && due.every((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)), JSON.stringify(due));
+  }
 });

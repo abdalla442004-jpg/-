@@ -101,8 +101,11 @@ export function computeInsights(state, asOf, d) {
         { label: 'ابدأ الصندوق', route: 'plan' }, 25);
     } else {
       const low = em.coverageMonths < 3;
+      // a whole number of months is counted like any other count ("شهرين", "3 شهور"); a fraction stays "1.5 شهر"
+      const covered = Math.round((Number(em.coverageMonths) || 0) * 10) / 10;
+      const coveredText = Number.isInteger(covered) && covered >= 1 ? months(covered) : `${num(covered, 1)} شهر`;
       add('emergency-fund', low ? 'warning' : 'info', '🛟', 'صندوق الطوارئ لسه ناقص',
-        `بيغطي ${num(em.coverageMonths, 1)} شهر من ${num(em.targetMonths)}. ناقصك ${money(em.gap)} عشان يكتمل`,
+        `بيغطي ${coveredText} من ${num(em.targetMonths)}. ناقصك ${money(em.gap)} عشان يكتمل`,
         { label: 'كمّل الصندوق', route: 'plan' }, low ? 30 : 60);
     }
   }
