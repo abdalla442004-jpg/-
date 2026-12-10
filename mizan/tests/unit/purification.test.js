@@ -127,7 +127,8 @@ test('the non-compliant note says exiting is required, not just better', () => {
   f.tx({ type: 'buy', amount: egp(1000), accountId: bank.id, holdingId: bad.id, quantity: 10, date: '2026-01-01' });
   f.tx({ type: 'profit', amount: egp(90), accountId: bank.id, holdingId: bad.id, date: '2026-06-01' });
   const [it] = computePurification(f.state, f.today).items;
-  assert.match(it.note, /يجب الخروج منه في أقرب فرصة/);
+  assert.match(it.note, /غير متوافق حسب قواعد ميزان: اخرج منه في أقرب فرصة/);
+  assert.match(it.note, /والأحوط أن تتخلص من أرباحه الرأسمالية/);
   assert.match(it.note, /عوائده المحرّمة كاملة/);
   assert.doesNotMatch(it.note, /الأحوط التخلص من كل أرباحه/);
 });
@@ -312,4 +313,31 @@ test('base SAR: byCurrency lists the riyal first and values everything in riyals
   assert.deepEqual(r.byCurrency.EGP, { due: egp(1433), disposed: 0, remaining: egp(1433), remainingBase: sar(100) });
   assert.equal(r.remainingBase, sar(100));
   assert.equal(r.total, sar(100));
+});
+
+test('a disposal in the other currency of what is left, converted, settles it: no rounding remainder stays owed', () => {
+  const { f, bank, rajhi } = fxBase();
+  // 1,000 pounds of interest; at 14.33 the pay form converts it into 69.78 riyals (999.95 pounds)
+  f.tx({ type: 'income', amount: egp(1000), accountId: bank.id, categoryId: 'inc_interest', date: '2026-12-01' });
+  f.tx({ type: 'charity', amount: sar(69.78), accountId: rajhi.id, purification: true, date: '2026-12-08' });
+  const r = computePurification(f.state, f.today);
+  assert.deepEqual(r.byCurrency.EGP, { due: egp(1000), disposed: egp(1000), remaining: 0, remainingBase: 0 });
+  assert.equal(r.remaining, 0);
+  assert.equal(r.paid, r.total);
+
+  // riyals owed, given away in pounds converted at the same rate
+  const two = fxBase();
+  two.f.tx({ type: 'income', amount: sar(12.37), accountId: two.rajhi.id, categoryId: 'inc_interest', date: '2026-12-01' });
+  two.f.tx({ type: 'charity', amount: egp(177.26), accountId: two.bank.id, purification: true, date: '2026-12-08' });
+  assert.equal(computePurification(two.f.state, two.f.today).remaining, 0);
+});
+
+test('a real shortfall stays owed: two halalas short of the pounds owed is not a rounding remainder', () => {
+  const { f, bank, rajhi } = fxBase();
+  f.tx({ type: 'income', amount: egp(1000), accountId: bank.id, categoryId: 'inc_interest', date: '2026-12-01' });
+  f.tx({ type: 'charity', amount: sar(69.76), accountId: rajhi.id, purification: true, date: '2026-12-08' });
+  const r = computePurification(f.state, f.today);
+  // 69.76 riyals = 999.66 pounds at 14.33: 34 piasters are still owed
+  assert.deepEqual(r.byCurrency.EGP, { due: egp(1000), disposed: egp(999.66), remaining: egp(0.34), remainingBase: egp(0.34) });
+  assert.equal(r.remaining, egp(0.34));
 });

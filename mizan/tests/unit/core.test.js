@@ -77,6 +77,11 @@ test('formatMoney', () => {
   assert.equal(strip(formatMoney(1250000, { currency: false })), '12,500');
   assert.equal(strip(formatMoney(1250000, { compact: true })), '12.5 ألف ج.م');
   assert.equal(strip(formatMoney(125000000, { compact: true })), '1.25 مليون ج.م');
+  // the unit is picked after rounding: never "1,000 ألف" or "1,000 مليون"
+  assert.equal(strip(formatMoney(99995000, { compact: true })), '1 مليون ج.م'); // 999,950
+  assert.equal(strip(formatMoney(99994000, { compact: true })), '999.9 ألف ج.م');
+  assert.equal(strip(formatMoney(99999999000, { compact: true })), '1 مليار ج.م'); // 999,999,990
+  assert.equal(strip(formatMoney(250000000000, { compact: true })), '2.5 مليار ج.م');
   assert.equal(strip(formatMoney(1250000, { digits: 'arab' })), '١٢٬٥٠٠ ج.م');
 });
 
@@ -200,15 +205,26 @@ function goodState() {
   return JSON.parse(JSON.stringify(f.state));
 }
 
-function rejects(mutate, pathPart) {
+// `repaired`: a stored/imported state with this value still loads: parseBackup (= loadableState: migrate +
+// validateState + repairState) replaces the out-of-range value and says so in its warnings. Everything else refuses.
+function rejects(mutate, pathPart, { repaired = false } = {}) {
   const s = goodState();
   mutate(s);
   const r = validate(s);
   assert.equal(r.ok, false, `should be rejected: ${pathPart}`);
   assert.ok(r.errors.some((e) => e.path.includes(pathPart)), `${pathPart} in ${JSON.stringify(r.errors.map((e) => e.path))}`);
   assert.ok(r.errors.every((e) => /[؀-ۿ]/.test(e.message)));
-  // parseBackup = migrate (which repairs a few shapes, e.g. settings.expectedReturns) + validateState
-  assert.equal(parse(serialize(s, '2026-12-09T00:00:00.000Z')).ok, validate(migrate(s)).ok, 'parseBackup agrees');
+  const parsed = parse(serialize(s, '2026-12-09T00:00:00.000Z'));
+  if (validate(migrate(s)).ok) {
+    // migrate already repairs a few shapes (e.g. settings.expectedReturns)
+    assert.equal(parsed.ok, true, `parseBackup accepts what migrate repairs: ${pathPart}`);
+  } else if (repaired) {
+    assert.equal(parsed.ok, true, `parseBackup repairs ${pathPart}: ${parsed.error}`);
+    assert.ok(parsed.warnings.some((w) => /[؀-ۿ]/.test(w)), `a repair warning for ${pathPart}`);
+    assert.equal(validate(parsed.state).ok, true, `the repaired state is valid: ${pathPart}`);
+  } else {
+    assert.equal(parsed.ok, false, `parseBackup refuses ${pathPart}`);
+  }
 }
 
 test('F9: the baseline and the demo state are valid', () => {
@@ -241,11 +257,11 @@ test('F9: transactions: wrong debt direction, wrong category kind, bad adjust di
 });
 
 test('F9: settings are validated with the same rules as settings/update', () => {
-  rejects((s) => { s.settings.theme = 'x'; }, 'settings.theme');
-  rejects((s) => { s.settings.payday = 'abc'; }, 'settings.payday');
-  rejects((s) => { s.settings.expectedReturns = 'str'; }, 'settings.expectedReturns');
-  rejects((s) => { s.settings.emergencyMonths = -4; }, 'settings.emergencyMonths');
-  rejects((s) => { s.settings.hideAmounts = 'yes'; }, 'settings.hideAmounts');
+  rejects((s) => { s.settings.theme = 'x'; }, 'settings.theme', { repaired: true });
+  rejects((s) => { s.settings.payday = 'abc'; }, 'settings.payday', { repaired: true });
+  rejects((s) => { s.settings.expectedReturns = 'str'; }, 'settings.expectedReturns', { repaired: true });
+  rejects((s) => { s.settings.emergencyMonths = -4; }, 'settings.emergencyMonths', { repaired: true });
+  rejects((s) => { s.settings.hideAmounts = 'yes'; }, 'settings.hideAmounts', { repaired: true });
   // unknown legacy keys are tolerated in a stored/imported state
   const s = goodState();
   s.settings.legacyThing = 1;
@@ -258,12 +274,12 @@ test('F9: entity shapes: debts, goals, accounts, holdings, snapshots, budgets, r
   rejects((s) => { s.debts[0].kind = 'weird'; }, 'kind');
   rejects((s) => { s.snapshots = [null]; }, 'snapshots[0]');
   rejects((s) => { s.snapshots = [{ month: 'bad' }]; }, 'month');
-  rejects((s) => { s.holdings[0].price = 'abc'; }, 'price');
-  rejects((s) => { s.holdings[0].prices = 'x'; }, 'prices');
+  rejects((s) => { s.holdings[0].price = 'abc'; }, 'price', { repaired: true });
+  rejects((s) => { s.holdings[0].prices = 'x'; }, 'prices', { repaired: true });
   rejects((s) => { s.holdings[0].unit = 'parsec'; }, 'unit');
   rejects((s) => { s.holdings[0].zakatablePct = 500; }, 'zakatablePct');
   rejects((s) => { s.budgets = { default: 'x' }; }, 'budgets.default');
-  rejects((s) => { s.budgets = { default: { exp_food: -1 } }; }, 'budgets.default.exp_food');
+  rejects((s) => { s.budgets = { default: { exp_food: -1 } }; }, 'budgets.default.exp_food', { repaired: true });
   rejects((s) => { s.budgets = { 'not-a-month': {} }; }, 'budgets');
   rejects((s) => { s.recurring.push({ id: 'r1', frequency: 'monthly', interval: 1, startDate: '2026-01-01', nextDate: '2026-01-01' }); }, 'template');
   rejects((s) => { s.goals[0].name = ''; }, 'goals[0].name');

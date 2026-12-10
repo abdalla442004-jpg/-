@@ -39,6 +39,24 @@ export function savedMessage(n) {
   return `اتسجّلت ${c} معاملة`;
 }
 
+export const MSG_UNDO_TOO_LATE = 'مقدرناش نتراجع لأن في تعديل حصل بعد الحفظ. امسح اللي مش عايزه من المعاملات.';
+
+/**
+ * The toast's undo for the `count` entries just saved: it undoes them only while the data is still exactly what the
+ * save left (`after`). Once anything else changed it (the user, a Claude request, another device), undoing `count`
+ * steps would remove other entries, so it warns instead.
+ */
+export function undoSaved(ctx, count) {
+  const after = ctx.store.getState();
+  return {
+    label: 'تراجع',
+    onClick: () => {
+      if (ctx.store.getState() !== after) { ctx.toast(MSG_UNDO_TOO_LATE, { type: 'warning' }); return; }
+      for (let i = 0; i < count; i += 1) ctx.store.undo();
+    },
+  };
+}
+
 /** Read-only summary of one draft ({ payload, warnings, currency }); used here and by the assistant view. */
 export function draftSummary(ctx, draft, { actions, error, status } = {}) {
   const state = stateOf(ctx);
@@ -250,16 +268,13 @@ export function openSmartEntry(ctx, { text, editor } = {}) {
       if (!res.ok) {
         drafts = drafts.slice(i);
         drafts[0].error = res.error || 'حصل خطأ، جرّب تاني';
-        if (saved) ctx.toast(savedMessage(saved), { type: 'success' });
+        if (saved) ctx.toast(savedMessage(saved), { type: 'success', action: undoSaved(ctx, saved) });
         paint();
         return;
       }
       saved += 1;
     }
-    ctx.toast(savedMessage(saved), {
-      type: 'success',
-      action: { label: 'تراجع', onClick: () => { for (let i = 0; i < saved; i += 1) ctx.store.undo(); } },
-    });
+    ctx.toast(savedMessage(saved), { type: 'success', action: undoSaved(ctx, saved) });
     handle.close();
   }
 

@@ -4,7 +4,7 @@ import { fixture, egp, sar, sarRates } from './_helpers.js';
 import {
   accountBalances, holdingPositions, debtBalances, netWorth, summarizeRange, monthlySummary,
   averageMonthlyExpenses, filterTransactions, resolveHoldingPrice, resolveAccountBucket, resolveHoldingBucket,
-  activeGoalIds, txAccountDeltas, accountCurrencies, txCurrency, txAmountBase,
+  activeGoalIds, txAccountDeltas, accountCurrencies, txCurrency, txAmountBase, firstRecordedDate,
 } from '../../src/domain/ledger.js';
 
 test('account balances apply every flow type and respect asOf', () => {
@@ -510,3 +510,19 @@ test('currencies: metal prices convert from metalPricesCurrency into the holding
   assert.equal(resolveHoldingPrice(goldSar, s2.settings), sar(300));
 });
 
+
+test('firstRecordedDate: the earliest opening or transaction; empty openings do not count; \'\' for an undated opening', () => {
+  const f = fixture();
+  assert.equal(firstRecordedDate(f.state), null);
+  assert.equal(firstRecordedDate(undefined), null);
+  const bank = f.account({ type: 'bank', openingBalance: 0, openingDate: '2026-01-01' }); // nothing in it yet
+  assert.equal(firstRecordedDate(f.state), null);
+  f.tx({ type: 'income', amount: egp(100), accountId: bank.id, categoryId: 'inc_salary', date: '2026-06-10' });
+  assert.equal(firstRecordedDate(f.state), '2026-06-10');
+  f.holding({ assetClass: 'gold', price: egp(100), openingQuantity: 1, openingCost: egp(100), openingDate: '2026-05-01' });
+  assert.equal(firstRecordedDate(f.state), '2026-05-01');
+  f.debt({ direction: 'i_owe', person: 'أحمد', openingAmount: egp(50), date: '2026-04-01' });
+  assert.equal(firstRecordedDate(f.state), '2026-04-01');
+  f.account({ type: 'cash', openingBalance: egp(10), openingDate: '2026-12-01' }).openingDate = ''; // imported data
+  assert.equal(firstRecordedDate(f.state), '', 'an opening balance without a date counts from the start');
+});

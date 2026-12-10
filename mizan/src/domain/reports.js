@@ -6,7 +6,7 @@ import { addMonthKey, formatMonthKey, monthEnd, monthKeysBetween, monthKey, mont
 import { makeSnapshot } from '../core/schema.js';
 import { baseCurrency, convert, itemCurrency } from '../core/fx.js';
 import {
-  accountCurrencies, indexById, netWorth, summarizeRange, txAmountBase, txCurrency,
+  accountCurrencies, firstRecordedDate, indexById, netWorth, summarizeRange, txAmountBase, txCurrency,
 } from './ledger.js';
 
 const digitsOf = (state) => (state?.settings?.digits === 'arab' ? 'arab' : 'latn');
@@ -79,6 +79,8 @@ export function categoryBreakdown(state, from, to, kind = 'expense') {
  * Net worth per month, oldest first. Past months use the stored snapshot when there is one,
  * otherwise the ledger value at the month end; the current month is computed live at asOf. Values are in the base
  * currency (`currency` on each row); a snapshot made in another currency converts at the snapshot's own date.
+ * `hasData` is false for a month that ended before anything was recorded (its 0 is "not tracked yet", not a
+ * net worth of 0: a change against it, e.g. right after onboarding, is no change at all).
  */
 export function netWorthSeries(state, asOf, months = 12) {
   const digits = digitsOf(state);
@@ -86,6 +88,7 @@ export function netWorthSeries(state, asOf, months = 12) {
   const settings = state.settings;
   const base = baseCurrency(settings);
   const snaps = new Map((state.snapshots || []).map((s) => [s.month, s]));
+  const first = firstRecordedDate(state);
   return lastMonthKeys(asOf, months).map((key) => {
     const label = formatMonthKey(key, { digits });
     const snap = key === curKey ? null : snaps.get(key);
@@ -95,10 +98,15 @@ export function netWorthSeries(state, asOf, months = 12) {
       const inBase = (minor) => (from === base ? minor : convert(minor, from, base, settings, at));
       return {
         month: key, currency: base, label, netWorth: inBase(snap.netWorth), cash: inBase(snap.cash), investments: inBase(snap.investments),
+        hasData: true,
       };
     }
-    const nw = netWorth(state, key === curKey ? asOf : monthEnd(key));
-    return { month: key, currency: base, label, netWorth: nw.total, cash: nw.cash, investments: nw.investments };
+    const at = key === curKey ? asOf : monthEnd(key);
+    const nw = netWorth(state, at);
+    return {
+      month: key, currency: base, label, netWorth: nw.total, cash: nw.cash, investments: nw.investments,
+      hasData: first !== null && first <= at,
+    };
   });
 }
 

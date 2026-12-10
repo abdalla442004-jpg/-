@@ -225,3 +225,22 @@ test('netWorthSeries converts a snapshot made in another currency at the snapsho
   assert.equal(s[2].netWorth, netWorth(f.state, TODAY).total); // live month
   assert.equal(makeMonthSnapshot(f.state, TODAY).currency, 'EGP');
 });
+
+test('netWorthSeries: hasData tells a month not tracked yet from a real zero', () => {
+  const f = fixture({ today: TODAY });
+  // tracking started on 2026-11-15
+  f.account({ type: 'bank', openingBalance: egp(1000), openingDate: '2026-11-15' });
+  const s = netWorthSeries(f.state, TODAY, 3);
+  assert.deepEqual(s.map((r) => [r.month, r.netWorth, r.hasData]), [
+    ['2026-10', 0, false],
+    ['2026-11', egp(1000), true],
+    ['2026-12', egp(1000), true],
+  ]);
+  // a snapshot is data, and an undated opening balance counts from the start
+  f.state.snapshots.push({ month: '2026-10', date: '2026-10-31', netWorth: 500, cash: 500, investments: 0, receivables: 0, liabilities: 0 });
+  assert.equal(netWorthSeries(f.state, TODAY, 3)[0].hasData, true);
+  const g = fixture({ today: TODAY });
+  g.account({ type: 'cash', openingBalance: egp(10), openingDate: '2026-12-01' }).openingDate = ''; // imported data
+  assert.ok(netWorthSeries(g.state, TODAY, 3).every((r) => r.hasData));
+  assert.ok(netWorthSeries(fixture({ today: TODAY }).state, TODAY, 3).every((r) => !r.hasData), 'nothing recorded at all');
+});

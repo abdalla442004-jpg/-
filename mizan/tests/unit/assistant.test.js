@@ -12,7 +12,8 @@ import { getAdvice } from '../../src/domain/advice.js';
 import { rebalancePlan } from '../../src/domain/rebalance.js';
 import { SOURCES, CLAIMS, claimById, sourceIdsForClaims } from '../../src/core/sources.js';
 import { INVEST_DEFAULTS, PROVENANCES } from '../../src/core/investDefaults.js';
-import { egp } from './_helpers.js';
+import { egp, sar, sarRates } from './_helpers.js';
+import { buildZakatRecord } from '../../src/domain/zakat.js';
 import { addF, addR, moneyHolding } from './_investFixtures.js';
 import { findUnverifiedTerms, hasUnnegatedGuarantee } from './_investTerms.js';
 
@@ -30,8 +31,27 @@ test('rules: English instructions with the fixed requirements', () => {
   assert.match(ASSISTANT_RULES, /MINOR units/);
   assert.match(ASSISTANT_RULES, /currency/i);
   assert.match(ASSISTANT_RULES, /riba/);
-  assert.match(ASSISTANT_RULES, /Dar al-Ifta/);
   assert.match(ASSISTANT_RULES, /never saves|never save/i);
+});
+
+test('rules: Sharia guidance follows Mizan\'s rules, names a body only when its source is listed, and sends hard cases to a trusted scholar', () => {
+  const start = ASSISTANT_RULES.indexOf('\nSHARIA\n');
+  const end = ASSISTANT_RULES.indexOf('\nINVESTING\n', start);
+  assert.ok(start > 0 && end > start, 'SHARIA comes before INVESTING');
+  const sharia = ASSISTANT_RULES.slice(start, end);
+  assert.match(sharia, /follows Mizan's Sharia rules, which take the cautious view/);
+  assert.match(sharia, /name one only when it is in the "sources" list of a tool result or of the data/);
+  assert.match(sharia, /Never recommend riba/);
+  assert.match(sharia, /gold must be exchanged hand to hand/, 'kept');
+  assert.match(sharia, /تطهير/, 'kept');
+  assert.match(sharia, /general guidance/);
+  assert.match(sharia, /suggest asking a scholar the user trusts \(عالم تثق فيه\)/);
+  // no fatwa body is offered as the place to ask, and no body's view on bank interest is stated anywhere
+  assert.doesNotMatch(ASSISTANT_RULES, /Dar al-Ifta|دار الإفتاء|qualified scholar/);
+  assert.match(ASSISTANT_RULES, /Where verified sources differ, give both views briefly and fairly, say which one Mizan follows and why/);
+  assert.match(ASSISTANT_RULES, /say only that scholars differ, give Mizan's rule and suggest a trusted scholar/);
+  assert.match(ASSISTANT_RULES, /never state any body's position on bank interest or bank certificates/);
+  assert.match(ASSISTANT_RULES, /Never present an index methodology, a regulator's warning or a provider's research as a fatwa/);
 });
 
 test('context: within 12,000 chars on the demo, valid JSON body, no functions', () => {
@@ -176,6 +196,41 @@ test('getHolding / getZakatDetails / getLiquidityPlan content', () => {
   const l = tools.getLiquidityPlan.execute({}, {});
   assert.equal(l.idle.amount, d.liquidity.idle.amount);
   assert.ok(l.plan.actions.length <= 8);
+});
+
+test('getZakatDetails: what is owed per currency, the items in their own currency, and a closed hawl still owed', () => {
+  const f = fixture({
+    today: '2026-12-25',
+    settings: {
+      metalPrices: { gold24: egp(6000), gold21: egp(5250), gold18: egp(4500), silver: egp(75) },
+      metalPricesUpdatedAt: '2026-12-05', hawlStartDate: '2026-01-01', fxRates: sarRates(),
+    },
+  });
+  f.account({ type: 'bank', name: 'بنك مصر', openingBalance: egp(400000), openingDate: '2025-06-01' });
+  const rajhi = f.account({ type: 'bank', name: 'الراجحي', currency: 'SAR', openingBalance: sar(20000), openingDate: '2025-06-01' });
+  f.tx({ type: 'zakat', amount: sar(200), accountId: rajhi.id, hawlKey: '2026-12-21', date: f.today });
+  // a fresh copy per call: getDerived caches per state object and the state changes in place below
+  const details = () => Object.fromEntries(assistantTools({ getState: () => structuredClone(f.state), today: f.today })
+    .map((t) => [t.name, t])).getZakatDetails.execute({}, {});
+  let z = details();
+  assert.equal(z.currency, 'EGP');
+  assert.deepEqual(z.dueByCurrency, { EGP: egp(10000), SAR: sar(500) });
+  assert.deepEqual(z.currentByCurrency.SAR, { due: sar(500), paid: sar(200), remaining: sar(300), remainingBase: egp(300 * 14.33) });
+  assert.equal(z.remaining, egp(10000) + egp(300 * 14.33));
+  const item = z.items.find((i) => i.label === 'الراجحي');
+  assert.deepEqual([item.currency, item.value, item.valueBase, item.zakatable], ['SAR', sar(20000), egp(286600), egp(286600)],
+    'the riyal balance in riyals, its base value next to it');
+  assert.equal(z.items.find((i) => i.label === 'بنك مصر').currency, 'EGP');
+
+  f.state.zakatRecords.push(buildZakatRecord(f.state, f.today, f.env()));
+  z = details();
+  assert.equal(z.remaining, 0, 'the current hawl is tracked by its saved record now');
+  assert.deepEqual(z.currentByCurrency, {});
+  assert.equal(z.unpaidRecordsTotal, egp(10000) + egp(300 * 14.33));
+  assert.deepEqual(z.unpaidRecords.map((r) => [r.hawlEnd, r.byCurrency.SAR.remaining, r.byCurrency.EGP.remaining]), [['2026-12-21', sar(300), egp(10000)]]);
+  const { description } = setup().tools.getZakatDetails;
+  assert.match(description, /currentByCurrency/);
+  assert.match(description, /unpaidRecords/);
 });
 
 test('fitResult trims oversized lists', () => {
@@ -372,6 +427,10 @@ test('screenStock: SPEC case 1 with Mizan default ratios; a source is named only
     && ['debtPct', 'depositsPct', 'impermissiblePct'].every((k) => b[k] === r.thresholds[k])).map((b) => b.claimId);
   assert.deepEqual(r.claimIds, backing);
   assertScreenCitations(r);
+  // the cited standard measures impermissible income against total income (not revenue alone)
+  assert.ok(r.sources.length > 0, 'market capitalization and the default ratios cite the standard');
+  assert.match(r.note, new RegExp(`impermissible income ${r.thresholds.impermissiblePct}% of total income\\)`));
+  assert.doesNotMatch(r.note, /of revenue/);
   // total assets are not the denominator of the cited ratios: the generic note
   const t = tools.screenStock.execute({ ...SCREEN_CASE, denominatorKind: 'totalAssets' }, {});
   assert.deepEqual([t.claimIds, t.sourceIds, t.sources, t.note], [[], [], [], SCREEN_NOTE]);

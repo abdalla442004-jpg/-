@@ -309,7 +309,7 @@ function noncompliantWarning(items, currency) {
   const names = items.map((it) => String(it.holding.name || '').trim() || ASSET_CLASSES[it.assetClass]?.label).join('، ');
   return {
     code: 'noncompliant_holdings',
-    message: `عندك استثمارات غير متوافقة مع الشريعة (${names}): الواجب تخرج منها في أقرب فرصة وتتخلص من عوائدها المحرّمة، والخطة دي مش بتزوّد عليها ولا ${CURRENCIES[currency].short}.`,
+    message: `عندك استثمارات غير متوافقة حسب قواعد ميزان (${names}): اخرج منها في أقرب فرصة وتخلّص من عوائدها المحرّمة، والخطة دي مش بتزوّد عليها ولا ${CURRENCIES[currency].short}.`,
   };
 }
 

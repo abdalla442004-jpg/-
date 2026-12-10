@@ -130,6 +130,30 @@ function debtObligations(ctx, debts, limit) {
 }
 
 /**
+ * Accounts (not archived) with a balance below zero, in any bucket: an overdraft or a credit card balance is money
+ * owed now, so it is reserved like a debt due today (never netted silently against the other accounts). One item
+ * per account, in the account currency.
+ */
+function negativeBalanceObligations(ctx, accounts, balances) {
+  const items = [];
+  for (const account of accounts) {
+    const balance = balances[account.id] || 0;
+    if (!(balance < 0)) continue;
+    const name = String(account.name || '').trim() || ACCOUNT_TYPES[account.type]?.label || 'حساب';
+    items.push(obligation(ctx, {
+      kind: 'debt',
+      label: `رصيد بالسالب في ${name} (سحب على المكشوف أو بطاقة ائتمان)`,
+      amount: -balance,
+      currency: itemCurrency(account, ctx.settings),
+      dueDate: ctx.asOf,
+      refId: account.id,
+      overdue: false,
+    }));
+  }
+  return items;
+}
+
+/**
  * What is still owed of one hawl's zakat, [{ currency, amount (native) }], base currency first: zakat is owed per
  * currency (SPEC §13.4), so computeZakat reports it per currency (byCurrency[code].remaining). A result without
  * byCurrency falls back to its single amount in its own currency.
@@ -296,11 +320,12 @@ function byDueDate(a, b) {
 /**
  * { items: [{ kind: 'debt'|'zakat'|'recurring'|'purification', label, amount, currency, dueDate, refId, overdue,
  *   amountBase }], total } sorted by due date (then kind); total = sum of amountBase (base currency).
+ * `accounts` (not archived) and `balances` give the negative balances, due now (kind 'debt', refId the account).
  */
-function computeObligations(ctx) {
+function computeObligations(ctx, accounts, balances) {
   const limit = addDays(ctx.asOf, OBLIGATION_WINDOW_DAYS);
   const debts = computeDebts(ctx.state, ctx.asOf);
-  const debtItems = debtObligations(ctx, debts, limit);
+  const debtItems = [...negativeBalanceObligations(ctx, accounts, balances), ...debtObligations(ctx, debts, limit)];
   const zakatItems = zakatObligations(ctx, limit);
   const recurringItems = recurringObligations(ctx, debts, zakatItems.length > 0);
   const items = [...purificationObligations(ctx), ...debtItems, ...zakatItems, ...recurringItems].sort(byDueDate);
@@ -391,8 +416,8 @@ function emergencyFund(ctx, accounts, balances, avg) {
  * Liquidity picture as of a date (SPEC §6.9), in the base currency (`currency`; stocks at the rate of asOf).
  * - operating: non-archived accounts in the 'operating' bucket; available = sum of positive balances;
  *   target = max(minTarget, avg x cycleFraction x (1 + buffer)), minTarget = avg x minOperatingPct.
- * - obligations: see computeObligations (debts, zakat, recurring outflows outside the average, unpaid
- *   purification).
+ * - obligations: see computeObligations (negative account balances (overdraft, card) due now, debts, zakat,
+ *   recurring outflows outside the average, unpaid purification).
  * - emergency: 'emergency' bucket accounts (non-archived) and held holdings; target = avg x months.
  * - idle = available - target - obligations (>= 0; always 0 while the average is unknown);
  *   deficit = target + obligations - available (>= 0).
@@ -419,7 +444,7 @@ export function computeLiquidity(state, asOf) {
   const buffer = 1 + settingNumber(settings, 'operatingBufferPct') / 100;
   const target = Math.max(minTarget, roundMinor(avg * cycleFraction * buffer));
 
-  const obligations = computeObligations(ctx);
+  const obligations = computeObligations(ctx, live, balances);
   const emergency = emergencyFund(ctx, live, balances, avg);
 
   const idleAmount = needsEstimate ? 0 : Math.max(0, available - target - obligations.total);

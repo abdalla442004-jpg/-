@@ -529,7 +529,9 @@ test('noncompliant holdings still held are flagged by name', () => {
   const plan = buildAllocationPlan(f.state, TODAY);
   assert.deepEqual(codes(plan), ['noncompliant_holdings']);
   assert.ok(plan.warnings[0].message.includes('سهم بنك تقليدي'));
-  assert.ok(plan.warnings[0].message.includes('الواجب تخرج منها في أقرب فرصة'), 'exiting is required, not a precaution');
+  assert.ok(plan.warnings[0].message.includes('اخرج منها في أقرب فرصة'), 'exiting is required, not a precaution');
+  assert.ok(plan.warnings[0].message.includes('غير متوافقة حسب قواعد ميزان'), 'the same wording as every other screen');
+  assert.ok(!plan.warnings[0].message.includes('الأحوط'));
   assert.ok(!plan.warnings[0].message.includes('الأحوط'));
   assert.ok(plan.warnings[0].message.endsWith('ولا جنيه.'), plan.warnings[0].message);
   assert.ok(!plan.warnings[0].message.includes('تحت المراجعة'));

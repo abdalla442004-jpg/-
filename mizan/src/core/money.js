@@ -157,6 +157,20 @@ function numberFormat(digits, minFrac, maxFrac) {
   return nf;
 }
 
+/** x rounded the way numberFormat displays it with at most maxFrac decimals (Intl rounding, not Math.round). */
+function displayedValue(x, maxFrac) {
+  return Number(numberFormat('latn', 0, maxFrac).formatToParts(x)
+    .filter((p) => p.type === 'integer' || p.type === 'fraction' || p.type === 'decimal')
+    .map((p) => (p.type === 'decimal' ? '.' : p.value)).join(''));
+}
+
+/** Compact unit for a whole-unit amount >= 1000: the unit is chosen AFTER rounding, so it never reads "1,000 ألف". */
+const COMPACT_UNITS = [
+  { div: 1e3, maxFrac: 1, suffix: ' ألف' },
+  { div: 1e6, maxFrac: 2, suffix: ' مليون' },
+  { div: 1e9, maxFrac: 2, suffix: ' مليار' },
+];
+
 /** Format a plain number (not money). */
 export function formatNumber(n, { digits = 'latn', decimals = 2, minDecimals = 0 } = {}) {
   const v = Number(n) || 0;
@@ -177,7 +191,7 @@ function currencySuffix(currency) {
  *             | false -> the number only
  *   decimals: 'auto' (show piasters/halalas only when non-zero) | 0 | 2
  *   sign: true -> prefix "+" for positive values
- *   compact: true -> "12.5 ألف" / "1.25 مليون"
+ *   compact: true -> "12.5 ألف" / "1.25 مليون" / "2.5 مليار" (the unit is picked after rounding: 999,950 -> "1 مليون")
  *   isolate: true -> wrap the signed number in Unicode LTR isolates (safe in RTL text)
  */
 export function formatMoney(minor, opts = {}) {
@@ -189,8 +203,9 @@ export function formatMoney(minor, opts = {}) {
   let body;
   let suffix = '';
   if (compact && abs >= 1000) {
-    if (abs >= 1e6) { body = numberFormat(digits, 0, 2).format(abs / 1e6); suffix = ' مليون'; }
-    else { body = numberFormat(digits, 0, 1).format(abs / 1e3); suffix = ' ألف'; }
+    const unit = COMPACT_UNITS.find((u, i) => i === COMPACT_UNITS.length - 1 || displayedValue(abs / u.div, u.maxFrac) < 1000);
+    body = numberFormat(digits, 0, unit.maxFrac).format(abs / unit.div);
+    suffix = unit.suffix;
   } else {
     let minF = 0;
     let maxF = 0;

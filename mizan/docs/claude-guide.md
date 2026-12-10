@@ -36,7 +36,9 @@ so it can be a minute behind; check `updatedAt` and `today`. All amounts are int
   budgets:   { currency, total: { budget, spent, remaining }, items: [{ id, name, budget, spent, remaining, status }] },
   liquidity: { currency, available, target, idle, deficit, lostMonthlyProfitIfIdle,
                emergency: { current, target, coverageMonths, targetMonths } },
-  zakat:     { currency, status, aboveNisab, due, remaining, paid, hawlEnd, hawlEndHijri, nisab, nisabBasis },
+  zakat:     { currency, status, aboveNisab, due, remaining, paid, hawlEnd, hawlEndHijri, nisab, nisabBasis,
+               dueByCurrency: { [code]: amount }, currentByCurrency: { [code]: { due, paid, remaining, remainingBase } },
+               unpaidRecordsTotal, unpaidRecords: [{ hawlEnd, currency, due, paid, remaining, remainingBase, byCurrency }] },
   purification: { currency, remaining },
   goals:     [{ id, name, currency, current, target, pct, targetDate, status }],
   debts:     [{ id, direction, person, kind, currency, outstanding, outstandingBase, nextDue, overdue }],
@@ -52,7 +54,13 @@ Meaning of the fields you will use most:
   `currency` field is in that currency. Fields ending in `Base` are in `baseCurrency`.
 - `liquidity.idle` is "الفلوس المركونة": money above the operating cash and emergency-fund targets that earns nothing.
   `deficit > 0` means the user is below the operating target.
-- `zakat.remaining` is what is still unpaid for the current hawl (lunar year); `hawlEnd` is the due date.
+- `zakat.remaining` is what is still unpaid for the current hawl (lunar year), in the base currency; `hawlEnd` is the due
+  date. Zakat is owed in the currency of the wealth it is due on (a riyal balance owes riyals): `dueByCurrency` splits
+  `due` by currency, and `currentByCurrency[code]` is `{ due, paid, remaining }` in that currency's minor units, with
+  `remainingBase` in the base currency. Once the user closes the hawl in Mizan, a saved record tracks it: `remaining` is
+  then 0 and `currentByCurrency` empty, and what is still owed is in `unpaidRecords` (saved hawls not fully paid, newest
+  first, at most 3; `due`, `paid` and `remaining` in the record's `currency`, `byCurrency` per currency) and
+  `unpaidRecordsTotal` (base currency). All the zakat still owed is `remaining + unpaidRecordsTotal`.
 - `goals[].status`: `on_track`, `behind`, `overdue`, `done`, `no_date`.
 - Use the ids from this document (`accounts[].id`, `categories[].id`, `holdings[].id`, `debts[].id`, `goals[].id`) for
   every request. Never guess or invent an id.
@@ -94,43 +102,64 @@ investing: { currency,
     exits, sells, buys, leftover and notes. `newMoney` is in base minor units, and sales are planned only with
     `allowSells: true`.
   - `screenStock({ business, interestDebt, interestDeposits, denominator, denominatorKind, impermissibleIncome,
-    totalRevenue })` screens one company with its own figures against Mizan's default ratios. Its note names a source,
-    with its link, only when a verified source states those exact ratios. Screening methods differ, and the result is
-    not a fatwa.
+    totalRevenue })` screens one company with its own figures against Mizan's default ratios. When the figures use
+    market capitalization and the ratios are the unchanged defaults (30/30/5), its note cites AAOIFI Shari'ah Standard 21
+    with its link (a value equal to the limit passes); with total assets or other ratios it cites no standard. Screening
+    methods differ, and the result is not a fatwa.
 
   From a chat, use this section. For a plan with new money, or for a stock screen, send the user to the
   "نصايح الاستثمار" screen in Mizan.
 
 ## 3. Read the raw documents for detail (only when the summary is not enough)
 
-Layout under `data/users/<uid>/` (SPEC 14.2). Read only; never write these.
+The page saves the data in layout format 2 (SPEC 14.2) under `data/users/<uid>/`. Read only; never write or delete
+these documents.
 
 | Path | Content |
 | --- | --- |
-| `profile` | `{ app, format, schemaVersion, meta, settings, budgets, savedAt, writer, docs }`. `settings.currency` is the base currency, `settings.fxRates` the saved rates `[{ date, currency, rate }]` (rate = EGP per 1 unit). |
-| `accounts`, `categories`, `holdings`, `recurring`, `goals`, `debts`, `zakatRecords`, `snapshots` | `{ items: [...], savedAt, writer }` |
-| `lists/tx/<YYYY-MM>` (a collection of month documents; a big month may also have `YYYY-MM_2`, `YYYY-MM_3`...) | `{ month, items: [Tx], savedAt, writer }` sorted by date |
+| `profile` | `{ app: 'mizan', format: 2, schemaVersion, meta, settings, extra?, savedAt, writer, session, parent, docs }`. `docs` maps each part (below) to the id of the document that holds its current version. `settings.currency` is the base currency, `settings.fxRates` the saved rates `[{ date, currency, rate }]` (rate = EGP per 1 unit). |
+| `lists/data/<id>` | one version of one part: `{ part, items: [...], savedAt, writer }`, plus `month` in a transaction part |
 | `summary` | the compact snapshot of section 2 |
-| `lists/inbox/<id>` | your requests and their results (section 4) |
+| `lists/inbox/<id>` | your requests and their results (sections 4 and 5) |
 | `lists/backups/...` | backups; ignore them |
 
+The parts (the keys of `profile.docs`):
+
+- `accounts`, `categories`, `holdings`, `recurring`, `goals`, `debts`, `zakatRecords`, `snapshots`: the items of that list.
+  A long list goes on in `accounts_2`, `accounts_3`, ...: join the parts in that order. A list with no part is empty.
+- `budgets`: items `{ key: 'default' | 'YYYY-MM', amounts: { <categoryId>: amount } }` (base-currency minor units).
+- `tx:YYYY-MM`, then `tx:YYYY-MM_2`, ... for a big month: that month's transactions, sorted by date. `tx:unknown` holds
+  transactions without a valid date.
+
+How to read them:
+
+1. `db_get data/users/<uid>/profile`. If its `format` is not 2, an older Mizan saved the data: use the summary only and
+   ask the user to open Mizan and save any change, which rewrites the data in the current layout.
+2. For each part you need, `db_get data/users/<uid>/lists/data/<profile.docs[part]>`. For the transactions of December
+   2026, read the document `profile.docs['tx:2026-12']`, then `profile.docs['tx:2026-12_2']` if that key exists.
+3. Never list or read the `lists/data` collection as a whole. It also holds versions that are still being written and
+   old versions waiting to be deleted, so it has duplicates and items the user already deleted. Only the documents the
+   current `profile.docs` names are the user's data.
+4. If a document that `docs` names is not found, the page has saved a newer version since you read the profile (old
+   versions are deleted a few minutes after a save). Read `profile` again and use its new ids.
+
 Transaction shape (`Tx`): `{ id, type, date: 'YYYY-MM-DD', amount (minor units, > 0), accountId, note, categoryId?, toAccountId?,
-toAmount?, holdingId?, quantity?, debtId?, hawlKey?, purification?, direction?, createdAt, updatedAt }`.
+toAmount?, holdingId?, quantity?, debtId?, hawlKey?, purification?, direction?, tags?, createdAt, updatedAt }`.
 A transaction amount is in the currency of its `accountId`. A transfer between accounts of different currencies also has
 `toAmount`, the amount received in the currency of `toAccountId`.
 
-To answer "how much did I spend on X in month M" read `lists/tx/<M>` and add up the matching `expense` items (minor units,
-check each account's currency; do not add EGP and SAR amounts together without converting at the saved rate).
+To answer "how much did I spend on X in month M" read the `tx:<M>` parts and add up the matching `expense` items (minor
+units, check each account's currency; do not add EGP and SAR amounts together without converting at the saved rate).
 
 ## 4. Queue an action in the inbox
 
-Add ONE document per request at `data/users/<uid>/lists/inbox/<id>` (`db_write`, a new `set`). Choose a fresh id of letters
-and digits, for example `c` + a timestamp + a random suffix (`cmgx8k2q41`). Never reuse an id and never overwrite a request.
+Add ONE new document per request at `data/users/<uid>/lists/inbox/<id>` (`db_write`, a new `set`). Choose a fresh id of
+letters and digits, for example `c` + a timestamp + a random suffix (`cmgx8k2q41`).
 
 ```
 {
   "id": "<same as the document id>",
-  "createdAt": "2026-12-09T10:15:00.000Z",       // ISO timestamp, now
+  "createdAt": "2026-12-09T10:15:00.000Z",       // required: ISO timestamp, now
   "source": "claude",
   "note": "صرفت 150 ريال بنزين",                   // a short Arabic sentence the user will see
   "status": "pending",
@@ -138,19 +167,41 @@ and digits, for example `c` + a timestamp + a random suffix (`cmgx8k2q41`). Neve
 }
 ```
 
-`action.payload` is the reducer action without its `type`. The page applies pending requests in `createdAt` order, as soon as
-Mizan is open and writable (it can be a minute; if Mizan is closed, it happens the next time the user opens it).
-The user sees "سجّلت N عمليات من Claude" with an undo button.
+`action.payload` is the reducer action without its `type`. The page applies pending requests in `createdAt` order (a
+request without a valid `createdAt` goes last), as soon as Mizan is open and can save (it can take a minute; if Mizan is
+closed, it happens the next time the user opens it). It applies up to 20 requests at a time and saves them before it marks
+them `applied`. The user then sees one notification for the batch, for example "سجّلت 3 عمليات من Claude" or
+"Claude مسح معاملة", with an undo button. The undo works only while nothing else has changed since.
 
-Size limits: a request is at most 16 KB, every text at most 500 characters, every list at most 120 items.
+Write each request once. Never edit, overwrite, reuse or delete a request that is no longer `pending` (`claimed`,
+`applied` or `rejected`): a correction is a NEW request with a new id. Do not edit a `pending` request either, because the
+page may be claiming it at that moment: wait for its result, then queue the correction (for example a `tx/update` of the
+`resultId`).
+
+Limits for one request: `action` is at most 16 KB of JSON, every text (and every key) in it at most 500 characters, every
+list in it at most 120 items, and its objects nest at most 32 levels deep. A request over a limit is rejected. Keep `note`
+under 200 characters (the app shows no more).
+
+Daily limits (the user's local calendar day, every device together; a rejected request does not count):
+
+- at most 5 `tx/delete` requests are applied a day;
+- at most 100 requests of any kind are applied a day.
+
+A request over a limit is rejected with an Arabic reason: tell the user to do the rest in Mizan or the next day. Before the
+day's first request that changes or deletes recorded data (`tx/update`, `tx/delete`, `account/update`, `holding/update`,
+`goal/update`, `debt/update`, `recurring/update`), the page first saves a backup of all the data, listed with the other
+backups in Mizan's settings. If that backup cannot be saved, those requests are rejected and can be queued again later;
+additions are not affected.
 
 ### 4.1 Whitelist
 
 Only these `action.type` values are accepted; anything else is rejected:
 `tx/add`, `tx/update`, `tx/delete`, `account/add`, `account/update`, `holding/add`, `holding/update`, `holding/setPrice`,
-`goal/add`, `goal/update`, `debt/add`, `debt/update`, `recurring/add`, `recurring/update`, `budget/set`, `settings/update`
-(only the keys `metalPrices` and `metalPricesUpdatedAt`), `fx/setRate`.
-Not allowed from a chat: deleting accounts, goals, debts, holdings or rules, restoring or replacing the state, zakat records, base-currency change.
+`goal/add`, `goal/update`, `debt/add`, `debt/update`, `recurring/add`, `recurring/update`, `budget/set`, `settings/update`,
+`fx/setRate`.
+`settings/update` must be exactly `{ "patch": { ... } }` with only the keys `metalPrices` and `metalPricesUpdatedAt`.
+Not allowed from a chat: deleting accounts, goals, debts, holdings or rules, restoring or replacing the state, zakat records,
+base-currency change. The only thing a chat may delete is a transaction (`tx/delete`, section 4.3).
 
 ### 4.2 Rules for every request
 
@@ -180,7 +231,8 @@ Not allowed from a chat: deleting accounts, goals, debts, holdings or rules, res
 // "حوّلت 3000 ريال لأهلي مصر وصلوا 42800 جنيه"
 { "type": "transfer", "date": "2026-12-09", "amount": 300000, "accountId": "<SAR account>", "toAccountId": "<EGP account>", "toAmount": 4280000, "note": "تحويل للأهل" }
 
-// zakat (hawlKey = the hawl end date from summary.zakat.hawlEnd, so the payment counts toward it)
+// zakat (hawlKey = the end date of the hawl it pays: summary.zakat.hawlEnd for the current hawl, or
+// summary.zakat.unpaidRecords[].hawlEnd for a saved hawl still owed; a payment from a riyal account settles riyals first)
 { "type": "zakat", "date": "2026-12-20", "amount": 757500, "accountId": "<id>", "hawlKey": "2027-01-06", "note": "زكاة المال" }
 
 // charity; purification: true only for disposing of riba interest / impermissible income (not personal charity)
@@ -200,8 +252,9 @@ Not allowed from a chat: deleting accounts, goals, debts, holdings or rules, res
 ```
 
 `tx/update` is `{ "type": "tx/update", "payload": { "id": "<tx id>", "patch": { "amount": 17500, "note": "..." } } }` and
-`tx/delete` is `{ "payload": { "id": "<tx id>" } }`. Only change or delete a transaction after the user clearly asked and you
-know its id (read it from `lists/tx/<month>`).
+`tx/delete` is `{ "type": "tx/delete", "payload": { "id": "<tx id>" } }`. Change or delete a transaction only when the
+user clearly asked for it, you read it from its `tx:<month>` part and know its id, and the user confirmed that exact
+transaction. One request per transaction; at most 5 deletions a day (section 4).
 
 ### 4.4 Other requests (same envelope)
 
@@ -223,27 +276,35 @@ rejected, tell the user to update the app.
 
 ## 5. Check the result
 
-Read the same document again after a few seconds (`db_get data/users/<uid>/lists/inbox/<id>`), or list the collection.
+Read the same document again after a few seconds (`db_get data/users/<uid>/lists/inbox/<id>`). Only read it; never write
+to it again.
 
-- `status: 'pending'`: not applied yet (Mizan is closed, or still loading). Tell the user it will be applied the next time
-  they open Mizan. Do not queue the same thing again.
-- `status: 'claimed'`: the page is applying it right now. Wait and read again.
-- `status: 'applied'`: done. `resultId` is the id of the new entity (for example the new transaction id).
-- `status: 'rejected'`: `error` holds an Arabic explanation from the app's validation (for example "المبلغ أكبر من المتبقي على الدين").
-  Show it to the user, fix the cause with them, then queue a NEW request with a new id.
+- `status: 'pending'`: not applied yet (Mizan is closed, still loading, or cannot save right now). Tell the user it will be
+  applied the next time they open Mizan. Do not queue the same thing again.
+- `status: 'claimed'`: the page is applying it right now (`claimedBy`, `claimedAt`). Wait and read again. If that page
+  closes before it finishes, another open Mizan page takes the request over after about two minutes.
+- `status: 'applied'`: done and saved. `resultId` is the id of the new entity (for example the new transaction id),
+  `appliedAt` the time, and `appliedHash` identifies the exact content that was applied (a hash of `createdAt` and
+  `action`).
+- `status: 'rejected'`: `error` holds an Arabic explanation from the app's validation or limits (for example
+  "المبلغ أكبر من المتبقي على الدين"). Show it to the user, fix the cause with them, then queue a NEW request with a new id.
 
-Never claim that something was saved before the status is `applied`.
+Never claim that something was saved before the status is `applied`. Applied and rejected requests are deleted by the page
+after 30 days.
 
 ## 6. What never to do
 
-- Never write `profile`, `accounts`, `categories`, `holdings`, `recurring`, `goals`, `debts`, `zakatRecords`, `snapshots`,
-  `summary` or `lists/tx/*` directly. The page is their only writer; a direct write can corrupt the user's data or be lost.
+- Never write or delete `profile`, `summary`, anything under `lists/data` or `lists/backups`, or a document of the old
+  layout. The page is their only writer; a direct write can corrupt the user's data or be lost.
 - Never invent ids, accounts, categories or amounts. If an id is not in the summary or raw docs, ask.
 - Never use floats or decimal strings for money; never send major units (150) where minor units (15000) are required.
 - Never add or compare amounts of different currencies without converting (use `*Base` fields or the saved rate); never
   hide which currency a number is in.
-- Never reuse or overwrite an inbox document, and never queue the same request twice because the first is still `pending`.
-- Never delete data, or change settings other than metal prices, from a chat. Tell the user to do it in the app.
+- Never edit, overwrite, reuse or delete an inbox document after you created it, and never queue the same request twice
+  because the first is still `pending`.
+- Never delete anything except a transaction the user clearly asked you to delete and confirmed (`tx/delete`, at most 5 a
+  day), and never change settings other than metal prices. Everything else (accounts, goals, debts, holdings, rules,
+  zakat records, backups, the base currency) the user does in the app.
 - Never recommend interest-bearing accounts, treasury bills, conventional bonds, gambling or leveraged trading.
 
 ## 7. How to answer questions
@@ -260,8 +321,10 @@ Never claim that something was saved before the status is `applied`.
      compliant equity funds, real estate, halal business. Mention the conditions a ruling depends on.
    - Interest from a conventional bank is not income: it must be disposed of for public benefit without the intention of
      charity (تطهير). It appears in `purification.remaining`.
-   - For zakat details, inheritance and disputed rulings give the general rule, say it is general guidance and refer complex
-     or personal cases to a qualified scholar or Dar al-Ifta (دار الإفتاء).
+   - For zakat details, inheritance and disputed rulings give the general rule, say it is general guidance, and suggest
+     asking a scholar the user trusts (عالم تثق فيه) for complex or personal cases. Where verified sources differ, give both
+     views and say which one Mizan follows; name a body only when its source is in `investing.sources`. Where no source is
+     listed (bank certificates, purifying capital gains), say only that scholars differ.
 5. If the summary looks old (`updatedAt` far from `today`) or a number looks odd, say so and ask the user to open Mizan.
 
 ## 8. Examples
@@ -279,10 +342,14 @@ If the user did not say what arrived, ask; do not guess `toAmount`.
 User: "كام فلوسي المركونة؟" -> read `liquidity.idle` and `liquidity.lostMonthlyProfitIfIdle` from the summary; answer, then
 point to the plan screen "وزّع فلوسك" for compliant options.
 
-User: "هل عليّ زكاة؟" -> read `zakat` (`aboveNisab`, `remaining`, `hawlEnd`, `hawlEndHijri`); give the amount and the date, add the
-fiqh caution, and offer to queue the `zakat` payment when they pay.
+User: "هل عليّ زكاة؟" -> read `zakat` (`aboveNisab`, `remaining`, `hawlEnd`, `hawlEndHijri`, and per currency
+`currentByCurrency`; `unpaidRecords` for a closed hawl not fully paid); give the amount in each currency it is owed in and the
+date, add the fiqh caution, and offer to queue the `zakat` payment when they pay. "لسه عليّا كام ريال زكاة؟" ->
+`currentByCurrency.SAR.remaining` plus each `unpaidRecords[].byCurrency.SAR.remaining`.
 
 User: "حدّث سعر الريال 14.4" -> `fx/setRate` with `{ currency: 'SAR', rate: 14.4, date: <today> }`.
 
-User: "امسح آخر معاملة" -> read the latest month document, show the transaction you found, ask for confirmation, then queue
-`tx/delete` with its id. Tell the user they can undo it from the notification in Mizan.
+User: "امسح آخر معاملة" -> read the latest `tx:<month>` part (section 3), show the transaction you found, ask for confirmation,
+then queue one `tx/delete` with its id. Tell the user they can undo it from the notification in Mizan as long as they change
+nothing else first; Mizan also keeps a backup from before the day's first change by Claude. For more than 5 deletions in a
+day, send the user to the transactions screen in Mizan.

@@ -6,6 +6,7 @@ import { diffDays } from '../../src/core/dates.js';
 import {
   targetAllocation, expectedReturnFor, xirr, computePortfolio,
 } from '../../src/domain/portfolio.js';
+import { rebalancePlan } from '../../src/domain/rebalance.js';
 
 const near = (actual, expected, eps = 1e-9, msg = '') => {
   assert.ok(actual !== null && Math.abs(actual - expected) <= eps, `${msg} expected ${expected}, got ${actual}`);
@@ -612,4 +613,46 @@ test('maturities carry the holding currency and the base value; an opening cost 
   assert.deepEqual(p.maturities, [{
     holding: sukuk, maturityDate: '2027-01-15', daysLeft: 37, value: sar(5250), currency: 'SAR', valueBase: egp(75232.5),
   }]);
+});
+
+test('computePortfolio: the long-term figures use the rebalancing plan\'s holdings (exits left out, other classes never drift)', () => {
+  const build = (extra) => {
+    const f = fixture({ today: '2026-12-09' });
+    const add = (assetClass, pounds, more = {}) => f.holding({
+      assetClass, unit: 'unit', openingQuantity: 1000, price: egp(pounds / 1000), openingCost: egp(pounds), openingDate: '2026-01-01',
+      priceDate: '2026-12-01', purificationPct: 0, ...more,
+    });
+    // the balanced profile exactly on target
+    add('islamic_deposit', 200000); add('money_market', 50000); add('sukuk', 200000); add('gold', 200000);
+    const kept = extra(add);
+    return { f, kept, p: computePortfolio(f.state, f.today) };
+  };
+  // A: a compliant stock outside the target is counted in the value but never drifts
+  const a = build((add) => { add('equity_fund', 350000); return add('stock', 70000, { name: 'سهم' }); });
+  const lt = a.p.longTerm;
+  assert.equal(lt.value, egp(1070000));
+  assert.equal(lt.byClass.stock, egp(70000));
+  const stock = lt.drift.find((d) => d.assetClass === 'stock');
+  assert.equal(stock.inTarget, false);
+  near(stock.currentPct, 700 / 107, 1e-9);
+  assert.ok(lt.drift.filter((d) => d.assetClass !== 'stock').every((d) => d.inTarget));
+  near(lt.maxAbsDriftPct, 35 - 35000 / 1070, 1e-9, 'the largest drift among the target classes');
+  assert.equal(lt.needsRebalance, false);
+  assert.deepEqual(lt.excluded.noncompliant, []);
+  assert.deepEqual(lt.excluded.nonTarget.map((x) => [x.assetClass, x.label, x.value]), [['stock', 'أسهم', egp(70000)]]);
+  const planA = rebalancePlan(a.f.state, a.f.today, { portfolio: a.p });
+  assert.deepEqual(planA.before.outsideBand, []);
+  assert.equal(planA.before.maxAbsDriftPct, lt.maxAbsDriftPct, 'the same drift the dashboard and the plan screen show');
+
+  // B: equity held only through a non-compliant fund: it is to be exited, so equity is missing from the target
+  const b = build((add) => add('equity_fund', 350000, { name: 'صندوق أسهم تقليدي', shariaStatus: 'noncompliant' }));
+  const ltB = b.p.longTerm;
+  assert.equal(ltB.value, egp(650000), 'the exit is left out of the long-term value');
+  assert.equal(ltB.byClass.equity_fund, undefined);
+  assert.deepEqual(ltB.excluded.noncompliant, [{ holdingId: b.kept.id, name: 'صندوق أسهم تقليدي', assetClass: 'equity_fund', valueBase: egp(350000) }]);
+  near(ltB.drift.find((d) => d.assetClass === 'equity_fund').diffPct, -35);
+  assert.equal(ltB.needsRebalance, true);
+  const planB = rebalancePlan(b.f.state, b.f.today, { portfolio: b.p });
+  assert.ok(planB.before.outsideBand.includes('equity_fund'));
+  assert.equal(planB.before.maxAbsDriftPct, ltB.maxAbsDriftPct);
 });

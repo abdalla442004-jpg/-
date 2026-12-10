@@ -357,15 +357,24 @@ function computeByClass(items, totalValue) {
 }
 
 /**
- * Long-term bucket vs the target allocation, in the base currency.
+ * Long-term bucket vs the target allocation, in the base currency. It works on the same holdings as rebalancePlan
+ * (SPEC §15.3.3), so the dashboard insight, the allocation plan, monthsToBand and the advice screen agree:
+ * - non-compliant holdings are exits, not part of the allocation: left out of value, byClass and drift and listed in
+ *   excluded.noncompliant [{ holdingId, name, assetClass, valueBase }];
+ * - held classes outside the target allocation count in the total (they are part of the portfolio) but are never
+ *   traded: their drift rows have inTarget false and never call for a rebalance; excluded.nonTarget lists them
+ *   [{ assetClass, label, value, pct }] (pct of the long-term value).
  * drift.diffPct = currentPct - targetPct (negative = underweight);
  * drift.diffAmount = targetPct x longValue / 100 - currentValue (positive = amount to add to reach the target).
+ * maxAbsDriftPct and needsRebalance look at the target classes only.
  */
 function computeLongTerm(items, settings) {
   const longItems = items.filter((it) => it.bucket === 'long');
-  const value = sumBy(longItems, (it) => it.valueBase);
+  const isExit = (it) => it.holding.shariaStatus === 'noncompliant';
+  const kept = longItems.filter((it) => !isExit(it));
+  const value = sumBy(kept, (it) => it.valueBase);
   const byClass = {};
-  for (const it of longItems) {
+  for (const it of kept) {
     if (it.position.quantity > 0) byClass[it.assetClass] = (byClass[it.assetClass] || 0) + it.valueBase;
   }
   const target = targetAllocation(settings);
@@ -382,10 +391,11 @@ function computeLongTerm(items, settings) {
       diffPct: currentPct - targetPct,
       diffAmount: roundMinor((targetPct * value) / 100 - currentValue),
       currentValue,
+      inTarget: targetPct > 0,
     };
   }).sort((a, b) => b.targetPct - a.targetPct || b.currentPct - a.currentPct
     || classRank(a.assetClass) - classRank(b.assetClass));
-  const maxAbsDriftPct = drift.reduce((m, d) => Math.max(m, Math.abs(d.diffPct)), 0);
+  const maxAbsDriftPct = drift.reduce((m, d) => (d.inTarget ? Math.max(m, Math.abs(d.diffPct)) : m), 0);
   return {
     value,
     byClass,
@@ -393,6 +403,14 @@ function computeLongTerm(items, settings) {
     drift,
     maxAbsDriftPct,
     needsRebalance: maxAbsDriftPct > REBALANCE_THRESHOLD_PCT + PCT_EPSILON && value > 0,
+    excluded: {
+      noncompliant: longItems.filter((it) => isExit(it) && it.position.quantity > 0).map((it) => ({
+        holdingId: it.holding.id, name: it.holding.name, assetClass: it.assetClass, valueBase: it.valueBase,
+      })),
+      nonTarget: drift.filter((d) => !d.inTarget && d.currentValue > 0).map((d) => ({
+        assetClass: d.assetClass, label: d.label, value: d.currentValue, pct: d.currentPct,
+      })),
+    },
   };
 }
 

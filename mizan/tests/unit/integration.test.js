@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { startClaudeIntegration, appliedMessage } from '../../src/claude/integration.js';
+import { startClaudeIntegration, appliedMessage, rejectedMessage, MSG_UNDO_TOO_LATE, MSG_UNDO_TOO_LATE_CHANGED } from '../../src/claude/integration.js';
 import { createFakeDb } from './_fakedb.js';
 import { buildClaudeSummary } from '../../src/claude/summary.js';
 import { saveFile } from '../../src/ui/files.js';
@@ -137,7 +137,7 @@ test('write errors are swallowed and remembered', async () => {
   integ.stop();
 });
 
-test('inbox items are applied, toasted with an undo that undoes once per action, and rejected ones are reported', async () => {
+test('inbox items are applied, toasted with an undo that reverts the batch, and rejected ones are reported', async () => {
   const { fake, store, toasts, integ } = setup();
   fake.seed(`${INBOX}/a1`, { id: 'a1', createdAt: '2026-12-09T10:00:00.000Z', status: 'pending', note: '', action: { type: 'tx/add', payload: {} } });
   fake.seed(`${INBOX}/a2`, { id: 'a2', createdAt: '2026-12-09T10:00:01.000Z', status: 'pending', note: '', action: { type: 'tx/add', payload: {} } });
@@ -173,6 +173,89 @@ test('appliedMessage uses the right Arabic count forms', () => {
   assert.equal(appliedMessage(2), 'سجّلت عمليتين من Claude');
   assert.equal(appliedMessage(3), 'سجّلت 3 عمليات من Claude');
   assert.equal(appliedMessage(11), 'سجّلت 11 عملية من Claude');
+});
+
+test('appliedMessage names what happened: deletions are never "recorded"; a mix lists each kind', () => {
+  const of = (types) => types.map((action) => ({ action }));
+  const rep = (type, n) => Array.from({ length: n }, () => type);
+  assert.equal(appliedMessage(of(['tx/add', 'account/add'])), 'سجّلت عمليتين من Claude');
+  assert.equal(appliedMessage(of(['tx/delete'])), 'Claude مسح معاملة');
+  assert.equal(appliedMessage(of(rep('tx/delete', 2))), 'Claude مسح معاملتين');
+  assert.equal(appliedMessage(of(rep('tx/delete', 5))), 'Claude مسح 5 معاملات');
+  assert.equal(appliedMessage(of(rep('tx/delete', 20))), 'Claude مسح 20 معاملة');
+  assert.equal(appliedMessage(of(['tx/update'])), 'Claude عدّل حاجة واحدة');
+  assert.equal(appliedMessage(of(['holding/setPrice', 'budget/set', 'goal/update'])), 'Claude عدّل 3 حاجات');
+  assert.equal(appliedMessage(of([...rep('tx/add', 3), ...rep('tx/update', 2), ...rep('tx/delete', 15)])),
+    'نفّذت 20 طلب من Claude (ضاف 3، عدّل 2، مسح 15)');
+  assert.equal(appliedMessage(of(['tx/add', 'tx/delete'])), 'نفّذت طلبين من Claude (ضاف 1، مسح 1)');
+  for (const n of [1, 2, 3, 15]) assert.doesNotMatch(appliedMessage(of(rep('tx/delete', n))), /سجّل/);
+});
+
+test('rejectedMessage uses the right count forms and quotes the first reason', () => {
+  assert.equal(rejectedMessage([{ error: 'سبب' }]), 'Claude بعت طلب واحد ومقدرناش ننفّذه (سبب)');
+  assert.equal(rejectedMessage([{ error: 'سبب' }, {}]), 'Claude بعت طلبين ومقدرناش ننفّذها (سبب)');
+  assert.equal(rejectedMessage(Array.from({ length: 4 }, () => ({}))), 'Claude بعت 4 طلبات ومقدرناش ننفّذها');
+  assert.equal(rejectedMessage(Array.from({ length: 15 }, () => ({}))), 'Claude بعت 15 طلب ومقدرناش ننفّذها');
+});
+
+const req = (id, sec, type = 'tx/add') => ({ id, createdAt: `2026-12-09T10:00:0${sec}.000Z`, status: 'pending', note: '', action: { type, payload: {} } });
+
+test('the undo never touches the user\'s own later entry: once anything changed after the batch it warns instead', async () => {
+  const { fake, store, toasts, integ } = setup();
+  fake.seed(`${INBOX}/a1`, req('a1', 0));
+  fake.seed(`${INBOX}/a2`, req('a2', 1));
+  await wait(100);
+  assert.equal(store.dispatched.length, 2);
+  store.dispatch({ type: 'user/own' }); // the user records something before tapping the toast's undo
+  const ok = toasts.find((t) => t.o && t.o.action);
+  ok.o.action.onClick();
+  assert.equal(store.undone, 0, 'nothing was undone');
+  const warn = toasts.at(-1);
+  assert.equal(warn.o.type, 'warning');
+  assert.equal(warn.m, MSG_UNDO_TOO_LATE);
+  integ.stop();
+});
+
+test('a batch with changes or deletions warns with the backup hint; a batch already superseded gets no undo button', async () => {
+  const { fake, store, toasts, integ } = setup();
+  fake.seed(`${INBOX}/u1`, req('u1', 0, 'tx/update'));
+  await wait(100);
+  store.dispatch({ type: 'user/own' });
+  toasts.find((t) => t.o && t.o.action).o.action.onClick();
+  assert.equal(toasts.at(-1).m, MSG_UNDO_TOO_LATE_CHANGED);
+  integ.stop();
+
+  // the user acts while the batch is being saved: the toast comes without an undo
+  const s2 = setup();
+  s2.store.flush = async () => { s2.store.dispatch({ type: 'user/own' }); return true; };
+  s2.fake.seed(`${INBOX}/a1`, req('a1', 0));
+  await wait(100);
+  const toast = s2.toasts.find((t) => /سجّلت/.test(t.m));
+  assert.ok(toast, 'applied toast');
+  assert.equal(toast.o.action, undefined);
+  s2.integ.stop();
+});
+
+test('rejections alone get one warning and no success toast; the device id goes into the claims', async () => {
+  const s1 = setup(undefined, { deviceId: 'devX' });
+  s1.fake.seed(`${INBOX}/b1`, req('b1', 0, 'account/delete'));
+  s1.fake.seed(`${INBOX}/a1`, req('a1', 1));
+  await wait(100);
+  assert.equal(s1.toasts.filter((t) => t.o.type === 'warning').length, 1);
+  assert.match(s1.fake.dump(`${INBOX}/a1`)[`${INBOX}/a1`].appliedBy, /^devX:/);
+  s1.integ.stop();
+
+  // without the option, the db adapter's device id (store.storage.deviceId) is used
+  const fake = createFakeDb();
+  const store = fakeStore();
+  store.storage = { deviceId: 'devS' };
+  const toasts = [];
+  const integ = startClaudeIntegration({ store, db: fake.db, uid: UID, getDerivedFor: derived, today: () => TODAY, toast: (m, o) => toasts.push({ m, o }), ...opts });
+  fake.seed(`${INBOX}/b2`, req('b2', 0, 'account/delete'));
+  await wait(100);
+  assert.deepEqual(toasts.map((t) => t.o.type), ['warning']);
+  assert.match(fake.dump(`${INBOX}/b2`)[`${INBOX}/b2`].appliedBy, /^devS:/);
+  integ.stop();
 });
 
 test('saveFile in Claude mode goes through downloads.save and maps errors', async () => {

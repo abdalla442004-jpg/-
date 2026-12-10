@@ -5,6 +5,7 @@ import { makeZakatRecord } from '../../src/core/schema.js';
 import { buildDemoState } from '../../src/data/demo.js';
 import { computeInsights } from '../../src/domain/insights.js';
 import { derive } from '../../src/domain/derive.js';
+import { formatMoney } from '../../src/core/money.js';
 
 const TODAY = '2026-12-09';
 const SEVERITIES = ['danger', 'warning', 'info', 'success'];
@@ -262,9 +263,11 @@ test('noncompliant holdings: danger, advise exit and purification', () => {
   assert.equal(i.severity, 'danger');
   assert.ok(i.title.includes('سهم بنك تقليدي'));
   assert.ok(i.message.includes('5,000'));
-  assert.ok(i.message.includes('تتخلص'));
-  assert.ok(i.message.includes('لازم تخرج منه في أقرب فرصة'), 'exiting is required, not just better');
-  assert.ok(!i.message.includes('الأفضل'));
+  assert.ok(i.message.includes('تخلّص من عائده المحرّم'));
+  // one wording on every screen (holding form, investments, purification, advice): exit, not "better" or "safer"
+  assert.ok(i.message.includes('اخرج منه في أقرب فرصة'), 'exiting is required, not just better');
+  assert.ok(i.title.includes('غير متوافق حسب قواعد ميزان'));
+  assert.ok(!i.message.includes('الأفضل') && !i.message.includes('الأحوط'));
   assert.equal(i.action.route, 'investments');
   // review status is not flagged here, and a sold-out noncompliant holding is ignored
   f.holding({ name: 'تحت المراجعة', assetClass: 'stock', shariaStatus: 'review', price: egp(50), openingQuantity: 10, openingCost: egp(400), openingDate: '2026-01-01' });
@@ -506,4 +509,76 @@ test('debts and holdings in another currency are named in their own currency, at
   for (const id of [`debt-overdue:${owe.id}`, `debt-due:${lent.id}`, `maturity:${dep.id}`, `noncompliant:${bad.id}`]) assert.doesNotMatch(msg(id), /ج\.م/, id);
   // a pound debt next to them keeps the pound
   assert.match(msg(`debt-due:${pound.id}`), /⁦700⁩ ج\.م/);
+});
+
+// ---------------------------------------------------------------------------
+// final review
+// ---------------------------------------------------------------------------
+
+test('an amount under one pound keeps its piasters, so money still owed never reads as 0', () => {
+  const { f, bank } = healthy();
+  f.tx({ type: 'income', amount: egp(0.4), accountId: bank.id, categoryId: 'inc_interest', date: '2026-12-08' });
+  const p = byId(run(f), 'purification');
+  assert.ok(p);
+  assert.ok(p.message.includes('0.40'), p.message);
+});
+
+test('settings actions open their own section (metals, data)', () => {
+  const stale = healthy({ metalPricesUpdatedAt: '2026-11-01', lastBackupAt: '2026-11-01T10:00:00.000Z' });
+  assert.deepEqual(byId(run(stale.f), 'metal-price-stale').action, { label: 'حدّث الأسعار', route: 'settings', params: { section: 'metals' } });
+  assert.deepEqual(byId(run(stale.f), 'backup').action.params, { section: 'data' });
+  const none = healthy({ metalPrices: { gold24: 0, gold21: 0, gold18: 0, silver: 0 }, metalPricesUpdatedAt: null });
+  assert.deepEqual(byId(run(none.f), 'metal-price-missing').action.params, { section: 'metals' });
+});
+
+test('zakat soon shows this hawl\'s estimate only; zakat still owed from a closed hawl is its own insight', () => {
+  const { f, bank } = healthy({ hawlStartDate: '2026-01-17' });
+  f.tx({ type: 'income', amount: egp(200000), accountId: bank.id, categoryId: 'inc_business', date: '2026-02-01' });
+  f.state.zakatRecords.push(makeZakatRecord({ hawlStart: '2025-01-28', hawlEnd: '2026-01-17', due: egp(4000), net: egp(160000), nisab: egp(100000), rate: 2.5 }, f.env()));
+  const list = run(f);
+  const owed = byId(list, 'zakat-due');
+  assert.equal(owed.title, 'عليك زكاة متبقية');
+  assert.ok(owed.message.includes('4,000'), owed.message);
+  const soon = byId(list, 'zakat-soon');
+  const { zakat } = derive(f.state, TODAY);
+  assert.ok(zakat.remainingCurrent > 0 && zakat.unpaidRecordsTotal === egp(4000));
+  const pounds = (minor) => formatMoney(Math.round(minor / 100) * 100, { currency: 'EGP' });
+  assert.ok(soon.message.includes(pounds(zakat.remainingCurrent)), soon.message);
+  assert.ok(!soon.message.includes(pounds(zakat.remainingCurrent + egp(4000))), 'never folded into the next hawl');
+});
+
+test('a hawl that ended on a past day asks for the metal price of that day', () => {
+  const { f } = healthy({ hawlStartDate: '2025-12-20', metalPricesUpdatedAt: '2026-12-19' }); // due 2026-12-09
+  const s = byId(run(f, '2026-12-20'), 'metal-price-stale');
+  assert.ok(s);
+  assert.equal(s.title, 'محتاج سعر الذهب يوم الحول');
+  assert.match(s.message, /\(9 ديسمبر 2026\)/);
+  assert.match(s.message, /19 ديسمبر 2026/);
+  assert.deepEqual(s.action.params, { section: 'metals' });
+});
+
+test('rebalance and non-target: the same holdings as the rebalancing plan', () => {
+  const { f } = healthy();
+  const add = (assetClass, pounds, more = {}) => f.holding({
+    assetClass, unit: 'unit', openingQuantity: 1000, price: egp(pounds / 1000), openingCost: egp(pounds), openingDate: '2026-01-01',
+    priceDate: '2026-12-01', purificationPct: 0, ...more,
+  });
+  // the balanced profile on target, plus a compliant stock outside the target
+  add('islamic_deposit', 200000); add('money_market', 50000); add('sukuk', 200000); add('gold', 200000); add('equity_fund', 350000);
+  add('stock', 70000, { name: 'سهم' });
+  const list = run(f);
+  assert.equal(byId(list, 'rebalance'), undefined, 'a class outside the target never counts as drift');
+  const nt = byId(list, 'non-target');
+  assert.ok(nt);
+  assert.equal(nt.severity, 'info');
+  assert.match(nt.message, /أسهم برا توزيعك المستهدف \(7% من محفظتك الطويلة\)/);
+  assert.deepEqual(nt.action, { label: 'خصّص التوزيع', route: 'settings', params: { section: 'investing' } });
+  // a small one (within the band) is not worth a hint
+  const small = healthy();
+  const addSmall = (assetClass, pounds) => small.f.holding({
+    assetClass, unit: 'unit', openingQuantity: 1000, price: egp(pounds / 1000), openingCost: egp(pounds), openingDate: '2026-01-01', priceDate: '2026-12-01', purificationPct: 0,
+  });
+  addSmall('islamic_deposit', 200000); addSmall('money_market', 50000); addSmall('sukuk', 200000); addSmall('gold', 200000); addSmall('equity_fund', 350000);
+  addSmall('stock', 30000);
+  assert.equal(byId(run(small.f), 'non-target'), undefined);
 });

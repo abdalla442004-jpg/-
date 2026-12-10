@@ -242,6 +242,11 @@ test('mapDbError (F-18): Arabic message and flags per code; only size errors cou
   assert.equal(expired.readOnly, true);
   assert.equal(expired.sessionExpired, true);
   assert.equal(expired.message, DB_MESSAGES.session);
+  // the app keeps accepting entries in memory, so the message says plainly that they will not be kept, never "read-only"
+  for (const text of [DB_MESSAGES.readOnly, DB_MESSAGES.session]) {
+    assert.match(text, /مش هتتحفظ لما تقفل الصفحة/);
+    assert.doesNotMatch(text, /للقراءة بس/);
+  }
   for (const code of ['rate_limited', 'resource_exhausted']) {
     assert.equal(m(code).transient, true, code);
     assert.equal(m(code).message, DB_MESSAGES.rate, code);
@@ -286,6 +291,7 @@ test('adapter shape and first run: load() is null, lastSavedAt() is null, nothin
   assert.equal(s.kind, 'claude');
   assert.equal(s.degraded, false);
   assert.equal(s.fallbackReason, null);
+  assert.equal(s.deviceId, 'devA', 'the device id the docs carry (the chat inbox claims with it)');
   for (const fn of ['load', 'lastSavedAt', 'save', 'saveBackup', 'saveRawBackup', 'listBackups', 'loadBackup', 'loadRawBackup', 'deleteBackup', 'clear', 'requestPersistence', 'onExternalSave']) {
     assert.equal(typeof s[fn], 'function', fn);
   }
@@ -1140,10 +1146,11 @@ test('backup quotas per reason: auto 2, before-replace 2, other 3; the oldest go
   list = await s.listBackups();
   assert.equal(list.filter((b) => b.reason.startsWith('custom')).length, 3);
   assert.equal(list.filter((b) => b.reason === 'auto').length, 2, 'other reasons do not evict autos');
-  for (const reason of ['before-reset', 'corrupt']) {
+  for (const reason of ['before-reset', 'corrupt', 'before-claude']) {
     for (let i = 0; i < 3; i += 1) await s.saveBackup(state, reason);
     assert.equal((await s.listBackups()).filter((b) => b.reason === reason).length, 2);
   }
+  assert.equal((await s.listBackups()).filter((b) => b.reason.startsWith('custom')).length, 3, 'before-claude has its own quota');
   assert.ok((await s.listBackups()).every((b, i, arr) => i === 0 || arr[i - 1].createdAt >= b.createdAt), 'newest first');
 });
 

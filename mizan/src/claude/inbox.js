@@ -8,8 +8,14 @@
 // when that save worked, write the final statuses (retried with backoff until they land). A claim older than
 // INBOX_CLAIM_TTL_MS may be taken over. Transactions a request creates or updates carry the tag `claude:<docId>:<hash>`,
 // so a later session or another device finds the change in the saved state and only writes the status.
+//
+// Safety limits (per local calendar day, counted from the applied request docs of every device and from this
+// processor's own work): at most INBOX_DAILY_LIMITS.deletes deletions and INBOX_DAILY_LIMITS.requests changes in all;
+// requests over a limit are rejected with an Arabic reason. Before the day's first request that changes or deletes
+// recorded data (INBOX_DESTRUCTIVE), the state is copied to a backup with reason 'before-claude'.
 
 import { ValidationError } from '../state/reducer.js';
+import { todayISO } from '../core/dates.js';
 
 /** Reducer actions Claude may queue. `fx/setRate` (SPEC 13) is refused by the reducer until it exists there. */
 export const INBOX_ACTIONS = [
@@ -26,6 +32,17 @@ export const INBOX_LIMITS = Object.freeze({ maxRequestBytes: 16 * 1024, maxTextL
 
 /** A claim older than this may be taken over (its owner probably closed the page). */
 export const INBOX_CLAIM_TTL_MS = 2 * 60 * 1000;
+
+/** Per local calendar day: deletions, and changes of any kind (requests whose change was already saved don't count). */
+export const INBOX_DAILY_LIMITS = Object.freeze({ deletes: 5, requests: 100 });
+
+/** Requests that change or delete what the user recorded: the day's first one is preceded by a backup. */
+export const INBOX_DESTRUCTIVE = Object.freeze([
+  'tx/delete', 'tx/update', 'account/update', 'holding/update', 'goal/update', 'debt/update', 'recurring/update',
+]);
+
+/** The reason of that backup (storage.saveBackup). */
+export const INBOX_BACKUP_REASON = 'before-claude';
 
 const MARKER_PREFIX = 'claude:';
 const MAX_MARKERS_PER_TX = 5;
@@ -48,6 +65,10 @@ const MSG_TOO_BIG = 'الطلب كبير أوي (أكتر من 16 كيلوباي
 const MSG_TEXT_TOO_LONG = 'في نص جوه الطلب أطول من 500 حرف. اختصره وابعت الطلب تاني.';
 const MSG_LIST_TOO_LONG = 'في قائمة جوه الطلب فيها أكتر من 120 عنصر. قسّمها على كذا طلب.';
 const MSG_GENERIC = 'الطلب مقدرش يتنفذ';
+const MSG_DELETE_LIMIT = 'Claude ميقدرش يمسح أكتر من 5 معاملات في اليوم. امسح الباقي بنفسك من صفحة المعاملات.';
+const MSG_DAILY_LIMIT = 'Claude ميقدرش ينفّذ أكتر من 100 طلب في اليوم. ابعت الباقي بكرة أو سجّله بنفسك.';
+const MSG_BACKUP_FAILED = 'مقدرناش نعمل نسخة احتياطية قبل التعديل ده، فمنفّذناش الطلب. ابعته تاني بعد شوية.';
+const TALLY_EVERY_MS = 60 * 1000;
 
 // Add actions: the state collection that receives the new entity and the payload key that describes it.
 const ADD_TARGET = {
@@ -215,8 +236,9 @@ function sameFields(raw, entity, nested = false) {
 // ---------------------------------------------------------------------------
 
 /**
- * createInboxProcessor({ db, uid, store, onApplied?, deviceId?, now?, retryDelayMs?, maxRetryDelayMs?, claimTtlMs? })
- *   -> { start(), stop(), processNow() -> Promise<{ applied, rejected }>, handled() -> ids }
+ * createInboxProcessor({ db, uid, store, onApplied?, deviceId?, now?, retryDelayMs?, maxRetryDelayMs?, claimTtlMs?,
+ *   saveBackup?, listBackups? }) -> { start(), stop(), processNow() -> Promise<{ applied, rejected }>, handled() -> ids }
+ * saveBackup(state, reason, { day }) / listBackups(): default to store.storage's (the 'before-claude' backup).
  * onApplied({ applied, rejected, recovered, dispatched, before, after, undoable, undo() }) once per saved batch:
  *   applied    requests this batch dispatched (contiguous undo entries; `dispatched` = applied.length);
  *   rejected   requests refused (Arabic `error`);
@@ -226,7 +248,7 @@ function sameFields(raw, entity, nested = false) {
  */
 export function createInboxProcessor({
   db, uid, store, onApplied, deviceId, now = () => new Date().toISOString(),
-  retryDelayMs = 3000, maxRetryDelayMs = 5 * 60 * 1000, claimTtlMs = INBOX_CLAIM_TTL_MS,
+  retryDelayMs = 3000, maxRetryDelayMs = 5 * 60 * 1000, claimTtlMs = INBOX_CLAIM_TTL_MS, saveBackup, listBackups,
 } = {}) {
   const collectionPath = `data/users/${uid}/lists/inbox`;
   const me = `${deviceId ? `${String(deviceId)}:` : ''}${randomId()}`; // unique per processor (two tabs never share it)
@@ -248,6 +270,8 @@ export function createInboxProcessor({
   let failures = 0;
   let lastPrune = null;
   let scanDueAt = null;
+  let tally = { day: null, requests: new Set(), deletes: new Set(), checkedAt: -Infinity }; // today's applied requests
+  let backupDay = null; // the local day of the last 'before-claude' backup this processor took or found
 
   const nowIso = () => { const n = now(); return n instanceof Date ? n.toISOString() : String(n); };
   const nowMs = () => toMs(nowIso());
@@ -365,6 +389,70 @@ export function createInboxProcessor({
     return done.every(Boolean);
   }
 
+  // ----- daily limits and the backup before the day's first change ----------------
+
+  const dayOf = (ms) => (Number.isFinite(ms) ? todayISO(new Date(ms)) : null);
+  const isDestructive = (job) => !!job.action && INBOX_DESTRUCTIVE.includes(job.action.type);
+
+  /** Today's applied requests from the request docs (every device), read at most once a minute. */
+  async function refreshTally(active) {
+    const t = nowMs();
+    const day = dayOf(t);
+    if (tally.day !== day) tally = { day, requests: new Set(), deletes: new Set(), checkedAt: -Infinity };
+    if (!day || t - tally.checkedAt < TALLY_EVERY_MS) return;
+    tally.checkedAt = t;
+    let snap;
+    try { snap = await db.collection(collectionPath).where('status', '==', 'applied').get(); } catch { return; }
+    if (!active() || !snap || fromCache(snap) || tally.day !== day) return; // this processor's own counts still hold
+    for (const d of docsOf(snap)) {
+      const data = dataOf(d);
+      if (!data || dayOf(toMs(data.appliedAt)) !== day) continue;
+      tally.requests.add(d.id);
+      if (isObj(data.action) && data.action.type === 'tx/delete') tally.deletes.add(d.id);
+    }
+  }
+
+  /** Why this new change may not be applied today (Arabic), or null. */
+  function overLimit(job) {
+    if (tally.requests.has(job.id)) return null; // counted already: dispatched before a save that failed
+    if (tally.requests.size >= INBOX_DAILY_LIMITS.requests) return MSG_DAILY_LIMIT;
+    if (job.action.type === 'tx/delete' && tally.deletes.size >= INBOX_DAILY_LIMITS.deletes) return MSG_DELETE_LIMIT;
+    return null;
+  }
+
+  function countApplied(job) {
+    tally.requests.add(job.id);
+    if (job.action.type === 'tx/delete') tally.deletes.add(job.id);
+  }
+
+  /**
+   * Before the day's first request that changes or deletes recorded data, a copy of the state goes to the backups
+   * (reason 'before-claude', once a day for every device: an existing one of today is enough). false when it failed.
+   */
+  async function backupFirst(batch, active) {
+    const state = store.getState();
+    if (!batch.some((j) => !j.dispatched && isDestructive(j) && !findApplied(j, state))) return true;
+    const day = dayOf(nowMs());
+    if (day && backupDay === day) return true;
+    const storage = store.storage || null;
+    const save = typeof saveBackup === 'function' ? saveBackup
+      : storage && typeof storage.saveBackup === 'function' ? storage.saveBackup.bind(storage) : null;
+    if (!save) return true; // a store without storage keeps no backups
+    const list = typeof listBackups === 'function' ? listBackups
+      : storage && typeof storage.listBackups === 'function' ? storage.listBackups.bind(storage) : null;
+    try {
+      const metas = list ? await list() : [];
+      const ofToday = (b) => b && b.reason === INBOX_BACKUP_REASON && (b.day || dayOf(toMs(b.createdAt))) === day;
+      if (day && Array.isArray(metas) && metas.some(ofToday)) { backupDay = day; return true; }
+    } catch { /* take one */ }
+    if (!active()) return false;
+    try {
+      await save(store.getState(), INBOX_BACKUP_REASON, day ? { day } : {});
+      backupDay = day;
+      return true;
+    } catch { return false; }
+  }
+
   // ----- store -----------------------------------------------------------------
 
   /** store.flush(); true only when the state is saved and the store is clean (not stale, no error). */
@@ -405,8 +493,11 @@ export function createInboxProcessor({
 
   const errorText = (e) => (isValidationError(e) && typeof e.message === 'string' && e.message.trim() ? e.message : MSG_GENERIC);
 
-  /** Dispatches the batch synchronously (no await: the user's own actions cannot land in between). */
-  function applyBatch(batch, runId) {
+  /**
+   * Dispatches the batch synchronously (no await: the user's own actions cannot land in between). Requests over a
+   * daily limit, and changes of recorded data when the backup before them failed, are rejected instead.
+   */
+  function applyBatch(batch, runId, backupFailed = false) {
     const s = statusOf();
     if (!writable(s) || s.error) return { before: null, after: null }; // changed while claiming: retried next pass
     const before = store.getState();
@@ -415,6 +506,8 @@ export function createInboxProcessor({
       const state = store.getState();
       const found = findApplied(job, state);
       if (found) { job.outcome = { status: 'applied', resultId: found.resultId, recovered: true }; continue; }
+      const refusal = (backupFailed && isDestructive(job) ? MSG_BACKUP_FAILED : null) || overLimit(job);
+      if (refusal) { job.outcome = { status: 'rejected', error: refusal, resultId: null }; continue; }
       const action = withMarker(job.action, job.marker, state);
       try {
         const next = store.dispatch(action);
@@ -422,6 +515,7 @@ export function createInboxProcessor({
         job.dispatched = true;
         job.dispatchedIn = runId;
         job.outcome = { status: 'applied', resultId: job.resultId, recovered: false };
+        countApplied(job);
       } catch (e) {
         if (isValidationError(e) && e.field === 'stale') break;
         job.outcome = { status: 'rejected', error: errorText(e), resultId: null };
@@ -556,7 +650,10 @@ export function createInboxProcessor({
     let before = null;
     let after = null;
     if (batch.length) {
-      ({ before, after } = applyBatch(batch, runSeq));
+      await refreshTally(active);
+      const backedUp = await backupFirst(batch, active);
+      if (!active()) return 'stopped';
+      ({ before, after } = applyBatch(batch, runSeq, !backedUp));
       const saved = await persist();
       if (!active()) return 'stopped';
       if (!saved) {

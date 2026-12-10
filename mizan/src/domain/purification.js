@@ -19,7 +19,7 @@ const NOTE = {
   interest: 'فوائد ربوية: ليست دخلًا لك، فتخلّص منها كاملة في المصالح العامة ووجوه الخير بنية التخلص منها لا بنية الصدقة.',
   income: 'تطهير نسبة الإيرادات غير المشروعة من العوائد الموزعة.',
   incomeAndGains: 'تطهير نسبة الإيرادات غير المشروعة من العوائد الموزعة والأرباح الرأسمالية المحققة.',
-  noncompliant: 'استثمار غير متوافق مع الشريعة: يجب الخروج منه في أقرب فرصة والتخلص من عوائده المحرّمة كاملة، والأحوط التخلص من أرباحه الرأسمالية أيضًا والاكتفاء برأس المال.',
+  noncompliant: 'استثمار غير متوافق حسب قواعد ميزان: اخرج منه في أقرب فرصة، وتخلّص من عوائده المحرّمة كاملة، والأحوط أن تتخلص من أرباحه الرأسمالية أيضًا وتكتفي برأس المال.',
   needsPct: 'سجّلت أرباحًا من هذا الاستثمار ولم تحدد نسبة التطهير: اعرف نسبة الإيرادات غير المشروعة من جهة الفحص الشرعي أو تقرير الصندوق وأدخلها ليُحسب المبلغ المطلوب التخلص منه.',
 };
 
@@ -115,8 +115,9 @@ function holdingItems(state, asOf) {
  * How much of each currency's due the purification disposals settled: Map currency -> minor.
  * Disposals are the charity transactions flagged purification dated <= asOf, oldest first. Each settles its own
  * currency first; any excess is converted at its own date (flow rule) into the base currency's outstanding due,
- * then the other currencies' (catalog order). What is left once everything is settled stays with its own currency
- * as an over-disposal.
+ * then the other currencies' (catalog order); giving what is left of a currency, converted, settles it completely
+ * (no rounding remainder stays owed). What is left once everything is settled stays with its own currency as an
+ * over-disposal.
  */
 function settleDisposals(state, asOf, due) {
   const settings = state.settings || {};
@@ -143,9 +144,16 @@ function settleDisposals(state, asOf, due) {
       if (code === own || !(left > 0)) continue;
       // Flow rule: the excess converts at the rate of the disposal's own date.
       const restThere = convert(rest, own, code, settings, tx.date);
-      if (restThere <= left) {
+      // A shortfall of at most one minor unit of the owed currency, or one that a single more minor unit of the
+      // disposal's currency would cover, is a conversion remainder: the whole remainder counts as given away.
+      const covers = restThere >= left || left - restThere <= 1 || convert(rest + 1, own, code, settings, tx.date) >= left;
+      if (!covers) {
         credit(code, restThere);
         open.set(code, left - restThere);
+        rest = 0;
+      } else if (restThere <= left) {
+        credit(code, left);
+        open.set(code, 0);
         rest = 0;
       } else {
         // the share of the disposal that settles this currency, back in its own currency (never more than is left)

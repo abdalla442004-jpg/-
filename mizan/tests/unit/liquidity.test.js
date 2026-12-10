@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { fixture, egp, sar, sarRates } from './_helpers.js';
 import { makeZakatRecord } from '../../src/core/schema.js';
 import { addDays } from '../../src/core/dates.js';
+import { convert } from '../../src/core/fx.js';
 import { resolveAccountBucket } from '../../src/domain/ledger.js';
 import { hawlInfo, computeZakat } from '../../src/domain/zakat.js';
 import { buildDemoState } from '../../src/data/demo.js';
@@ -294,14 +295,38 @@ test('obligations reduce idle money and can turn it into a deficit', () => {
   assert.deepEqual(l.idle.byAccount, []);
 });
 
-test('deficit without obligations: balances below the operating target', () => {
+test('deficit: balances below the operating target; an overdrawn account is owed now', () => {
   const f = setup();
   f.account({ type: 'cash', openingBalance: egp(4000) });
-  f.account({ type: 'bank', openingBalance: egp(-1000) }); // overdrawn: ignored, never offsets
+  const bank = f.account({ type: 'bank', name: 'البنك', openingBalance: egp(-1000) }); // overdrawn: owed now, never offsets
   const l = computeLiquidity(f.state, TODAY);
-  assert.equal(l.operating.available, egp(4000));
-  assert.equal(l.deficit, egp(7500));
+  assert.equal(l.operating.available, egp(4000), 'a negative balance is not netted into what is available');
+  assert.deepEqual(l.obligations.items.map((it) => [it.kind, it.amount, it.refId, it.dueDate, it.overdue]),
+    [['debt', egp(1000), bank.id, TODAY, false]]);
+  assert.equal(l.obligations.items[0].label, 'رصيد بالسالب في البنك (سحب على المكشوف أو بطاقة ائتمان)');
+  assert.equal(l.deficit, egp(7500 + 1000));
   assert.equal(l.idle.amount, 0);
+});
+
+test('a credit card or overdraft balance is reserved before any money counts as idle (any bucket, any currency)', () => {
+  const f = setup({ fxRates: sarRates });
+  const bank = f.account({ type: 'bank', openingBalance: egp(100000) });
+  const card = f.account({ type: 'other', name: 'بطاقة ائتمان', openingBalance: egp(-60000) });
+  const base = computeLiquidity(f.state, TODAY);
+  assert.equal(base.operating.available, egp(100000));
+  assert.equal(base.obligations.total, egp(60000));
+  assert.equal(base.idle.amount, egp(100000 - 11500 - 60000));
+  assert.deepEqual(base.idle.byAccount, [src(bank.id, egp(28500))]);
+  assert.equal(base.obligations.items[0].refId, card.id);
+  // a riyal card overdrawn by 1,000 SAR is owed in riyals; archived accounts are left out
+  const sarCard = f.account({ type: 'other', name: 'بطاقة ريال', currency: 'SAR', openingBalance: sar(-1000) });
+  f.account({ type: 'other', name: 'قديمة', openingBalance: egp(-5000), archived: true });
+  const l = computeLiquidity(f.state, TODAY);
+  const row = l.obligations.items.find((it) => it.refId === sarCard.id);
+  assert.equal(row.amount, sar(1000));
+  assert.equal(row.currency, 'SAR');
+  assert.equal(row.amountBase, convert(sar(1000), 'SAR', 'EGP', f.state.settings, TODAY));
+  assert.equal(l.obligations.items.filter((it) => it.kind === 'debt').length, 2);
 });
 
 /** Zakat setup: silver nisab (46,410 EGP), 100,000 EGP in the bank -> 2,500 EGP due. */
@@ -616,8 +641,8 @@ test('archived, negative, goal and emergency accounts are never idle sources', (
   const l = computeLiquidity(f.state, TODAY);
   assert.equal(l.operating.accounts.length, 2);
   assert.equal(l.operating.available, egp(30000));
-  assert.equal(l.idle.amount, egp(18500));
-  assert.deepEqual(l.idle.byAccount, [src(bank.id, egp(18500))]);
+  assert.equal(l.idle.amount, egp(18000), 'the overdrawn wallet (500) is owed now: reserved first');
+  assert.deepEqual(l.idle.byAccount, [src(bank.id, egp(18000))]);
   assert.equal(l.totals.liquid, egp(30000 + 80000)); // goal money is earmarked, not liquidity
 });
 

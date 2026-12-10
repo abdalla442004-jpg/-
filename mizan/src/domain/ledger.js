@@ -14,7 +14,7 @@ import { CURRENCY_CODES } from '../core/currencies.js';
 import { baseCurrency, itemCurrency, metalPricesCurrency, toBase, convertPrice } from '../core/fx.js';
 import { roundMinor, roundQty } from '../core/money.js';
 import {
-  monthKey, monthStart, monthEnd, addMonthKey, daysInMonth, diffDays,
+  monthKey, monthStart, monthEnd, addMonthKey, daysInMonth, diffDays, isValidISO,
 } from '../core/dates.js';
 
 export const END_OF_TIME = '9999-12-31';
@@ -410,6 +410,24 @@ export function monthlySummary(state, key) {
 export function firstActivityDate(state) {
   let first = null;
   for (const tx of state.transactions || []) if (!first || tx.date < first) first = tx.date;
+  return first;
+}
+
+/**
+ * The first day the ledger records anything: the earliest opening date of an account, holding or debt opened with
+ * an amount, or of a transaction. '' when such an opening has no date (it counts from the start, like
+ * accountBalances); null when nothing is recorded.
+ */
+export function firstRecordedDate(state) {
+  let first = null;
+  const see = (date) => {
+    const d = isValidISO(date) ? date : '';
+    if (first === null || d < first) first = d;
+  };
+  for (const a of state?.accounts || []) if (a.openingBalance) see(a.openingDate);
+  for (const h of state?.holdings || []) if (h.openingQuantity > 0 || h.openingCost > 0) see(h.openingDate);
+  for (const d of state?.debts || []) if (d.openingAmount > 0) see(d.date);
+  for (const tx of state?.transactions || []) if (isValidISO(tx.date)) see(tx.date);
   return first;
 }
 

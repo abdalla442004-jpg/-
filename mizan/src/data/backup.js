@@ -1,6 +1,6 @@
 // Backup files: JSON wrapper, optional password encryption (WebCrypto), CSV export, download helper.
 
-import { migrate, validateState } from '../core/schema.js';
+import { loadableState } from '../core/schema.js';
 import { TX_TYPES } from '../core/constants.js';
 import { currencyInfo } from '../core/currencies.js';
 import { itemCurrency } from '../core/fx.js';
@@ -44,7 +44,8 @@ const looksLikeState = (o) => isObj(o) && isObj(o.settings) && Array.isArray(o.a
 
 /**
  * Parses a backup file. Accepts the wrapper, a raw state object, or (rejects with encrypted: true)
- * an encrypted wrapper. Always runs migrate() then validateState().
+ * an encrypted wrapper. Always runs migrate(), validateState() and the repair of out-of-range values (schema
+ * loadableState: what was repaired is listed in the warnings, like state/replace does on import).
  * Returns { ok: true, state, warnings: string[] } or { ok: false, error, encrypted? }.
  */
 export function parseBackup(text) {
@@ -65,14 +66,14 @@ export function parseBackup(text) {
     return { ok: false, error: ERR.notMizan };
   }
 
-  let state;
-  try { state = migrate(raw); } catch (e) { return { ok: false, error: e.message || ERR.notMizan }; }
-  const v = validateState(state);
-  if (!v.ok) {
-    const first = v.errors.slice(0, 3).map((e) => e.message).join('، ');
+  let loaded;
+  try { loaded = loadableState(raw); } catch (e) { return { ok: false, error: e.message || ERR.notMizan }; }
+  if (!loaded.state || loaded.errors.length) {
+    const first = loaded.errors.slice(0, 3).map((e) => e.message).join('، ');
     return { ok: false, error: `النسخة الاحتياطية تالفة: ${first}` };
   }
-  return { ok: true, state, warnings: v.warnings.map((w) => w.message) };
+  const repaired = [...new Set(loaded.fixes.map((f) => f.message))];
+  return { ok: true, state: loaded.state, warnings: [...repaired, ...loaded.warnings.map((w) => w.message)] };
 }
 
 // ---------------------------------------------------------------------------

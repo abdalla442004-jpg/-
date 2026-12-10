@@ -5,7 +5,7 @@
 // object whose lazy getters are reused when present.
 import { formatMoney, formatNumber } from '../core/money.js';
 import {
-  diffDays, formatMonthKey, addMonthKey, isValidISO, monthEnd, monthKey, monthStart, relativeDays, toHijri,
+  diffDays, formatDate, formatMonthKey, addMonthKey, isValidISO, monthEnd, monthKey, monthStart, relativeDays, toHijri,
 } from '../core/dates.js';
 import { currencyInfo } from '../core/currencies.js';
 import { summarizeRange } from './ledger.js';
@@ -17,6 +17,7 @@ import { computeDebts } from './debts.js';
 import { computeBudget } from './budget.js';
 import { pendingRecurring } from './recurring.js';
 import { baseCurrency, fxStatus } from '../core/fx.js';
+import { INVEST_DEFAULTS } from '../core/investDefaults.js';
 
 const SEVERITY_ORDER = { danger: 0, warning: 1, info: 2, success: 3 };
 const MAX_BUDGET_ALERTS = 3;
@@ -44,11 +45,23 @@ function makeCtx(state, asOf, d) {
 export function computeInsights(state, asOf, d) {
   const settings = state.settings || {};
   const digits = settings.digits === 'arab' ? 'arab' : 'latn';
-  // Whole pounds in messages: piasters are noise in a one-line hint.
+  // Whole pounds in messages: piasters are noise in a one-line hint. An amount under one pound keeps its piasters,
+  // so something still owed never reads as 0.
   const base = baseCurrency(settings);
   // Native rows (a holding, a debt) pass their own currency; totals are in the base currency.
-  const money = (minor, currency) => formatMoney(Math.round((Number(minor) || 0) / 100) * 100, { digits, currency: currency || base });
+  const money = (minor, currency) => {
+    const v = Number(minor) || 0;
+    return formatMoney(Math.abs(v) < 100 ? v : Math.round(v / 100) * 100, { digits, currency: currency || base });
+  };
   const num = (n, decimals = 0) => formatNumber(n, { digits, decimals });
+  // Arabic counting (Egyptian usage): 1 → "يوم واحد", 2 → the dual alone ("يومين", never "2 يومين"), 3–10 → plural, 11+ → singular
+  const count = (n, [one, two, few, many]) => {
+    if (n === 1) return one;
+    if (n === 2) return two;
+    return `${num(n)} ${n >= 3 && n <= 10 ? few : many}`;
+  };
+  const days = (n) => count(n, ['يوم واحد', 'يومين', 'أيام', 'يوم']);
+  const months = (n) => count(n, ['شهر واحد', 'شهرين', 'شهور', 'شهر']);
   const ctx = makeCtx(state, asOf, d);
   const out = [];
   const add = (id, severity, icon, title, message, action, priority) => {
@@ -84,7 +97,7 @@ export function computeInsights(state, asOf, d) {
   if (!liq.needsEstimate && em.target > 0 && em.status !== 'complete') {
     if (em.status === 'none') {
       add('emergency-fund', 'warning', '🛟', 'مفيش صندوق طوارئ',
-        `هدفك ${money(em.target)} (${num(em.targetMonths)} شهور مصاريف). ابدأ بأي مبلغ في وعاء حلال سهل السحب`,
+        `هدفك ${money(em.target)} (${months(em.targetMonths)} مصاريف). ابدأ بأي مبلغ في وعاء حلال سهل السحب`,
         { label: 'ابدأ الصندوق', route: 'plan' }, 25);
     } else {
       const low = em.coverageMonths < 3;
@@ -103,7 +116,7 @@ export function computeInsights(state, asOf, d) {
         `حدد سعر ${name} بالجنيه عشان الحسابات تبقى مظبوطة. لحد ما تحدده بنستخدم سعر تقريبي`, fxAction, 12);
     } else if (r.stale) {
       add(`fx-stale:${r.code}`, 'info', '💱', `سعر ${name} قديم`,
-        `آخر سعر مسجّل من ${num(r.ageDays)} يوم. حدّثه عشان الأرصدة المحوّلة تبقى قريبة من الحقيقة`, fxAction, 44);
+        `آخر سعر مسجّل من ${days(r.ageDays)}. حدّثه عشان الأرصدة المحوّلة تبقى قريبة من الحقيقة`, fxAction, 44);
     }
   }
 
@@ -144,18 +157,22 @@ export function computeInsights(state, asOf, d) {
   const hawl = z.hawl;
   const zakatOwed = z.remainingCurrent + z.unpaidRecordsTotal;
   if (hawl.status === 'due' && zakatOwed > 0) {
-    const late = hawl.daysLeft < 0 ? ` (متأخرة ${num(-hawl.daysLeft)} يوم)` : '';
+    const late = hawl.daysLeft < 0 ? ` (متأخرة ${days(-hawl.daysLeft)})` : '';
     add('zakat-due', 'danger', '🕌', 'زكاتك مستحقة',
       `المتبقي عليك حوالي ${money(zakatOwed)}${late}. أخرجها للمستحقين وسجّلها في التطبيق`,
       { label: 'احسب وادفع الزكاة', route: 'zakat' }, 1);
-  } else if (hawl.status === 'running' && hawl.daysLeft <= 30 && z.aboveNisab && zakatOwed > 0) {
-    add('zakat-soon', 'warning', '🕌', 'الزكاة قربت',
-      `باقي ${num(hawl.daysLeft)} يوم على حولان الحول. المبلغ التقريبي ${money(zakatOwed)}، جهّزه من دلوقتي`,
-      { label: 'راجع الزكاة', route: 'zakat' }, 10);
-  } else if (hawl.status !== 'due' && z.unpaidRecordsTotal > 0) {
-    add('zakat-due', 'danger', '🕌', 'عليك زكاة متبقية',
-      `فاضل ${money(z.unpaidRecordsTotal)} من زكاة حول سابق لسه ماتدفعتش. أخرجها بأسرع وقت`,
-      { label: 'ادفع الزكاة', route: 'zakat' }, 2);
+  } else {
+    // zakat of a closed hawl still unpaid is owed now: never folded into the next hawl's estimate
+    if (z.unpaidRecordsTotal > 0) {
+      add('zakat-due', 'danger', '🕌', 'عليك زكاة متبقية',
+        `فاضل ${money(z.unpaidRecordsTotal)} من زكاة حول سابق لسه ماتدفعتش. أخرجها بأسرع وقت`,
+        { label: 'ادفع الزكاة', route: 'zakat' }, 2);
+    }
+    if (hawl.status === 'running' && hawl.daysLeft <= 30 && z.aboveNisab && z.remainingCurrent > 0) {
+      add('zakat-soon', 'warning', '🕌', 'الزكاة قربت',
+        `باقي ${days(hawl.daysLeft)} على حولان الحول. المبلغ التقريبي ${money(z.remainingCurrent)}، جهّزه من دلوقتي`,
+        { label: 'راجع الزكاة', route: 'zakat' }, 10);
+    }
   }
   if (hawl.status === 'not_set' && z.aboveNisab) {
     add('hawl-not-set', 'info', '📅', 'حدّد بداية الحول',
@@ -166,15 +183,24 @@ export function computeInsights(state, asOf, d) {
     const metal = z.nisab.basis === 'silver' ? 'الفضة' : 'الذهب عيار 24';
     add('metal-price-missing', 'info', '🪙', 'سعر المعادن مش مسجّل',
       `سعر ${metal} مش متسجل، فمش هنعرف النصاب ولا نحسب الزكاة بدقة. أدخله من الإعدادات`,
-      { label: 'أدخل السعر', route: 'settings' }, 45);
+      { label: 'أدخل السعر', route: 'settings', params: { section: 'metals' } }, 45);
   } else if (z.warnings.some((w) => w.code === 'stale_price')) {
-    const upd = settings.metalPricesUpdatedAt;
-    const days = isValidISO(String(upd || '').slice(0, 10)) ? diffDays(String(upd).slice(0, 10), asOf) : null;
-    add('metal-price-stale', 'info', '🪙', 'سعر الذهب والفضة قديم',
-      days !== null && days > 0
-        ? `آخر تحديث من ${num(days)} يوم. حدّث الأسعار عشان النصاب والزكاة يبقوا دقيقين`
-        : 'حدّث أسعار الذهب والفضة عشان النصاب والزكاة يبقوا دقيقين',
-      { label: 'حدّث الأسعار', route: 'settings' }, 46);
+    const stale = z.warnings.find((w) => w.code === 'stale_price');
+    const upd = String(settings.metalPricesUpdatedAt || '').slice(0, 10);
+    const days = isValidISO(upd) ? diffDays(upd, asOf) : null;
+    const metalsAction = { label: 'حدّث الأسعار', route: 'settings', params: { section: 'metals' } };
+    if (stale.valuationDate && isValidISO(upd)) {
+      // the hawl ended on a past day: zakat takes that day's price, not today's
+      add('metal-price-stale', 'info', '🪙', `محتاج سعر ${z.nisab.basis === 'silver' ? 'الفضة' : 'الذهب'} يوم الحول`,
+        `الزكاة بتتحسب بسعر الجرام يوم تمام الحول (${formatDate(stale.valuationDate, { digits })})، والسعر المسجّل من ${formatDate(upd, { digits })}. سجّل سعر اليوم ده قبل ما تقفل الحول`,
+        metalsAction, 46);
+    } else {
+      add('metal-price-stale', 'info', '🪙', 'سعر الذهب والفضة قديم',
+        days !== null && days > 0
+          ? `آخر تحديث من ${days(age)}. حدّث الأسعار عشان النصاب والزكاة يبقوا دقيقين`
+          : 'حدّث أسعار الذهب والفضة عشان النصاب والزكاة يبقوا دقيقين',
+        metalsAction, 46);
+    }
   }
 
   // --- investments ---------------------------------------------------------------------------
@@ -186,18 +212,27 @@ export function computeInsights(state, asOf, d) {
       `${when} (${money(m.value, m.currency)}). قرّر تجدد ولا تسحب وتوزّع الفلوس`,
       { label: 'افتح الاستثمارات', route: 'investments', params: { holdingId: m.holding.id } }, 38);
   }
+  // the same holdings as the rebalancing plan (SPEC §15.3.3): exits left out, classes outside the target never drift
   if (pf.longTerm.needsRebalance) {
-    const worst = [...pf.longTerm.drift].sort((a, b) => Math.abs(b.diffPct) - Math.abs(a.diffPct))[0];
+    const worst = pf.longTerm.drift.filter((r) => r.inTarget !== false)
+      .sort((a, b) => Math.abs(b.diffPct) - Math.abs(a.diffPct))[0];
     const detail = !worst ? 'وجّه الإضافات الجديدة للأصول الناقصة'
       : worst.diffPct > 0
         ? `${worst.label} بقت ${num(worst.currentPct)}% من محفظتك الطويلة والمستهدف ${num(worst.targetPct)}%. وجّه الإضافات لباقي الأصول`
         : `${worst.label} ${num(worst.currentPct)}% بس والمستهدف ${num(worst.targetPct)}%. وجّه الإضافات الجديدة ليها`;
     add('rebalance', 'info', '⚖️', 'محفظتك محتاجة توازن', detail, { label: 'شوف الخطة', route: 'plan' }, 55);
   }
+  const nonTarget = pf.longTerm.excluded?.nonTarget || [];
+  const nonTargetPct = nonTarget.reduce((s, x) => s + x.pct, 0);
+  if (nonTarget.length && nonTargetPct > INVEST_DEFAULTS.rebalanceBandPct) {
+    add('non-target', 'info', '🧩', 'استثمارات برا توزيعك المستهدف',
+      `عندك ${nonTarget.map((x) => x.label).join(' و')} برا توزيعك المستهدف (${num(nonTargetPct)}% من محفظتك الطويلة): ميزان مش بيشتري منها ولا بيبيع، ولو عايزها جزء من خطتك ضيفها في توزيع مخصص`,
+      { label: 'خصّص التوزيع', route: 'settings', params: { section: 'investing' } }, 57);
+  }
   for (const it of pf.noncompliant) {
     if (!(it.value > 0)) continue;
-    add(`noncompliant:${it.holding.id}`, 'danger', '⛔', `${it.holding.name} غير متوافق مع الشريعة`,
-      `قيمته ${money(it.value, it.currency)}. لازم تخرج منه في أقرب فرصة، وتتخلص من عائده المحرّم وتحتفظ برأس مالك، وتحوّل الفلوس لبديل حلال`,
+    add(`noncompliant:${it.holding.id}`, 'danger', '⛔', `${it.holding.name} غير متوافق حسب قواعد ميزان`,
+      `قيمته ${money(it.value, it.currency)}. اخرج منه في أقرب فرصة، وتخلّص من عائده المحرّم واكتفِ برأس مالك، وحوّل الفلوس لبديل حلال`,
       { label: 'افتح الاستثمارات', route: 'investments', params: { holdingId: it.holding.id } }, 3);
   }
   const pur = ctx.purification();
@@ -248,7 +283,7 @@ export function computeInsights(state, asOf, d) {
   if (pending.length > 0) {
     const names = [...new Set(pending.map((p) => p.rule.name))].slice(0, 2).join(' و');
     add('recurring-pending', 'info', '🔁', 'عمليات متكررة مستنياك',
-      `فيه ${num(pending.length)} عملية جه معادها (${names}). راجعها وسجّلها عشان أرصدتك تبقى صح`,
+      `فيه ${count(pending.length, ['عملية واحدة', 'عمليتين', 'عمليات', 'عملية'])} جه معادها (${names}). راجعها وسجّلها عشان أرصدتك تبقى صح`,
       { label: 'راجع العمليات', route: 'transactions' }, 33);
   }
   {
@@ -259,13 +294,13 @@ export function computeInsights(state, asOf, d) {
       const age = diffDays(last, asOf);
       if (age >= every) {
         add('backup', 'info', '💾', 'خد نسخة احتياطية',
-          `آخر نسخة من ${num(age)} يوم. بياناتك على جهازك بس، احفظ نسخة عشان ماتضيعش`,
-          { label: 'احفظ نسخة', route: 'settings' }, 70);
+          `آخر نسخة من ${days(age)}. بياناتك على جهازك بس، احفظ نسخة عشان ماتضيعش`,
+          { label: 'احفظ نسخة', route: 'settings', params: { section: 'data' } }, 70);
       }
     } else if (txCount >= 20) {
       add('backup', 'info', '💾', 'خد نسخة احتياطية',
         `سجّلت ${num(txCount)} عملية ولسه ماعملتش نسخة احتياطية. بياناتك على جهازك بس، احفظ نسخة`,
-        { label: 'احفظ نسخة', route: 'settings' }, 70);
+        { label: 'احفظ نسخة', route: 'settings', params: { section: 'data' } }, 70);
     }
   }
   if (toHijri(asOf).month === 9) {
@@ -280,7 +315,7 @@ export function computeInsights(state, asOf, d) {
       const gap = diffDays(last, asOf);
       if (gap >= 3) {
         add('log-nudge', 'info', '✍️', 'سجّل مصاريفك',
-          `آخر عملية سجّلتها من ${num(gap)} أيام. خد دقيقة وسجّل اللي صرفته عشان الصورة تفضل دقيقة`,
+          `آخر عملية سجّلتها من ${days(gap)}. خد دقيقة وسجّل اللي صرفته عشان الصورة تفضل دقيقة`,
           { label: 'سجّل عملية', route: 'transactions' }, 80);
       }
     }

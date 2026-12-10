@@ -117,10 +117,70 @@ async function assistantChat({ page, h, assert }) {
   await h.expectText('أهلًا! اسألني عن فلوسك');
 }
 
+/** Screen readers and keyboards: Send -> Stop -> text box, a quiet list while streaming, the answer read once. */
+async function accessibility({ page, h, assert }) {
+  await h.goto('assistant');
+  await page.waitForSelector('.assistant-welcome');
+  await h.fake('queueAnswer', 'رصيدك في البنك حوالي 50 ألف جنيه، والكاش 3 آلاف. '.repeat(6).trim());
+  await page.evaluate(() => {
+    const list = document.querySelector('.assistant-list');
+    const stop = document.querySelector('.assistant-stop');
+    const a11y = { marks: [], removed: 0 };
+    window.__a11y = a11y;
+    new MutationObserver(() => {
+      const a = document.activeElement;
+      a11y.marks.push({ stop: !stop.hidden, active: a ? a.className : '', live: list.getAttribute('aria-live'), busy: list.getAttribute('aria-busy') });
+    }).observe(stop, { attributes: true, attributeFilter: ['hidden'] });
+    new MutationObserver((recs) => {
+      for (const r of recs) {
+        for (const n of r.removedNodes) if (!(n.dataset && n.dataset.state === 'thinking') && !n.classList.contains('assistant-welcome')) a11y.removed += 1;
+      }
+    }).observe(list, { childList: true });
+  });
+  await h.fill('assistant-input', 'كام رصيدي؟');
+  await page.locator('.assistant-send').focus();
+  await page.keyboard.press('Enter');
+  await waitAnswer(page, 'والكاش 3 آلاف');
+  await page.waitForFunction(() => document.querySelector('.assistant-stop').hidden, null, { timeout: 5000 });
+  await page.waitForFunction(() => document.querySelector('.assistant-status').textContent.length > 0, null, { timeout: 3000 });
+  const r = await page.evaluate(() => ({
+    ...window.__a11y,
+    status: document.querySelector('.assistant-status').textContent,
+    statusRole: document.querySelector('.assistant-status').getAttribute('role'),
+    inLog: document.querySelectorAll('.assistant-list [role=status], .assistant-list [role=alert]').length,
+  }));
+  assert.ok(r.marks.length >= 2, 'the stop button was shown and hidden');
+  assert.equal(r.marks[0].stop, true);
+  assert.match(r.marks[0].active, /assistant-stop/, 'focus moved from the hidden send button to stop');
+  assert.equal(r.marks[0].live, 'off', 'the list is quiet while the answer streams');
+  assert.equal(r.marks[0].busy, 'true');
+  const end = r.marks[r.marks.length - 1];
+  assert.equal(end.stop, false);
+  assert.match(end.active, /assistant-input/, 'focus back in the text box when the answer is done');
+  assert.equal(end.live, 'polite');
+  assert.equal(end.busy, 'false');
+  assert.equal(r.removed, 0, 'no message node was removed or re-created while the answer streamed');
+  assert.equal(r.statusRole, 'status');
+  assert.match(r.status, /رصيدك في البنك/, 'the finished answer is read once by the status line');
+  assert.equal(r.inLog, 0, 'no status or alert roles inside the log');
+  await h.shot('assistant-a11y-answer-mobile.png');
+
+  // an error is read by the status line too (the alert box inside the log carries no role of its own)
+  await h.fake('queueAnswer', { error: { code: 'rate_limited' } });
+  await ask(page, h, 'هل عليّ زكاة؟');
+  await h.expectText('الطلبات كترت');
+  await page.waitForFunction(() => document.querySelector('.assistant-status').textContent.includes('الطلبات كترت'), null, { timeout: 3000 });
+  assert.equal(await page.locator('.assistant-list [role=status], .assistant-list [role=alert]').count(), 0);
+  await h.click('محادثة جديدة');
+}
+
+/** A new SAR account of this journey (the demo data already has a SAR account, so it is found by id, not by name). */
 async function sarReady(h, assert) {
-  await h.dispatch({ type: 'account/add', account: { name: 'الراجحي (ريال)', type: 'bank', currency: 'SAR', openingBalance: 500000 } }); // needs SPEC 13 domain
+  const known = new Set((await h.state()).accounts.map((a) => a.id));
+  await h.dispatch({ type: 'account/add', account: { name: 'محفظة ريال (اختبار)', type: 'bank', currency: 'SAR', openingBalance: 500000 } }); // needs SPEC 13 domain
   const st = await h.state();
-  const acc = st.accounts.find((a) => a.name === 'الراجحي (ريال)');
+  const acc = st.accounts.find((a) => !known.has(a.id));
+  assert.ok(acc, 'the account was added');
   assert.equal(acc.currency, 'SAR', 'needs SPEC 13 domain: the account keeps its currency');
   return acc;
 }
@@ -159,6 +219,32 @@ async function smartEntry({ page, h, assert }) {
   // undo from the toast
   await h.click('تراجع');
   await h.settle(100);
+  assert.equal(await txCount(h), before);
+
+  // the toast's undo never removes an entry made after the save: it warns instead
+  await h.fake('queueAnswer', [
+    { type: 'expense', amount: 60, currency: 'EGP', accountId: cash.id, categoryId: 'exp_food', note: 'فطار' },
+    { type: 'expense', amount: 25, currency: 'EGP', accountId: cash.id, categoryId: 'exp_food', note: 'شاي' },
+  ]);
+  await open();
+  await h.fill('text', 'فطار بـ 60 وشاي بـ 25');
+  await h.click('حلّل');
+  await page.waitForSelector('.assistant-draft');
+  await h.click('حفظ الكل');
+  await modalGone(page);
+  await h.expectToast('اتسجّلت معاملتين');
+  const today = await page.evaluate(() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; });
+  await h.dispatch({ type: 'tx/add', tx: { type: 'expense', amount: 4000, accountId: cash.id, categoryId: 'exp_food', date: today, note: 'مصروف المستخدم بعد الحفظ' } });
+  await page.locator('.toast', { hasText: 'اتسجّلت معاملتين' }).last().getByRole('button', { name: 'تراجع' }).click();
+  await h.expectToast('مقدرناش نتراجع');
+  assert.equal(await txCount(h), before + 3, 'nothing was undone');
+  assert.ok((await h.state()).transactions.some((t) => t.note === 'مصروف المستخدم بعد الحفظ'), "the user's entry is kept");
+  await h.shot('smart-entry-undo-too-late-mobile.png');
+  // tidy up for the next steps
+  for (const note of ['مصروف المستخدم بعد الحفظ', 'شاي', 'فطار']) {
+    const t = (await h.state()).transactions.find((x) => x.note === note);
+    await h.dispatch({ type: 'tx/delete', id: t.id });
+  }
   assert.equal(await txCount(h), before);
 
   // nothing found, then the model failing
@@ -213,6 +299,7 @@ async function saudi({ page, h, assert }) {
   const st = await h.state();
   const ahly = st.accounts.find((a) => a.type === 'bank' && a.id !== sar.id && a.currency !== 'SAR');
   const before = await txCount(h);
+  const knownTx = new Set(st.transactions.map((t) => t.id));
   await h.goto('transactions');
   await h.click('.fab');
   await page.waitForSelector('.modal .transactions-form');
@@ -237,7 +324,12 @@ async function saudi({ page, h, assert }) {
   await modalGone(page);
   const after = await h.state();
   assert.equal(after.transactions.length, before + 2);
-  const transfer = after.transactions.find((t) => t.type === 'transfer' && t.accountId === sar.id);
+  const added = after.transactions.filter((t) => !knownTx.has(t.id));
+  assert.deepEqual(added.map((t) => t.type).sort(), ['expense', 'transfer']);
+  assert.ok(added.every((t) => t.accountId === sar.id), 'both from the new SAR account');
+  const transfer = added.find((t) => t.type === 'transfer');
+  assert.equal(transfer.toAccountId, ahly.id);
+  assert.equal(added.find((t) => t.type === 'expense').amount, 15000);
   assert.equal(transfer.amount, 300000);
   assert.equal(transfer.toAmount, 4280000, 'needs SPEC 13 domain: the received amount is stored');
 }
@@ -264,6 +356,7 @@ module.exports = {
     const app = await openApp({ claude: true });
     const c = { ...env, page: app.page, h: app.h };
     await assistantChat(c);
+    await accessibility(c);
     await smartEntry(c);
     await saudi(c); // needs SPEC 13 domain (account currency, toAmount)
     await c.h.shot('assistant-final-mobile.png');

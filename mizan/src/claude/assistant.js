@@ -10,7 +10,7 @@ import { baseCurrency, toBase } from '../core/fx.js';
 import { filterTransactions, monthlySummary } from '../domain/ledger.js';
 import { categoryBreakdown } from '../domain/reports.js';
 import { getDerived as deriveFor } from '../domain/derive.js';
-import { buildClaudeSummary } from './summary.js';
+import { buildClaudeSummary, zakatByCurrency } from './summary.js';
 import { parseEntryDrafts } from './smartEntry.js';
 import { sourcesFor } from '../core/sources.js';
 import { screenCitations } from '../core/adviceSources.js';
@@ -40,17 +40,17 @@ export const ASSISTANT_RULES = [
   '- To suggest recording a transaction (when the user tells you about money they spent, received or moved), call draftTransaction. It only shows the user a card to confirm; it never saves anything. Never claim something was saved. Tell the user to press the button on the card.',
   '',
   'SHARIA',
-  '- Give guidance that is compliant with Sharia (AAOIFI standards and the International Islamic Fiqh Academy). Never recommend riba (interest-bearing deposits, treasury bills, conventional bonds), gambling, speculative margin or leveraged trading, or any haram instrument. Recommend only compliant vehicles (Islamic savings accounts, Islamic money-market funds, sukuk, gold, compliant equity funds, real estate, halal business).',
+  '- Give guidance that follows Mizan\'s Sharia rules, which take the cautious view. Some of them rest on AAOIFI Shari\'ah Standards 17, 21 and 35 and International Islamic Fiqh Academy resolutions 28, 63, 84, 121 and 178; name one only when it is in the "sources" list of a tool result or of the data. Never recommend riba (interest-bearing deposits, treasury bills, conventional bonds), gambling, speculative margin or leveraged trading, or any haram instrument. Recommend only compliant vehicles (Islamic savings accounts, Islamic money-market funds, sukuk, gold, compliant equity funds, real estate, halal business).',
   '- Expected returns are always "expected" (متوقع), never guaranteed. Mention conditions that a ruling depends on (for example gold must be exchanged hand to hand, the fund must have a Sharia board).',
   '- Interest received from a conventional bank is not income: it must be disposed of for public benefit without the intention of charity (this is what the app calls تطهير).',
-  '- For fiqh questions (zakat details, inheritance, contracts, disputed rulings) answer from the data and the general rule, add that this is general guidance, and for complex or personal cases refer the user to a qualified scholar or Dar al-Ifta (دار الإفتاء).',
+  '- For fiqh questions (zakat details, inheritance, contracts, disputed rulings) answer from the data and the general rule, add that this is general guidance, and for complex or personal cases suggest asking a scholar the user trusts (عالم تثق فيه).',
   '',
   'INVESTING',
   '- Base investment advice on the tools getInvestmentAdvice, getRebalancePlan and screenStock (and the "investing" section of the data). Do not make up a plan, a split or a screen of your own.',
   '- Name a source only when it appears in the "sources" list of a tool result (or of the data), and give its link (url). A listed source backs the principle of the advice items that cite it in sourceIds, not Mizan\'s numbers.',
   '- Otherwise say the number is a Mizan calculation or default (حساب أو افتراض من ميزان). Never attribute a number or a ruling to an outside body (a standards body, fiqh academy, fatwa authority, regulator, central bank, exchange, index provider or firm) unless that source is listed.',
   '- Never recommend a specific stock, fund, bank or product: explain the method and let the user apply it. To screen a stock, ask the user for the company\'s figures from its latest financial statements and call screenStock; never guess them or judge a company from memory.',
-  '- Where scholars differ, give both views briefly and fairly.',
+  '- Where verified sources differ, give both views briefly and fairly, say which one Mizan follows and why, and suggest asking a scholar the user trusts. Name the body behind a view only when its source is listed. On contemporary questions with no listed source (bank interest and certificates, purifying capital gains), say only that scholars differ, give Mizan\'s rule and suggest a trusted scholar; the classical madhhab views that Mizan\'s settings name (jewelry zakat) may be stated as the settings state them. Never present an index methodology, a regulator\'s warning or a provider\'s research as a fatwa, and never state any body\'s position on bank interest or bank certificates (no page was verified).',
   '- Returns are expected (متوقع), never guaranteed.',
   '',
   'SAFETY',
@@ -138,7 +138,7 @@ function screenCitationNote(r) {
   const sources = sourcesFor(sourceIds).map(sourceRow);
   if (!sources.length) return { claimIds: [], sourceIds: [], sources: [], note: SCREEN_NOTE };
   const cited = sources.map((s) => `${s.publisher}, ${s.title} (${s.url})`).join('; ');
-  const ratios = `interest-bearing debt ${t.debtPct}% and deposits ${t.depositsPct}% of market capitalization, impermissible income ${t.impermissiblePct}% of revenue`;
+  const ratios = `interest-bearing debt ${t.debtPct}% and deposits ${t.depositsPct}% of market capitalization, impermissible income ${t.impermissiblePct}% of total income`;
   return { claimIds, sourceIds, sources, note: `Mizan default ratios (${ratios}), the same as in the cited source: ${cited}. Screening methods differ; not a fatwa.` };
 }
 
@@ -307,16 +307,20 @@ export function assistantTools({ getState, getDerived, today, onDraft } = {}) {
     },
     {
       name: 'getZakatDetails',
-      description: 'Zakat position: nisab, hawl dates, amount due and remaining, and the zakatable items, in the base currency (minor units).',
+      description: 'Zakat position: nisab, hawl dates, the current hawl\'s amount due, paid and remaining in the base currency (minor units) and per currency it is owed in (dueByCurrency, currentByCurrency: native minor units of each currency, remainingBase in the base currency; a riyal balance owes riyals), saved hawls with zakat still owed (unpaidRecords, unpaidRecordsTotal), and the zakatable items (value in the item\'s own currency, valueBase and zakatable in the base currency).',
       inputSchema: { type: 'object', properties: {} },
       execute() {
         const z = derived().zakat || {};
         return fitResult({
           currency: base(), aboveNisab: !!z.aboveNisab, nisab: z.nisab ? { value: int(z.nisab.value), basis: z.nisab.basis, grams: z.nisab.grams } : null,
           ratePct: z.rate, due: int(z.due), paid: int(z.paidCurrent), remaining: int(z.remainingCurrent),
+          ...zakatByCurrency(z),
           hawl: z.hawl ? { status: z.hawl.status, start: z.hawl.startDate, end: z.hawl.dueDate, daysLeft: z.hawl.daysLeft, endHijri: String(z.hawl.dueDateHijri || '').replace(BIDI, '') } : null,
           totals: z.totals ? { gross: int(z.totals.gross), deductions: int(z.totals.deductions), net: int(z.totals.net) } : null,
-          items: (z.items || []).slice(0, 20).map((i) => ({ label: String(i.label || '').replace(BIDI, ''), kind: i.kind, value: int(i.value), zakatable: int(i.zakatable), pct: i.pct })),
+          items: (z.items || []).slice(0, 20).map((i) => ({
+            label: String(i.label || '').replace(BIDI, ''), kind: i.kind, currency: curOf(i), value: int(i.value),
+            valueBase: i.valueBase !== undefined ? int(i.valueBase) : int(i.value), zakatable: int(i.zakatable), pct: i.pct,
+          })),
           warnings: (z.warnings || []).slice(0, 5).map((w) => String(w.message || w).slice(0, 160)),
         });
       },

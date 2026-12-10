@@ -284,3 +284,15 @@ test('F15: iteration counts above 2,000,000 are refused without deriving a key',
   assert.equal(r.ok, false);
   assert.ok(Date.now() - t0 < 500);
 });
+
+test('parseBackup repairs out-of-range values (an oversized price or budget) and says so in the warnings', () => {
+  const s = createEmptyState({ now: '2026-12-09T09:00:00.000Z' });
+  s.holdings.push({ id: 'h1', name: 'صندوق', assetClass: 'equity_fund', openingQuantity: 1, openingCost: 100, openingDate: '2026-01-01', price: 2e13, prices: [] });
+  s.budgets = { default: { exp_food: 9e15 } };
+  const r = parseBackup(serializeBackup(s));
+  assert.equal(r.ok, true);
+  assert.equal(r.state.holdings[0].price, 0);
+  assert.deepEqual(r.state.budgets.default, {});
+  assert.ok(r.warnings.some((w) => /سعر استثمار/.test(w)));
+  assert.ok(r.warnings.some((w) => /ميزانية/.test(w)));
+});

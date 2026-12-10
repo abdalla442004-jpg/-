@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildClaudeSummary, summaryChanged } from '../../src/claude/summary.js';
+import { buildClaudeSummary, summaryChanged, zakatByCurrency, ZAKAT_RECORDS_MAX } from '../../src/claude/summary.js';
 import { buildDemoState } from '../../src/data/demo.js';
 import { getDerived } from '../../src/domain/derive.js';
-import { fixture } from './_helpers.js';
+import { fixture, egp, sar, sarRates } from './_helpers.js';
+import { buildZakatRecord, computeZakat } from '../../src/domain/zakat.js';
 import { INVESTING_MAX_CHARS } from '../../src/claude/summary.js';
 import { getAdvice } from '../../src/domain/advice.js';
 import { SOURCES, sourceById } from '../../src/core/sources.js';
@@ -85,6 +86,75 @@ test('summary: a second currency shows up with its own balance and a base equiva
   assert.equal(row.balance, 10000);
   assert.equal(row.balanceBase, 143300, 'SAR 100 at the indicative 14.33 = EGP 1,433.00');
   assert.ok(sm.fx.rates.some((r) => r.currency === 'SAR' && r.missing), 'a missing rate is flagged');
+});
+
+/** 400,000 pounds and 20,000 riyals held a whole hawl that ended on 2026-12-21 (gold nisab, SAR at 14.33). */
+function mixedHawl() {
+  const f = fixture({
+    today: '2026-12-25',
+    settings: {
+      metalPrices: { gold24: egp(6000), gold21: egp(5250), gold18: egp(4500), silver: egp(75) },
+      metalPricesUpdatedAt: '2026-12-05', hawlStartDate: '2026-01-01', fxRates: sarRates(),
+    },
+  });
+  f.account({ type: 'bank', name: 'بنك مصر', openingBalance: egp(400000), openingDate: '2025-06-01' });
+  const rajhi = f.account({ type: 'bank', name: 'الراجحي', currency: 'SAR', openingBalance: sar(20000), openingDate: '2025-06-01' });
+  return { f, rajhi };
+}
+// a fresh copy each time: getDerived caches per state object and these tests change the state in place
+const summaryOf = (f) => buildClaudeSummary(structuredClone(f.state), null, f.today);
+
+test('summary: zakat per currency (a riyal balance owes riyals), and a saved hawl still owed', () => {
+  const { f, rajhi } = mixedHawl();
+  let z = summaryOf(f).zakat;
+  assert.equal(z.due, egp(17165), '2.5% of 400,000 pounds and of 20,000 riyals (286,600 pounds)');
+  assert.deepEqual(z.dueByCurrency, { EGP: egp(10000), SAR: sar(500) });
+  assert.deepEqual(z.currentByCurrency, {
+    EGP: { due: egp(10000), paid: 0, remaining: egp(10000), remainingBase: egp(10000) },
+    SAR: { due: sar(500), paid: 0, remaining: sar(500), remainingBase: egp(7165) },
+  });
+  assert.deepEqual([z.unpaidRecordsTotal, z.unpaidRecords], [0, []]);
+
+  // 200 riyals paid from the riyal account settle riyals: 300 riyals and all the pounds are still owed
+  f.tx({ type: 'zakat', amount: sar(200), accountId: rajhi.id, hawlKey: '2026-12-21', date: f.today });
+  z = summaryOf(f).zakat;
+  assert.deepEqual(z.currentByCurrency.SAR, { due: sar(500), paid: sar(200), remaining: sar(300), remainingBase: egp(300 * 14.33) });
+  assert.equal(z.currentByCurrency.EGP.remaining, egp(10000));
+  assert.equal(z.remaining, egp(10000) + egp(300 * 14.33));
+
+  // once the hawl is closed its record tracks what is owed: remaining (current hawl) drops to 0, unpaidRecords says it
+  f.state.zakatRecords.push(buildZakatRecord(f.state, f.today, f.env()));
+  const sm = summaryOf(f);
+  z = sm.zakat;
+  assert.equal(z.remaining, 0);
+  assert.deepEqual(z.currentByCurrency, {});
+  assert.equal(z.unpaidRecordsTotal, computeZakat(f.state, f.today).unpaidRecordsTotal);
+  assert.equal(z.unpaidRecordsTotal, egp(10000) + egp(300 * 14.33));
+  assert.equal(z.unpaidRecords.length, 1);
+  const [row] = z.unpaidRecords;
+  assert.deepEqual([row.hawlEnd, row.currency, row.due, row.paid, row.remaining], ['2026-12-21', 'EGP', egp(17165), egp(200 * 14.33), z.unpaidRecordsTotal]);
+  assert.deepEqual(row.byCurrency.SAR, { due: sar(500), paid: sar(200), remaining: sar(300), remainingBase: egp(300 * 14.33) });
+  assert.deepEqual(row.byCurrency.EGP, { due: egp(10000), paid: 0, remaining: egp(10000), remainingBase: egp(10000) });
+  noFunctions(sm);
+  assert.deepEqual(JSON.parse(JSON.stringify(sm)), sm);
+});
+
+test('summary: zakatByCurrency reads a broken zakat result without throwing and keeps catalog currencies only', () => {
+  const empty = { dueByCurrency: {}, currentByCurrency: {}, unpaidRecordsTotal: 0, unpaidRecords: [] };
+  for (const z of [null, undefined, 7, 'x', [], {}]) assert.deepEqual(zakatByCurrency(z), empty);
+  const rec = (hawlEnd, remainingBase) => ({ record: { hawlEnd, due: 100 }, currency: 'EGP', paid: 0, remaining: remainingBase, remainingBase, byCurrency: { EGP: { due: 100, paid: 0, remaining: remainingBase, remainingBase } } });
+  const out = zakatByCurrency({
+    dueByCurrency: { EGP: 1000.4, SAR: -5, USD: 7, XAU: 3, __proto__x: 1 },
+    currentByCurrency: { SAR: { due: '50', paid: null, remaining: 'x' }, USD: { due: 1 }, EGP: 5 },
+    unpaidRecordsTotal: 'abc',
+    records: [null, 4, rec('2026-12-21', 10), rec('2026-12-21', 10), rec('2025-12-01', 0), rec('2024-12-01', 20), rec('bad', 30), rec('2022-12-01', 40), rec('2021-12-01', 50)],
+  });
+  assert.deepEqual(out.dueByCurrency, { EGP: 1000 });
+  assert.deepEqual(out.currentByCurrency, { SAR: { due: 50, paid: 0, remaining: 0, remainingBase: 0 } });
+  assert.equal(out.unpaidRecordsTotal, 0);
+  assert.deepEqual(out.unpaidRecords.map((r) => [r.hawlEnd, r.remaining]), [['2026-12-21', 10], ['2024-12-01', 20], [null, 30]],
+    'a hawl listed once, settled hawls left out, at most ZAKAT_RECORDS_MAX, a bad date shown as null');
+  assert.equal(out.unpaidRecords.length, ZAKAT_RECORDS_MAX);
 });
 
 test('summary: empty state and archived items', () => {

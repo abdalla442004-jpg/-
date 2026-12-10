@@ -3,7 +3,7 @@
 // state always gives the same JSON (the integration only writes when summaryChanged says so).
 // All amounts are integer minor units (piasters / halalas) and every section names its currency.
 // Reads the SPEC 13 shapes defensively (x.currency ?? base, balanceBase ?? converted, ...).
-import { monthKey, addDays } from '../core/dates.js';
+import { monthKey, addDays, isValidISO } from '../core/dates.js';
 import { isCurrencyCode } from '../core/currencies.js';
 import { baseCurrency, fxStatus, toBase } from '../core/fx.js';
 import { getDerived } from '../domain/derive.js';
@@ -17,6 +17,63 @@ const clean = (s) => String(s ?? '').replace(BIDI, '').trim();
 const int = (n) => (Number.isFinite(Number(n)) ? Math.round(Number(n)) : 0);
 const round1 = (n) => (Number.isFinite(Number(n)) ? Math.round(Number(n) * 10) / 10 : 0);
 const safe = (fn, fallback) => { try { const v = fn(); return v === undefined ? fallback : v; } catch { return fallback; } };
+
+// ----- zakat per currency (SPEC 13) -------------------------------------------------------------------
+// Zakat is owed in the currency of the wealth it is due on (a riyal balance owes riyals), so the base-currency totals
+// alone cannot answer "how much do I still owe in riyals". Shared by the summary's zakat section and the assistant's
+// getZakatDetails tool so both read the same figures.
+export const ZAKAT_RECORDS_MAX = 3;
+
+/** { [code]: minor } for catalog currencies with a positive amount, in the domain's order (base currency first). */
+function amountsByCurrency(by) {
+  const out = {};
+  for (const [code, v] of Object.entries(by && typeof by === 'object' ? by : {})) {
+    if (isCurrencyCode(code) && int(v) > 0) out[code] = int(v);
+  }
+  return out;
+}
+
+/** { [code]: { due, paid, remaining, remainingBase } }: native minor units, remainingBase in the base currency. */
+function figuresByCurrency(by) {
+  const out = {};
+  for (const [code, r] of Object.entries(by && typeof by === 'object' ? by : {})) {
+    if (!isCurrencyCode(code) || !r || typeof r !== 'object') continue;
+    out[code] = { due: int(r.due), paid: int(r.paid), remaining: int(r.remaining), remainingBase: int(r.remainingBase) };
+  }
+  return out;
+}
+
+/**
+ * The per-currency part of a computeZakat result `z`: dueByCurrency (the current hawl's due split by the currency it
+ * is owed in), currentByCurrency (what the current hawl's payments settled and what is left, per currency; empty once
+ * a record of the current hawl is saved, because that record then tracks it), unpaidRecordsTotal (base currency) and
+ * unpaidRecords: saved hawls with zakat still owed, newest first, at most `max`, each { hawlEnd, currency, due, paid,
+ * remaining, remainingBase, byCurrency } (due, paid and remaining in the record's own currency).
+ */
+export function zakatByCurrency(z, max = ZAKAT_RECORDS_MAX) {
+  const zz = z && typeof z === 'object' ? z : {};
+  const seen = new Set();
+  const unpaidRecords = [];
+  for (const r of Array.isArray(zz.records) ? zz.records : []) {
+    if (!r || typeof r !== 'object') continue;
+    const rec = (r.record && typeof r.record === 'object') ? r.record : {};
+    const key = isValidISO(rec.hawlEnd) ? rec.hawlEnd : null;
+    if (key && seen.has(key)) continue; // two records of one hawl share its payments: listed once, as the domain counts it
+    if (key) seen.add(key);
+    if (!(int(r.remainingBase) > 0 || int(r.remaining) > 0) || unpaidRecords.length >= max) continue;
+    unpaidRecords.push({
+      hawlEnd: key, currency: isCurrencyCode(r.currency) ? r.currency : null,
+      due: int(rec.due), paid: int(r.paid), remaining: int(r.remaining), remainingBase: int(r.remainingBase),
+      byCurrency: figuresByCurrency(r.byCurrency),
+    });
+  }
+  return {
+    dueByCurrency: amountsByCurrency(zz.dueByCurrency),
+    currentByCurrency: figuresByCurrency(zz.currentByCurrency),
+    unpaidRecordsTotal: int(zz.unpaidRecordsTotal),
+    unpaidRecords,
+  };
+}
 
 /** True when `next` differs from the JSON string that was written last (prevJson may be null/undefined). */
 export function summaryChanged(prevJson, next) {
@@ -184,6 +241,7 @@ export function buildClaudeSummary(state, d, today) {
     due: int(z.due), remaining: int(z.remainingCurrent), paid: int(z.paidCurrent),
     hawlEnd: (z.hawl && z.hawl.dueDate) || null, hawlEndHijri: (z.hawl && z.hawl.dueDateHijri) || null,
     nisab: int(z.nisab && z.nisab.value), nisabBasis: (z.nisab && z.nisab.basis) || null,
+    ...safe(() => zakatByCurrency(z), {}),
   };
   const pu = safe(() => derived.purification, null) || {};
   const purification = { currency: base, remaining: int(pu.remainingBase ?? pu.remaining) };

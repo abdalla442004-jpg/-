@@ -6,8 +6,9 @@ import { percentOf } from '../../src/core/money.js';
 import { convert } from '../../src/core/fx.js';
 import { buildInstallments } from '../../src/domain/debts.js';
 import {
-  nisabInfo, zakatRate, hawlInfo, computeZakat, buildZakatRecord, zakatPaidFor, suggestHawlStart,
+  nisabInfo, zakatRate, hawlInfo, computeZakat, buildZakatRecord, zakatPaidFor, suggestHawlStart, ZAKAT_SHARES_CLAIMS,
 } from '../../src/domain/zakat.js';
+import { claimById, sourceById } from '../../src/core/sources.js';
 
 // 24K gold at 6,000 EGP/g -> nisab = 85 g = 510,000 EGP
 const PRICES = { gold24: egp(6000), gold21: egp(5250), gold18: egp(4500), silver: egp(75) };
@@ -533,8 +534,19 @@ test('computeZakat: a business share counts only its zakatable assets; shares sa
     assert.match(item.note, /للمتاجرة/);
     assert.match(item.note, /طويل الأجل/);
     assert.match(item.note, /مجمع الفقه الإسلامي/);
-    assert.match(item.note, /يُخرج الزكاة عنك فاجعلها 0%/);
+    assert.match(item.note, /يُخرج الزكاة عنك \(قرار المجمع 28 \(4\/3\)\) فاجعلها 0%/);
+    // both views on shares held for the long term, with the decision numbers the registry verified
+    assert.match(item.note, /معيار أيوفي للزكاة \(35\)/);
+    assert.match(item.note, /121 \(13\/3\)/);
+    assert.match(item.note, /دار الإفتاء المصرية \(فتوى 8767\)/);
+    assert.match(item.note, /على رأي دار الإفتاء اجعلها 0%/);
+    assert.doesNotMatch(item.note, /3\/4|3\/13|120/);
+    assert.deepEqual(item.claimIds, [...ZAKAT_SHARES_CLAIMS]);
+    assert.deepEqual(item.sourceIds, ['aaoifi-ss35', 'iifa-121', 'ifta-fatwa-8767', 'iifa-28']);
+    for (const id of item.claimIds) assert.ok(claimById(id), `${id} is in the registry`);
+    for (const id of item.sourceIds) assert.ok(sourceById(id), `${id} is in the registry`);
   }
+  for (const item of [byId(z, shop.id), byId(z, partner.id)]) assert.equal(item.claimIds, undefined, 'only shares carry the shares claims');
 });
 
 test('computeZakat: riba and impermissible income waiting to be given away is not zakatable', () => {
@@ -1316,4 +1328,113 @@ test('base SAR: pounds valued with the placeholder riyal rate are flagged', () =
   assert.match(buildZakatRecord(f.state, f.today, f.env()).note, /بسعر تقريبي/);
   f.state.settings.fxRates = sarRates();
   assert.equal(codes(computeZakat(f.state, f.today)).includes('fx_estimated'), false);
+});
+
+// ---------------------------------------------------------------------------
+// final review: wealth read on the first recorded date, the metal price of the due date, rounding remainders
+// ---------------------------------------------------------------------------
+
+test('a hawl that ended before anything was recorded is assessed on the balances as first recorded (onboarding)', () => {
+  // onboarding with a past hawl start (due 2026-11-09) while the opening balances are dated today
+  const f = zf({ hawlStartDate: '2025-11-20', metalPricesUpdatedAt: '2026-11-09' }, '2026-12-10');
+  const bank = f.account({ type: 'bank', openingBalance: egp(600000), openingDate: '2026-12-10' });
+  const z = computeZakat(f.state, f.today);
+  assert.equal(z.hawl.status, 'due');
+  assert.equal(z.valuationDate, '2026-11-09');
+  assert.equal(z.wealthDate, '2026-12-10');
+  assert.equal(z.totals.net, egp(600000));
+  assert.equal(z.aboveNisab, true);
+  assert.equal(z.due, egp(15000), 'not "below the nisab" on an empty ledger');
+  assert.deepEqual(codes(z), ['no_data_before_valuation']);
+  assert.match(z.warnings[0].message, /\(9 نوفمبر 2026\)/);
+  assert.match(z.warnings[0].message, /\(10 ديسمبر 2026\)/);
+  // closing the hawl saves the number the page shows, and says where the balances came from
+  const rec = buildZakatRecord(f.state, f.today, f.env());
+  assert.equal(rec.hawlEnd, '2026-11-09');
+  assert.equal(rec.valuationDate, '2026-11-09');
+  assert.equal(rec.due, z.due);
+  assert.match(rec.note, /كما سُجّلت أول مرة \(10 ديسمبر 2026\)/);
+  // a payment toward it is credited against the same dues
+  f.tx({ type: 'zakat', amount: egp(5000), accountId: bank.id, hawlKey: z.currentHawlKey, date: f.today });
+  assert.equal(zakatPaidFor(f.state, z.currentHawlKey, f.today), egp(5000));
+  assert.equal(computeZakat(f.state, f.today).remainingCurrent, egp(10000));
+  // before the first record nothing stands in for the wealth yet
+  assert.equal(computeZakat(f.state, '2026-12-09').totals.net, 0);
+  // once anything is recorded on or before the due date, the due date's balances count as before
+  f.account({ type: 'cash', openingBalance: egp(1000), openingDate: '2026-10-01' });
+  const z2 = computeZakat(f.state, f.today);
+  assert.equal(z2.wealthDate, '2026-11-09');
+  assert.equal(z2.totals.net, egp(1000));
+  assert.ok(!codes(z2).includes('no_data_before_valuation'));
+});
+
+test('a hawl closed after its due date is judged against the metal price of the due date, not today\'s', () => {
+  const f = zf({ hawlStartDate: '2025-12-20', metalPricesUpdatedAt: '2026-12-20' }, '2026-12-20'); // due 2026-12-09
+  f.account({ type: 'bank', openingBalance: egp(600000), openingDate: '2025-01-01' });
+  const z = computeZakat(f.state, f.today);
+  assert.equal(z.valuationDate, '2026-12-09');
+  assert.deepEqual(codes(z), ['stale_price'], 'a price entered today is 11 days after the due date');
+  assert.equal(z.warnings[0].valuationDate, '2026-12-09');
+  assert.match(z.warnings[0].message, /بسعر يوم تمام الحول \(9 ديسمبر 2026\)/);
+  assert.match(z.warnings[0].message, /محفوظ بتاريخ 20 ديسمبر 2026/);
+  for (const near of ['2026-12-02', '2026-12-09', '2026-12-16']) {
+    f.state.settings.metalPricesUpdatedAt = near;
+    assert.deepEqual(codes(computeZakat(f.state, f.today)), [], `${near} is within a week of the due date`);
+  }
+  f.state.settings.metalPricesUpdatedAt = '2026-12-17';
+  assert.deepEqual(codes(computeZakat(f.state, f.today)), ['stale_price']);
+  // a running hawl is judged against its own day, with the plain "updated N days ago" message (no valuation date)
+  f.state.settings.metalPricesUpdatedAt = '2026-11-30';
+  const open = computeZakat(f.state, '2026-12-08');
+  assert.equal(open.valuationDate, '2026-12-08');
+  assert.deepEqual(codes(open), ['stale_price']);
+  assert.equal(open.warnings[0].valuationDate, undefined);
+  assert.match(open.warnings[0].message, /منذ 8 أيام/);
+  f.state.settings.metalPricesUpdatedAt = '2026-12-01';
+  assert.deepEqual(codes(computeZakat(f.state, '2026-12-08')), []);
+});
+
+test('paying what the pay form prefills settles the hawl for any rate and currency pair (no remainder stays owed)', () => {
+  let seed = 20261209;
+  const rnd = () => { seed = (seed * 48271) % 2147483647; return seed / 2147483647; };
+  const seen = new Set();
+  let tested = 0;
+  for (let i = 0; i < 240; i += 1) {
+    const base = i % 2 ? 'SAR' : 'EGP';
+    const rate = Math.round((9 + rnd() * 9) * 10000) / 10000;
+    const f = zf({ currency: base, hawlStartDate: '2025-12-20', fxRates: [{ date: '2025-06-01', currency: 'SAR', rate }] });
+    const pound = f.account({ type: 'bank', currency: 'EGP', openingBalance: Math.floor(rnd() * 2e8), openingDate: '2025-01-01' });
+    const riyal = f.account({ type: 'bank', currency: 'SAR', openingBalance: Math.floor(rnd() * 2e7), openingDate: '2025-01-01' });
+    const z0 = computeZakat(f.state, f.today);
+    if (!(z0.remainingCurrent > 0)) continue;
+    const pay = Math.floor(i / 2) % 2 ? riyal : pound;
+    // what src/ui/forms/zakatForms.js prefills: the remaining zakat converted into the paying account's currency
+    const amount = convert(z0.remainingCurrent, base, pay.currency, f.state.settings, f.today);
+    f.tx({ type: 'zakat', amount, accountId: pay.id, hawlKey: z0.currentHawlKey, date: f.today });
+    const z1 = computeZakat(f.state, f.today);
+    assert.equal(z1.remainingCurrent, 0, JSON.stringify({ i, base, rate, pay: pay.currency, amount, due: z0.dueByCurrency }));
+    seen.add(`${base}<-${pay.currency}`);
+    tested += 1;
+  }
+  assert.ok(tested >= 200, `tested ${tested}`);
+  assert.equal(seen.size, 4, 'every base and payment currency pair');
+});
+
+test('a real shortfall stays owed: only a remainder below one minor unit of either currency counts as paid', () => {
+  const f = zf({ hawlStartDate: '2025-12-20', fxRates: [{ date: '2025-06-01', currency: 'SAR', rate: 14.33 }] });
+  f.account({ type: 'bank', openingBalance: egp(600000), openingDate: '2025-01-01' }); // owes 15,000 pounds
+  const rajhi = f.account({ type: 'bank', currency: 'SAR', openingBalance: sar(40000), openingDate: '2025-01-01' }); // and 1,000 riyals
+  const z0 = computeZakat(f.state, f.today);
+  assert.deepEqual(z0.dueByCurrency, { EGP: egp(15000), SAR: sar(1000) });
+  // the pound zakat in riyals at 14.33 is 1,046.755... riyals: the form prefills 1,046.76; two halalas less is short
+  const egpInSar = convert(egp(15000), 'EGP', 'SAR', f.state.settings, f.today);
+  assert.equal(egpInSar, sar(1046.76));
+  f.tx({ type: 'zakat', amount: sar(1000) + egpInSar - 2, accountId: rajhi.id, hawlKey: z0.currentHawlKey, date: f.today });
+  const short = computeZakat(f.state, f.today);
+  assert.deepEqual(short.currentByCurrency.SAR, { due: sar(1000), paid: sar(1000), remaining: 0, remainingBase: 0 });
+  assert.ok(short.currentByCurrency.EGP.remaining > 0 && short.currentByCurrency.EGP.remaining <= egp(0.5),
+    JSON.stringify(short.currentByCurrency.EGP));
+  // the last two halalas settle it
+  f.tx({ type: 'zakat', amount: 2, accountId: rajhi.id, hawlKey: z0.currentHawlKey, date: f.today });
+  assert.equal(computeZakat(f.state, f.today).remainingCurrent, 0);
 });

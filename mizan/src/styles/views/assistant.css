@@ -74,7 +74,7 @@
 .assistant-input:focus { outline: none; box-shadow: none; }
 .assistant-composer:focus-within { border-color: var(--primary); box-shadow: var(--ring); }
 .assistant-send, .assistant-stop, .assistant-mic { flex: none; min-height: 46px; }
-.assistant-send[hidden], .assistant-stop[hidden] { display: none; }
+.assistant-send[hidden], .assistant-stop[hidden], .assistant-new[hidden] { display: none; }
 .assistant-mic { min-width: 46px; padding-inline: 0; }
 .assistant-mic.is-listening { background: var(--danger-soft); color: var(--danger); }
 .assistant-partial { margin: 0; padding-inline: var(--space-2); }

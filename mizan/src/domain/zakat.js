@@ -29,8 +29,9 @@ import {
   relativeDays,
 } from '../core/dates.js';
 import { makeZakatRecord } from '../core/schema.js';
+import { sourceIdsForClaims } from '../core/sources.js';
 import {
-  END_OF_TIME, accountBalances, accountCurrencies, holdingPositions, sortTransactions, txCurrency,
+  END_OF_TIME, accountBalances, accountCurrencies, firstRecordedDate, holdingPositions, sortTransactions, txCurrency,
 } from './ledger.js';
 import { computeDebts } from './debts.js';
 import { computePurification } from './purification.js';
@@ -60,7 +61,7 @@ const NOTE = {
   realEstate: 'عقار للسكن أو للإيجار (لم تشتره بنية التجارة): لا زكاة في قيمته، والزكاة في الإيجار المدخر فقط وهو محسوب ضمن أرصدة حساباتك. أما لو اشتريته بنية إعادة بيعه والربح منه فهو من عروض التجارة: اجعل نسبة الزكاة 100% حتى لو لم تعرضه للبيع بعد.',
   realEstateForSale: 'عقار اشتريته بنية التجارة (لإعادة بيعه والربح منه) فهو من عروض التجارة: يُزكّى بقيمته السوقية كل حول عند جمهور الفقهاء، وعند المالكية من يشتري وينتظر ارتفاع السعر يزكّيه عند بيعه عن سنة واحدة.',
   business: 'حصة في مشروع: الزكاة على نصيبك من أمواله الزكوية فقط (النقد والبضاعة بسعر السوق والديون المرجوة، ناقص ديونه المستحقة قريبًا)، ولا زكاة في المعدات والمباني والأثاث والسيارات. حدّد نسبة الزكاة بنسبة هذه الأموال من قيمة حصتك، ولو المشروع بيخرج الزكاة عن الشركاء فاجعلها 0%.',
-  shares: 'أسهم أو صندوق: لو اشتريتها للمتاجرة (تبيع قريبًا) فالزكاة على قيمتها السوقية كاملة. ولو للاقتناء طويل الأجل فالزكاة عند مجمع الفقه الإسلامي (قرار 28 (3/4) و120 (3/13)) على ما يقابل حصتك من الأصول الزكوية للشركة (النقد والبضاعة والديون المرجوة)، فإن لم يكن لها أصول زكوية فالزكاة في الأرباح الموزعة فقط؛ فعدّل النسبة، و100% هنا احتياط. ولو الشركة أو الصندوق يُخرج الزكاة عنك فاجعلها 0% حتى لا تُزكّي مرتين.',
+  shares: 'أسهم أو صندوق: لو اشتريتها للمتاجرة (لتبيعها قريبًا) فالزكاة على قيمتها السوقية كاملة. ولو للاقتناء طويل الأجل ففيها رأيان: معيار أيوفي للزكاة (35) وقرار مجمع الفقه الإسلامي الدولي 121 (13/3) يوجبان الزكاة على ما يقابل أسهمك من الأموال الزكوية للشركة (النقد والبضاعة والديون المرجوة)، فإن لم تكن لها أموال زكوية فالزكاة في الريع فقط. وترى دار الإفتاء المصرية (فتوى 8767) أن الأسهم غير التجارية لا زكاة في أصلها، وإنما الزكاة ربع العشر في ربحها إذا بلغ النصاب وحال عليه الحول من يوم قبضه. عدّل النسبة حسب الرأي الذي تتبعه (على رأي دار الإفتاء اجعلها 0%، والأرباح التي قبضتها تُزكّى مع أموالك)، و100% هنا احتياط من ميزان. ولو الشركة أو الصندوق يُخرج الزكاة عنك (قرار المجمع 28 (4/3)) فاجعلها 0% حتى لا تُزكّي مرتين.',
   zeroPct: 'نسبة الزكاة المحددة لهذا الاستثمار 0%، فلا يدخل في وعاء الزكاة. راجع النسبة لو تغيّر الغرض منه.',
   partialPct: 'يُحسب جزء من القيمة فقط حسب نسبة الأصول الزكوية التي حددتها لهذا الاستثمار.',
   noPrice: 'لا يوجد سعر حالي لهذا الاستثمار، فحسبنا قيمته بتكلفة الشراء. حدّث السعر لتكون الحسبة أدق.',
@@ -71,6 +72,21 @@ const NOTE = {
   unpaidZakat: 'زكاة مستحقة عن حول سابق ولم تُخرج بعد: دين واجب الأداء فورًا، فيُخصم من وعاء هذا الحول عند من يرى خصم الديون.',
   purification: 'فوائد ربوية وأرباح غير مشروعة لم تتخلص منها بعد: ليست ملكًا لك، فلا زكاة فيها وتُخصم من وعاء الزكاة، ويجب إخراجها كاملة في وجوه الخير بنية التخلص منها.',
 };
+
+/**
+ * The registry claims behind NOTE.shares (SPEC §11): AAOIFI SS 35 and IIFA 121 (13/3) (zakat on the shares' part of
+ * the company's zakatable assets), Dar al-Ifta fatwa 8767 (shares not held for trade: zakat on the profit only) and
+ * IIFA 28 (4/3) (the company may pay it on the shareholders' behalf). Stock and equity-fund items carry them.
+ */
+export const ZAKAT_SHARES_CLAIMS = Object.freeze([
+  'sharia:aaoifi-ss35-zakah-shares-funds',
+  'sharia:iifa-121-zakah-income-shares',
+  'sharia:ifta-8767-zakah-shares',
+  'sharia:iifa-28-zakah-shares',
+]);
+
+/** "n days" after أكثر من (يوم، يومين، 3 إلى 10 أيام، 11 يومًا فأكثر). */
+const daysPhrase = (n) => (n === 1 ? 'يوم' : n === 2 ? 'يومين' : n <= 10 ? `${n} أيام` : `${n} يومًا`);
 
 const metalName = (basis) => (basis === 'silver' ? 'الفضة' : 'الذهب');
 const priceFieldName = (basis) => (basis === 'silver' ? 'سعر جرام الفضة' : 'سعر جرام الذهب عيار 24');
@@ -170,8 +186,9 @@ const owesAny = (left) => [...left.values()].some((v) => v > 0);
 /**
  * Settles `amount` (native minor units of `payCode`) against `left` (Map currency -> native still owed, updated
  * in place): the zakat owed in its own currency first, then the excess converted at the rate of `date` into the other
- * currencies' zakat, in `order`. Paying exactly what is left of a currency (converted) settles it completely, so no
- * rounding remainder stays owed. Returns { used (native minor units of `payCode` consumed), settled: Map currency ->
+ * currencies' zakat, in `order`. Paying what is left of a currency (converted) settles it completely, so no rounding
+ * remainder stays owed: a shortfall of at most one minor unit of the owed currency, or one that a single more minor
+ * unit of the payment currency would cover, counts as paid. Returns { used (native minor units of `payCode` consumed), settled: Map currency ->
  * native minor units of that currency settled }.
  */
 function settle(amount, payCode, left, order, settings, date) {
@@ -190,10 +207,13 @@ function settle(amount, payCode, left, order, settings, date) {
     const owed = left.get(code) || 0;
     if (code === payCode || !(owed > 0)) continue;
     const owedHere = convert(owed, code, payCode, settings, date); // what is still owed there, in the payment currency
-    if (rest >= owedHere) {
+    // A shortfall smaller than one minor unit of either currency is a conversion remainder (amounts round to whole
+    // minor units both ways), not zakat still owed: paying what is left, converted, settles it completely.
+    if (rest >= owedHere || owed - convert(rest, payCode, code, settings, date) <= 1
+      || convert(rest + 1, payCode, code, settings, date) >= owed) {
       settled.set(code, owed);
       left.set(code, 0);
-      rest -= owedHere;
+      rest = Math.max(0, rest - owedHere);
     } else {
       const part = Math.min(owed, convert(rest, payCode, code, settings, date));
       if (part > 0) settled.set(code, part);
@@ -382,7 +402,7 @@ export function zakatPaidFor(state, hawlKey, asOf = END_OF_TIME) {
   const open = openHawl(state);
   if (open && open.key === hawlKey) {
     const valuationDate = minISO(asOf, hawlKey);
-    const { dueByCurrency } = assess(state, valuationDate, hawlKey);
+    const { dueByCurrency } = assess(state, valuationDate, hawlKey, wealthDateFor(state, valuationDate, asOf));
     return hawlFigures(settleCollected(h, hawlKey, dueByCurrency, valuationDate, settings), baseCurrency(settings), settings, asOf).paid;
   }
   // a hawl key with no record: nothing known is owed, so every payment toward it counts as paid at its own date
@@ -409,18 +429,19 @@ function prepaidByAccount(state, date, hawlKey) {
 /**
  * Cash in every account (any type) is zakatable. A negative balance (overdraft, credit card) is a
  * debt due now: a deduction item when `deductDebts`, else listed at 0. Returns { accounts, negatives }.
- * `value` is the balance in the account currency (`currency`); `valueBase` and `zakatable` are in the base currency.
+ * `value` is the balance in the account currency (`currency`) on `at` (the day the wealth is read on, see
+ * wealthDateFor); `valueBase` and `zakatable` are in the base currency at the rate of the valuation date `date`.
  */
-function accountItems(state, date, hawlKey, deductDebts) {
+function accountItems(state, date, hawlKey, deductDebts, at = date) {
   const settings = state.settings || {};
-  const balances = accountBalances(state, date);
-  const prepaid = prepaidByAccount(state, date, hawlKey);
+  const balances = accountBalances(state, at);
+  const prepaid = prepaidByAccount(state, at, hawlKey);
   const accounts = [];
   const negatives = [];
   for (const account of state.accounts || []) {
     const addBack = prepaid.get(account.id) || 0;
     const value = (balances[account.id] || 0) + addBack;
-    if (value === 0 && (account.archived || (account.openingDate || '') > date)) continue;
+    if (value === 0 && (account.archived || (account.openingDate || '') > at)) continue;
     const currency = itemCurrency(account, settings);
     // Stock rule: the balance on the valuation date, at that date's rate.
     const valueBase = toBase(value, currency, settings, date);
@@ -482,10 +503,11 @@ function holdingNote(assetClass, pct, jewelry, jewelryZakatable, priceKnown) {
 /**
  * Held investments at market value x zakatablePct. Personal-use gold/silver jewelry counts only
  * when settings.zakatJewelry === 'zakatable'. Items with 0% stay listed (zakatable 0) with a note.
- * `value` is in the holding currency; the zakatable share is taken of the base value.
+ * `value` is in the holding currency (the position on `at`); the zakatable share is taken of the base value (at the
+ * rate of `date`). Stocks and equity funds carry the registry claims behind their note (claimIds, sourceIds).
  */
-function holdingItems(state, date, settings) {
-  const positions = holdingPositions(state, date);
+function holdingItems(state, date, settings, at = date) {
+  const positions = holdingPositions(state, at);
   const jewelryZakatable = settings.zakatJewelry === 'zakatable';
   const items = [];
   for (const holding of state.holdings || []) {
@@ -499,6 +521,7 @@ function holdingItems(state, date, settings) {
     const currency = pos.currency || itemCurrency(holding, settings);
     // Stock rule: the market value on the valuation date, at that date's rate.
     const valueBase = toBase(pos.value, currency, settings, date);
+    const shares = assetClass === 'stock' || assetClass === 'equity_fund';
     items.push({
       kind: 'holding',
       id: holding.id,
@@ -509,6 +532,7 @@ function holdingItems(state, date, settings) {
       pct,
       zakatable: percentOf(valueBase, pct),
       note: holdingNote(assetClass, pct, jewelry, jewelryZakatable, pos.price != null),
+      ...(shares ? { claimIds: [...ZAKAT_SHARES_CLAIMS], sourceIds: sourceIdsForClaims(ZAKAT_SHARES_CLAIMS) } : {}),
     });
   }
   return items;
@@ -540,13 +564,13 @@ function debtNote(debt, deductible, outstanding) {
  * Receivables (owed_to_me, open): collectible ones are zakatable, doubtful ones listed at 0.
  * Deductions (i_owe, open, when settings.zakatDeductDebts): amounts due within 12 months of `date`.
  * Deduction items carry a negative `zakatable` (their effect on the base). `value` is the outstanding amount in
- * the debt currency; `valueBase` and `zakatable` are in the base currency.
+ * the debt currency (on `at`); `valueBase` and `zakatable` are in the base currency (at the rate of `date`).
  */
-function debtItems(state, date, settings) {
+function debtItems(state, date, settings, at = date) {
   const receivables = [];
   const deductions = [];
   const limit = addDays(date, DEDUCTION_WINDOW_DAYS);
-  for (const item of computeDebts(state, date).items) {
+  for (const item of computeDebts(state, at).items) {
     const { debt } = item;
     const outstanding = Math.max(0, item.outstanding);
     if (debt.closed || outstanding <= 0) continue;
@@ -587,13 +611,14 @@ function debtItems(state, date, settings) {
 }
 
 /**
- * Zakat of saved hawls that ended before `date` and is still unpaid on `date`: a debt due now, deducted
- * like the user's other debts. One item per currency the zakat is still owed in (`value` native): id record.id for
- * the record currency, '<record.id>:<code>' for another. Two records of one hawl share its dues: listed once.
+ * Zakat of saved hawls that ended before `date` and is still unpaid on `at` (the day the wealth is read on): a debt
+ * due now, deducted like the user's other debts. One item per currency the zakat is still owed in (`value` native):
+ * id record.id for the record currency, '<record.id>:<code>' for another. Two records of one hawl share its dues:
+ * listed once.
  */
-function unpaidZakatItems(state, date, digits) {
+function unpaidZakatItems(state, date, digits, at = date) {
   const settings = state.settings || {};
-  const allocation = allocateZakatPayments(state, date);
+  const allocation = allocateZakatPayments(state, at);
   const items = [];
   const seen = new Set();
   for (const record of state.zakatRecords || []) {
@@ -628,21 +653,21 @@ function unpaidZakatItems(state, date, digits) {
 }
 
 /**
- * Riba interest and impermissible profit not given away yet (computePurification byCurrency remaining): not the
- * user's property, so never zakatable. Always deducted, whatever the debts setting. One item per currency it is
+ * Riba interest and impermissible profit not given away yet on `at` (computePurification byCurrency remaining): not
+ * the user's property, so never zakatable. Always deducted, whatever the debts setting. One item per currency it is
  * owed in (id 'purification' for the base currency, 'purification:<code>' for another), valued at `date`.
  */
-function purificationItems(state, date) {
+function purificationItems(state, date, at = date) {
   const settings = state.settings || {};
   const base = baseCurrency(settings);
-  const pur = computePurification(state, date);
+  const pur = computePurification(state, at);
   const byCurrency = pur.byCurrency || { [base]: { remaining: pur.remaining, remainingBase: pur.remaining } };
   const items = [];
   for (const [code, row] of Object.entries(byCurrency)) {
     if (!(row && row.remaining > 0)) continue;
     const isBase = code === base;
-    // computePurification values what is still owed at the rate of `date` (stock rule).
-    const valueBase = row.remainingBase ?? toBase(row.remaining, code, settings, date);
+    // Stock rule: what is still owed, at the rate of the valuation date.
+    const valueBase = toBase(row.remaining, code, settings, date);
     items.push({
       kind: 'deduction',
       id: isBase ? 'purification' : `purification:${code}`,
@@ -665,19 +690,20 @@ function purificationItems(state, date) {
  * for that hawl count as part of the wealth, so prepaying never lowers the amount due.
  * Deductions: negative balances, debts due within 12 months and earlier hawls' unpaid zakat (when
  * settings.zakatDeductDebts), and purification money (always).
- * Every item is converted into the base currency at the rate of `date`; totals are in the base currency.
+ * Balances, positions and debts are read on `at` (normally `date`; see wealthDateFor); every item is converted into
+ * the base currency at the rate of `date`; totals are in the base currency.
  */
-function zakatBase(state, date, hawlKey) {
+function zakatBase(state, date, hawlKey, at = date) {
   const settings = state.settings || {};
   const deductDebts = !!settings.zakatDeductDebts;
-  const { accounts, negatives } = accountItems(state, date, hawlKey, deductDebts);
-  const holdings = holdingItems(state, date, settings);
-  const { receivables, deductions: debtDeductions } = debtItems(state, date, settings);
+  const { accounts, negatives } = accountItems(state, date, hawlKey, deductDebts, at);
+  const holdings = holdingItems(state, date, settings, at);
+  const { receivables, deductions: debtDeductions } = debtItems(state, date, settings, at);
   const deductions = [
     ...negatives,
     ...debtDeductions,
-    ...(deductDebts ? unpaidZakatItems(state, date, digitsOf(settings)) : []),
-    ...purificationItems(state, date),
+    ...(deductDebts ? unpaidZakatItems(state, date, digitsOf(settings), at) : []),
+    ...purificationItems(state, date, at),
   ];
   const sum = (list) => list.reduce((s, it) => s + it.zakatable, 0);
   const cash = sum(accounts);
@@ -745,12 +771,24 @@ function splitDue(items, due, rate, settings, date) {
 }
 
 /**
+ * The day the wealth is read on for a valuation date: the valuation date itself, unless nothing at all is recorded
+ * on or before it (recording started after the hawl ended, e.g. a past hawl start chosen at onboarding while the
+ * opening balances are dated today). Then the balances as first recorded (on the first recorded date, never after
+ * asOf) stand for the wealth on the valuation date, instead of an empty ledger that would read as below the nisab.
+ */
+function wealthDateFor(state, valuationDate, asOf) {
+  const first = firstRecordedDate(state);
+  return first && first > valuationDate && first <= asOf ? first : valuationDate;
+}
+
+/**
  * Full assessment at a valuation date: base, nisab, rate, whether zakat is due and how much (base currency; the
  * nisab converted at the rate of the same date as the wealth it is compared with), and dueByCurrency (see splitDue).
+ * `at` is the day balances are read on (wealthDateFor; normally `date`).
  */
-function assess(state, date, hawlKey) {
+function assess(state, date, hawlKey, at = date) {
   const settings = state.settings || {};
-  const base = zakatBase(state, date, hawlKey);
+  const base = zakatBase(state, date, hawlKey, at);
   const nisab = nisabInfo(settings, date);
   const rate = zakatRate(settings);
   const aboveNisab = !nisab.missingPrice && nisab.value > 0 && base.totals.net >= nisab.value;
@@ -823,11 +861,28 @@ function fxNote(fx, date, digits) {
   return notes.join(' ');
 }
 
-/** fx: fxChecks of the valuation date `valuationDate` ({ estimated, stale }). */
-function zakatWarnings(settings, nisab, hawl, aboveNisab, asOf, fx = { estimated: [], stale: [] }, valuationDate = asOf) {
+/** The note for wealth read on `wealthDate` because nothing was recorded on or before `valuationDate` ('' else). */
+function wealthDateNote(valuationDate, wealthDate, digits) {
+  if (!wealthDate || wealthDate === valuationDate) return '';
+  return `لم تكن هناك بيانات مسجّلة في يوم تمام الحول (${formatDate(valuationDate, { digits })}) أو قبله، فحُسبت الزكاة على الأرصدة كما سُجّلت أول مرة (${formatDate(wealthDate, { digits })}).`;
+}
+
+/**
+ * fx: fxChecks of the valuation date `valuationDate` ({ estimated, stale }). `wealthDate`: the day the balances were
+ * read on (wealthDateFor). The metal price is judged against the valuation date: zakat falling due on a past day
+ * takes that day's price.
+ */
+function zakatWarnings(settings, nisab, hawl, aboveNisab, asOf, fx = { estimated: [], stale: [] }, valuationDate = asOf,
+  wealthDate = valuationDate) {
   const warnings = [];
   const metal = metalName(nisab.basis);
   const digits = digitsOf(settings);
+  if (wealthDate !== valuationDate) {
+    warnings.push({
+      code: 'no_data_before_valuation',
+      message: `لا توجد بيانات مسجّلة في يوم تمام الحول (${formatDate(valuationDate, { digits })}) أو قبله، فحسبنا الزكاة على أرصدتك كما سجّلتها أول مرة (${formatDate(wealthDate, { digits })}). إن كانت أموالك يوم تمام الحول مختلفة فعدّل الأرصدة الافتتاحية وتواريخها قبل أن تقفل الحول.`,
+    });
+  }
   if (nisab.missingPrice) {
     warnings.push({
       code: 'missing_price',
@@ -840,10 +895,14 @@ function zakatWarnings(settings, nisab, hawl, aboveNisab, asOf, fx = { estimated
         code: 'stale_price',
         message: `تاريخ آخر تحديث لسعر ${metal} غير معروف: راجع السعر وحدّثه ليكون حساب النصاب والزكاة دقيقًا.`,
       });
-    } else if (diffDays(updated, asOf) > STALE_PRICE_DAYS) {
+    } else if (Math.abs(diffDays(updated, valuationDate)) > STALE_PRICE_DAYS) {
       warnings.push({
         code: 'stale_price',
-        message: `آخر تحديث لسعر ${metal} كان ${relativeDays(updated, asOf, { digits })}: حدّثه ليكون حساب النصاب والزكاة دقيقًا.`,
+        ...(valuationDate < asOf ? { valuationDate } : {}),
+        message: valuationDate < asOf
+          // the hawl ended on a past day: the nisab and the gold are valued at that day's price
+          ? `سعر ${metal} المستخدم في حساب الزكاة محفوظ بتاريخ ${formatDate(updated, { digits })}، والزكاة تُحسب بسعر يوم تمام الحول (${formatDate(valuationDate, { digits })}): بينهما أكثر من ${daysPhrase(STALE_PRICE_DAYS)}. أدخل سعر الجرام في ذلك اليوم قبل أن تقفل الحول.`
+          : `آخر تحديث لسعر ${metal} كان ${relativeDays(updated, asOf, { digits })}: حدّثه ليكون حساب النصاب والزكاة دقيقًا.`,
       });
     }
   }
@@ -881,8 +940,10 @@ function zakatWarnings(settings, nisab, hawl, aboveNisab, asOf, fx = { estimated
 }
 
 /**
- * Zakat estimate as of a date. Balances are valued at min(asOf, hawl due date), the same snapshot
- * buildZakatRecord uses, so payments made after the due date do not change the amount due.
+ * Zakat estimate as of a date. Balances are valued at min(asOf, hawl due date) (`valuationDate`), the same snapshot
+ * buildZakatRecord uses, so payments made after the due date do not change the amount due. When nothing is
+ * recorded on or before that day, the balances as first recorded stand for it (`wealthDate`, see wealthDateFor;
+ * else wealthDate = valuationDate) and a 'no_data_before_valuation' warning says so.
  * Amounts are in the base currency (`currency`), every item converted at the rate of the valuation date;
  * dueByCurrency splits `due` by the currency it is owed in (see splitDue). The current hawl's payments settle
  * those dues (see allocateZakatPayments): currentByCurrency { [code]: { due, paid, remaining, remainingBase } }
@@ -897,7 +958,8 @@ export function computeZakat(state, asOf) {
   const hawl = hawlInfo(state, asOf);
   const currentHawlKey = hawl.dueDate || null;
   const valuationDate = currentHawlKey ? minISO(asOf, currentHawlKey) : asOf;
-  const a = assess(state, valuationDate, currentHawlKey);
+  const wealthDate = wealthDateFor(state, valuationDate, asOf);
+  const a = assess(state, valuationDate, currentHawlKey, wealthDate);
   const allocation = allocateZakatPayments(state, asOf);
   const records = recordsWithPayments(state, asOf, allocation);
   // A saved record for the current hawl already tracks what is owed: never count it twice.
@@ -927,6 +989,7 @@ export function computeZakat(state, asOf) {
   return {
     asOf,
     valuationDate,
+    wealthDate,
     currency: base,
     nisab: a.nisab,
     rate: a.rate,
@@ -943,7 +1006,7 @@ export function computeZakat(state, asOf) {
     records,
     unpaidRecordsTotal,
     warnings: zakatWarnings(settings, a.nisab, hawl, a.aboveNisab, asOf,
-      fxChecks(settings, a.items, a.nisab, valuationDate), valuationDate),
+      fxChecks(settings, a.items, a.nisab, valuationDate), valuationDate, wealthDate),
   };
 }
 
@@ -955,18 +1018,20 @@ export function computeZakat(state, asOf) {
  * cannot be judged and the hawl must not be closed.
  * The record is in the base currency (record.currency); dueByCurrency keeps what is owed per currency (see
  * splitDue) and its breakdown items keep their native value and currency. A placeholder or old exchange rate is
- * named in the note.
+ * named in the note, and so is wealth read on the first recorded date (see wealthDateFor).
  */
 export function buildZakatRecord(state, asOf, env) {
   const settings = state?.settings || {};
   const hawl = hawlInfo(state, asOf);
   const hawlEnd = hawl.dueDate || asOf;
   const valuationDate = minISO(asOf, hawlEnd);
-  const a = assess(state, valuationDate, hawlEnd);
+  const wealthDate = wealthDateFor(state, valuationDate, asOf);
+  const a = assess(state, valuationDate, hawlEnd, wealthDate);
   let note = '';
   if (a.nisab.missingPrice) note = `لم يكن سعر ${metalName(a.nisab.basis)} مُدخلًا وقت الحساب، فلم يُحكم ببلوغ النصاب.`;
   else if (!a.aboveNisab) note = 'صافي الأموال الزكوية كان أقل من النصاب في نهاية الحول، فلا زكاة عن هذا الحول وينتهي الحول. يبدأ حول جديد من اليوم الذي تبلغ فيه أموالك النصاب مرة أخرى.';
   if (!hawl.startDate) note = joinNotes(note, 'لم تكن بداية الحول محددة، فاعتُبر تاريخ الحساب نهاية الحول.');
+  note = joinNotes(note, wealthDateNote(valuationDate, wealthDate, digitsOf(settings)));
   note = joinNotes(note, fxNote(fxChecks(settings, a.items, a.nisab, valuationDate), valuationDate, digitsOf(settings)));
   return makeZakatRecord({
     hawlStart: hawl.startDate,

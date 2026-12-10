@@ -1,6 +1,7 @@
 // Claude integration glue (SPEC 14.3): applies the chat inbox through the store and keeps the summary doc fresh.
-// startClaudeIntegration({ store, db, uid, getDerivedFor, today, toast }) -> { stop(), summaryStatus(), flush() }
-// A no-op (same shape) when db or uid is missing.
+// startClaudeIntegration({ store, db, uid, getDerivedFor, today, toast, deviceId? }) -> { stop(), summaryStatus(), flush() }
+// A no-op (same shape) when db or uid is missing. deviceId defaults to store.storage.deviceId (the db adapter's).
+// Each applied batch gets one toast; its undo reverts exactly that batch, and only while nothing changed after it.
 import { createInboxProcessor } from './inbox.js';
 import { buildClaudeSummary, summaryChanged } from './summary.js';
 import { todayISO } from '../core/dates.js';
@@ -10,25 +11,54 @@ export const SUMMARY_DEBOUNCE_MS = 5000;
 export const SUMMARY_MIN_INTERVAL_MS = 60000;
 
 const MSG_SUMMARY_FAILED = 'تعذّر تحديث ملخص ميزان في Claude';
+export const MSG_UNDO_TOO_LATE = 'مقدرناش نتراجع لأن في تعديل حصل بعد طلبات Claude. امسح اللي مش عايزه من المعاملات.';
+export const MSG_UNDO_TOO_LATE_CHANGED = 'مقدرناش نتراجع لأن في تعديل حصل بعد طلبات Claude. لو محتاج ترجّع اللي اتمسح أو اتعدّل، استعيد النسخة الاحتياطية اللي اتعملت قبل طلبات Claude من الإعدادات.';
 
-/** "سجّلت 3 عمليات من Claude" with the right Arabic count form. */
-export function appliedMessage(n) {
-  const c = digitize(String(n));
-  if (n === 1) return 'سجّلت عملية من Claude';
-  if (n === 2) return 'سجّلت عمليتين من Claude';
-  if (n >= 3 && n <= 10) return `سجّلت ${c} عمليات من Claude`;
-  return `سجّلت ${c} عملية من Claude`;
+/** Arabic count: 1 -> one, 2 -> two (stands alone), 3-10 -> "n few", 11+ -> "n many". */
+function counted(n, [one, two, few, many]) {
+  if (n === 1) return one;
+  if (n === 2) return two;
+  return `${digitize(String(n))} ${n <= 10 ? few : many}`;
 }
 
-function rejectedMessage(rejected) {
+/** add | update | delete, from a reducer action type ('tx/delete', 'holding/setPrice', ...). */
+function kindOf(type) {
+  const t = typeof type === 'string' ? type : '';
+  if (t.endsWith('/delete')) return 'delete';
+  if (t.endsWith('/add')) return 'add';
+  return 'update';
+}
+
+/**
+ * The toast text for one applied batch: `entries` are the processor's entries ({ action: type }); a number means that
+ * many additions. Additions only: "سجّلت 3 عمليات من Claude"; deletions only: "Claude مسح 5 معاملات"; changes only:
+ * "Claude عدّل حاجتين"; a mix: "نفّذت 20 طلب من Claude (ضاف 3، عدّل 2، مسح 15)". A deletion is never "recorded".
+ */
+export function appliedMessage(entries) {
+  const list = typeof entries === 'number'
+    ? Array.from({ length: Math.max(0, entries) }, () => ({ action: 'tx/add' }))
+    : (Array.isArray(entries) ? entries : []);
+  const n = { add: 0, update: 0, delete: 0 };
+  for (const e of list) n[kindOf(e && e.action)] += 1;
+  const total = list.length;
+  if (n.add === total) return `سجّلت ${counted(total, ['عملية', 'عمليتين', 'عمليات', 'عملية'])} من Claude`;
+  if (n.delete === total) return `Claude مسح ${counted(total, ['معاملة', 'معاملتين', 'معاملات', 'معاملة'])}`;
+  if (n.update === total) return `Claude عدّل ${counted(total, ['حاجة واحدة', 'حاجتين', 'حاجات', 'حاجة'])}`;
+  const parts = [];
+  if (n.add) parts.push(`ضاف ${digitize(String(n.add))}`);
+  if (n.update) parts.push(`عدّل ${digitize(String(n.update))}`);
+  if (n.delete) parts.push(`مسح ${digitize(String(n.delete))}`);
+  return `نفّذت ${counted(total, ['طلب', 'طلبين', 'طلبات', 'طلب'])} من Claude (${parts.join('، ')})`;
+}
+
+export function rejectedMessage(rejected) {
   const first = rejected[0] && rejected[0].error ? ` (${rejected[0].error})` : '';
-  const c = digitize(String(rejected.length));
   if (rejected.length === 1) return `Claude بعت طلب واحد ومقدرناش ننفّذه${first}`;
-  return `Claude بعت ${c} طلبات ومقدرناش ننفّذها${first}`;
+  return `Claude بعت ${counted(rejected.length, ['طلب', 'طلبين', 'طلبات', 'طلب'])} ومقدرناش ننفّذها${first}`;
 }
 
 export function startClaudeIntegration({
-  store, db, uid, getDerivedFor, today, toast,
+  store, db, uid, getDerivedFor, today, toast, deviceId,
   debounceMs = SUMMARY_DEBOUNCE_MS, minIntervalMs = SUMMARY_MIN_INTERVAL_MS, now = () => Date.now(),
 } = {}) {
   if (!db || !uid || !store) {
@@ -53,15 +83,24 @@ export function startClaudeIntegration({
   };
 
   // ----- inbox ------------------------------------------------------------
+  const storageDevice = store.storage && typeof store.storage.deviceId === 'string' ? store.storage.deviceId : undefined;
   const inbox = createInboxProcessor({
-    db, uid, store,
-    onApplied: ({ applied = [], rejected = [] } = {}) => {
+    db, uid, store, deviceId: deviceId || storageDevice,
+    onApplied: (batch = {}) => {
       if (stopped || typeof toast !== 'function') return;
+      const { applied = [], rejected = [] } = batch;
       if (applied.length) {
-        toast(appliedMessage(applied.length), {
-          type: 'success',
-          action: { label: 'تراجع', onClick: () => { for (let i = 0; i < applied.length; i += 1) store.undo(); } },
-        });
+        // batch.undo() reverts exactly this batch, and refuses once anything else (the user, a later batch) changed
+        // the data: never store.undo() per request, which would undo the user's own later entries
+        const changed = applied.some((e) => kindOf(e && e.action) !== 'add');
+        const opts = { type: 'success' };
+        if (batch.undoable && typeof batch.undo === 'function') {
+          opts.action = {
+            label: 'تراجع',
+            onClick: () => { if (!batch.undo()) toast(changed ? MSG_UNDO_TOO_LATE_CHANGED : MSG_UNDO_TOO_LATE, { type: 'warning' }); },
+          };
+        }
+        toast(appliedMessage(applied), opts);
       }
       if (rejected.length) toast(rejectedMessage(rejected), { type: 'warning' });
     },

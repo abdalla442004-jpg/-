@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createInboxProcessor, inboxMarker, INBOX_ACTIONS, INBOX_SETTINGS_KEYS, INBOX_LIMITS, INBOX_CLAIM_TTL_MS,
+  INBOX_DAILY_LIMITS, INBOX_DESTRUCTIVE, INBOX_BACKUP_REASON,
 } from '../../src/claude/inbox.js';
 import { createStore } from '../../src/state/store.js';
 import { createMemoryStorage } from '../../src/data/storage.js';
@@ -651,4 +652,146 @@ test('stop() unsubscribes; start() twice subscribes once', async (t) => {
   await sleep(40);
   assert.deepEqual(amounts(store), [100]);
   assert.equal(docOf(fake, 'p2').status, 'pending');
+});
+
+// ---------------------------------------------------------------------------
+// Safety limits: deletions and requests per day, and the backup before the day's first change
+// ---------------------------------------------------------------------------
+
+/** Adds `n` expenses of 100, 200, ... as the user and saves; returns their ids. */
+async function userExpenses(store, n) {
+  for (let i = 1; i <= n; i += 1) store.dispatch({ type: 'tx/add', tx: expense(i * 100) });
+  await store.flush();
+  return store.getState().transactions.map((x) => x.id);
+}
+
+const appliedDoc = (iso, type) => ({ createdAt: iso, status: 'applied', appliedAt: iso, error: null, action: { type, payload: {} } });
+const delTx = (id) => ({ type: 'tx/delete', payload: { id } });
+
+test('limits: Claude deletes at most 5 transactions a day (every device counts); the rest is rejected in Arabic', async (t) => {
+  assert.equal(INBOX_DAILY_LIMITS.deletes, 5);
+  const clock = makeClock();
+  const fake = createFakeDb();
+  const store = await openStore(t, memStorage(clock), clock);
+  const ids = await userExpenses(store, 8);
+  // two deletions applied earlier today (another device), one yesterday (does not count)
+  fake.seed(`${INBOX}/old1`, appliedDoc(clock.now(), 'tx/delete'));
+  fake.seed(`${INBOX}/old2`, appliedDoc(clock.now(), 'tx/delete'));
+  fake.seed(`${INBOX}/yday`, appliedDoc(new Date(T0 - 24 * 3600 * 1000).toISOString(), 'tx/delete'));
+  for (let i = 0; i < 6; i += 1) fake.seed(`${INBOX}/d${i}`, pendingDoc(at(i), delTx(ids[i])));
+  const { batches } = startProcessor(t, fake.db, store, { now: clock.now });
+  await waitFor(() => [0, 1, 2, 3, 4, 5].every((i) => ['applied', 'rejected'].includes(docOf(fake, `d${i}`).status)), 'final');
+  assert.deepEqual([0, 1, 2, 3, 4, 5].map((i) => docOf(fake, `d${i}`).status),
+    ['applied', 'applied', 'applied', 'rejected', 'rejected', 'rejected']);
+  assert.equal(store.getState().transactions.length, 5);
+  const err = docOf(fake, 'd3').error;
+  assert.match(err, ARABIC);
+  assert.match(err, /5/);
+  assert.equal(batches[0].dispatched, 3);
+  assert.equal(batches[0].rejected.length, 3);
+  assert.equal(batches[0].rejected[0].error, err);
+});
+
+test('limits: at most 100 requests a day; additions over the limit are rejected, their changes never applied', async (t) => {
+  assert.equal(INBOX_DAILY_LIMITS.requests, 100);
+  const clock = makeClock();
+  const fake = createFakeDb();
+  const store = await openStore(t, memStorage(clock), clock);
+  for (let i = 0; i < 99; i += 1) fake.seed(`${INBOX}/done${String(i).padStart(3, '0')}`, appliedDoc(clock.now(), 'tx/add'));
+  fake.seed(`${INBOX}/a1`, pendingDoc(at(1), addTx(111)));
+  fake.seed(`${INBOX}/a2`, pendingDoc(at(2), addTx(222)));
+  startProcessor(t, fake.db, store, { now: clock.now });
+  await waitFor(() => docOf(fake, 'a2').status === 'rejected', 'a2 rejected');
+  assert.equal(docOf(fake, 'a1').status, 'applied');
+  assert.deepEqual(amounts(store), [111]);
+  assert.match(docOf(fake, 'a2').error, /100/);
+  assert.match(docOf(fake, 'a2').error, ARABIC);
+});
+
+test('limits: while a save fails nothing is final; afterwards the limit still holds (judged again, counted once)', async (t) => {
+  const clock = makeClock();
+  const fake = createFakeDb();
+  const ctl = { failing: false };
+  const storage = failingSaves(memStorage(clock), ctl);
+  const store = await openStore(t, storage, clock);
+  const ids = await userExpenses(store, 6);
+  for (let i = 0; i < 4; i += 1) fake.seed(`${INBOX}/prev${i}`, appliedDoc(clock.now(), 'tx/delete'));
+  fake.seed(`${INBOX}/d0`, pendingDoc(at(0), delTx(ids[0])));
+  fake.seed(`${INBOX}/d1`, pendingDoc(at(1), delTx(ids[1])));
+  ctl.failing = true;
+  const { proc, batches } = startProcessor(t, fake.db, store, { now: clock.now });
+  await waitFor(() => docOf(fake, 'd1').status === 'claimed', 'claimed');
+  await proc.processNow();
+  assert.equal(docOf(fake, 'd0').status, 'claimed', 'not final while the save fails');
+  assert.equal(docOf(fake, 'd1').status, 'claimed');
+  assert.equal(batches.length, 0);
+  ctl.failing = false;
+  await waitFor(() => docOf(fake, 'd0').status === 'applied' && docOf(fake, 'd1').status === 'rejected', 'final');
+  assert.equal(store.getState().transactions.length, 5);
+  assert.ok(store.getState().transactions.some((x) => x.id === ids[1]));
+  assert.match(docOf(fake, 'd1').error, /5/);
+});
+
+test('backup: the day\'s first change or deletion is preceded by a before-claude backup (once a day, any device)', async (t) => {
+  assert.ok(INBOX_DESTRUCTIVE.includes('tx/delete') && INBOX_DESTRUCTIVE.includes('tx/update'));
+  assert.ok(!INBOX_DESTRUCTIVE.some((type) => type.endsWith('/add')));
+  const clock = makeClock();
+  const fake = createFakeDb();
+  const storage = memStorage(clock);
+  const store = await openStore(t, storage, clock);
+  const [id1, id2] = await userExpenses(store, 2);
+  const ofClaude = async () => (await storage.listBackups()).filter((b) => b.reason === INBOX_BACKUP_REASON);
+
+  // an addition takes no backup
+  fake.seed(`${INBOX}/a1`, pendingDoc(at(0), addTx(5000)));
+  const first = startProcessor(t, fake.db, store, { now: clock.now });
+  await waitFor(() => docOf(fake, 'a1').status === 'applied', 'a1');
+  assert.equal((await ofClaude()).length, 0);
+
+  // the first change of the day: a backup of the state just before it
+  fake.remoteSet(`${INBOX}/u1`, pendingDoc(at(1), { type: 'tx/update', payload: { id: id1, patch: { amount: 7 } } }));
+  await waitFor(() => docOf(fake, 'u1').status === 'applied', 'u1');
+  const backups = await ofClaude();
+  assert.equal(backups.length, 1);
+  const copy = await storage.loadBackup(backups[0].id);
+  assert.equal(copy.transactions.find((x) => x.id === id1).amount, 100, 'the backup holds the amount before the change');
+  assert.equal(copy.transactions.length, 3);
+
+  // a deletion later the same day: no second backup
+  fake.remoteSet(`${INBOX}/x1`, pendingDoc(at(2), delTx(id2)));
+  await waitFor(() => docOf(fake, 'x1').status === 'applied', 'x1');
+  assert.equal((await ofClaude()).length, 1);
+
+  // the page is opened again (a new processor): today's backup is found, none is added
+  first.proc.stop();
+  fake.remoteSet(`${INBOX}/u2`, pendingDoc(at(3), { type: 'tx/update', payload: { id: id1, patch: { amount: 8 } } }));
+  startProcessor(t, fake.db, store, { now: clock.now });
+  await waitFor(() => docOf(fake, 'u2').status === 'applied', 'u2');
+  assert.equal((await ofClaude()).length, 1);
+
+  // the next day: a new one
+  clock.advance(24 * 3600 * 1000);
+  fake.remoteSet(`${INBOX}/x2`, pendingDoc(at(4), delTx(id1)));
+  await waitFor(() => docOf(fake, 'x2').status === 'applied', 'x2');
+  assert.equal((await ofClaude()).length, 2);
+});
+
+test('backup: when it fails, changes and deletions are rejected (Arabic) while additions still apply', async (t) => {
+  const clock = makeClock();
+  const fake = createFakeDb();
+  const store = await openStore(t, memStorage(clock), clock);
+  const [id1] = await userExpenses(store, 1);
+  fake.seed(`${INBOX}/a1`, pendingDoc(at(0), addTx(5000)));
+  fake.seed(`${INBOX}/x1`, pendingDoc(at(1), delTx(id1)));
+  let tries = 0;
+  startProcessor(t, fake.db, store, {
+    now: clock.now,
+    listBackups: async () => [],
+    saveBackup: async () => { tries += 1; throw new Error('المساحة المتاحة خلصت'); },
+  });
+  await waitFor(() => docOf(fake, 'x1').status === 'rejected', 'x1 rejected');
+  assert.equal(docOf(fake, 'a1').status, 'applied');
+  assert.match(docOf(fake, 'x1').error, /نسخة احتياطية/);
+  assert.ok(tries >= 1);
+  assert.deepEqual(amounts(store), [100, 5000]);
 });
