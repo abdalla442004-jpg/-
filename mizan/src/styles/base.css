@@ -51,6 +51,9 @@ button:focus-visible, .btn:focus-visible, .icon-btn:focus-visible { outline: 2px
 
 /* Page structure */
 .page { width: 100%; max-width: 1120px; margin-inline: auto; padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-5); }
+/* A part of a screen never makes the page wider than the window: a row of tabs or chips that does not fit scrolls
+   inside itself (a flex item's default min-width is its content's width, which pushed the page sideways at 320px). */
+.page > * { min-width: 0; }
 .page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-4); flex-wrap: wrap; }
 .page-header-text { min-width: 0; flex: 1 1 240px; }
 .page-title { font-size: 1.5rem; font-weight: 800; }

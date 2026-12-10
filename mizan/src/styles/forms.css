@@ -36,6 +36,8 @@
 .numeric-preview { min-height: 1.4em; font-size: 0.875rem; color: var(--muted); font-weight: 600; padding-inline: 4px; }
 .numeric-preview.is-valid { color: var(--primary-fg); }
 .numeric-preview.is-invalid { color: var(--danger); }
+/* once the field shows its error line, the same reason is not repeated under the input */
+.field.has-error .numeric-preview.is-invalid { display: none; }
 
 /* Date */
 .date-control { display: flex; flex-direction: column; gap: 6px; }

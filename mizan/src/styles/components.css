@@ -15,8 +15,15 @@
 .card-subtitle { color: var(--muted); font-size: 0.8125rem; margin-top: 1px; }
 .card-actions { display: flex; align-items: center; gap: var(--space-2); flex: none; }
 .card-gold { background: linear-gradient(160deg, var(--gold-soft), var(--surface) 70%); border-color: color-mix(in srgb, var(--gold) 35%, var(--border)); }
-.card-primary { background: linear-gradient(150deg, #0f766e, #0a5a54); border-color: transparent; color: #fff; --muted: rgba(255, 255, 255, 0.78); --text: #fff; --text-2: rgba(255, 255, 255, 0.9); --border: rgba(255, 255, 255, 0.2); --amount-in: #a7f3d0; --amount-out: #fecaca; --primary-fg: #fff; }
+/* The primary card is the same teal in both themes: its muted text stays >= 4.5:1 on the lighter end of the gradient
+   (0.88 white: 4.9:1; 0.78 was 4.0:1), and buttons that would be light-on-light here get their own colors. */
+.card-primary { background: linear-gradient(150deg, #0f766e, #0a5a54); border-color: transparent; color: #fff; --muted: rgba(255, 255, 255, 0.88); --text: #fff; --text-2: rgba(255, 255, 255, 0.9); --border: rgba(255, 255, 255, 0.2); --amount-in: #a7f3d0; --amount-out: #fecaca; --primary-fg: #fff; }
 .card-primary .card-icon { background: rgba(255, 255, 255, 0.16); color: #fff; }
+.card-primary .btn-secondary { background: #fff; color: #0f766e; border-color: transparent; }
+.card-primary .btn-secondary:hover:not(:disabled) { background: #e2f1ee; }
+.card-primary .btn-soft { background: rgba(255, 255, 255, 0.16); color: #fff; }
+.card-primary .btn-soft:hover:not(:disabled) { background: rgba(255, 255, 255, 0.24); }
+.card-primary .btn:focus-visible { box-shadow: 0 0 0 2px #0a5a54, 0 0 0 4px #fff; }
 .card-danger { border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); background: linear-gradient(160deg, var(--danger-soft), var(--surface) 70%); }
 .card-success { border-color: color-mix(in srgb, var(--success) 35%, var(--border)); background: linear-gradient(160deg, var(--success-soft), var(--surface) 70%); }
 .card-warning { border-color: color-mix(in srgb, var(--warning) 35%, var(--border)); background: linear-gradient(160deg, var(--warning-soft), var(--surface) 70%); }
@@ -40,9 +47,10 @@
 .stat-info .stat-icon { background: var(--info-soft); color: var(--info); }
 @media (min-width: 640px) { .stat-value { font-size: 1.625rem; } }
 
-/* Amount typography */
-.amount { display: inline-flex; align-items: baseline; gap: 0.3em; font-weight: 700; white-space: nowrap; letter-spacing: 0; }
-.amount-num { unicode-bidi: isolate; }
+/* Amount typography. In a cell too narrow for the whole amount (stat cards and grids at 320px) the currency goes under
+   the number instead of pushing the page sideways; the number itself never breaks. */
+.amount { display: inline-flex; flex-wrap: wrap; align-items: baseline; column-gap: 0.3em; font-weight: 700; white-space: nowrap; letter-spacing: 0; max-width: 100%; }
+.amount-num { unicode-bidi: isolate; white-space: nowrap; }
 /* The currency symbol stays readable: never below 11px and in the number's own color (a lighter symbol fell under
    4.5:1 on cards and on the primary card); size and weight set it apart. */
 .amount-cur { font-size: max(0.7em, 11px); font-weight: 600; }
@@ -55,8 +63,8 @@
 /* Badges */
 .badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 10px; border-radius: 999px; font-size: 0.75rem; font-weight: 700; line-height: 1.6; white-space: nowrap; background: var(--surface-3); color: var(--text-2); }
 .badge-primary { background: var(--primary-soft); color: var(--primary-fg); }
-.badge-success { background: var(--success-soft); color: var(--success); }
-.badge-warning { background: var(--warning-soft); color: var(--warning); }
+.badge-success { background: var(--success-soft); color: var(--success-fg); }
+.badge-warning { background: var(--warning-soft); color: var(--warning-fg); }
 .badge-danger { background: var(--danger-soft); color: var(--danger); }
 .badge-info { background: var(--info-soft); color: var(--info); }
 .badge-gold { background: var(--gold-soft); color: var(--gold-fg); }
@@ -140,6 +148,13 @@ button.badge::after { content: ''; position: absolute; inset: -11px -2px; }
 /* Tabs */
 .tabs { display: flex; gap: 4px; padding: 4px; background: var(--surface-3); border-radius: var(--radius); overflow-x: auto; scrollbar-width: none; max-width: 100%; }
 .tabs::-webkit-scrollbar { display: none; }
+/* More tabs than fit: the edge where more are hidden fades out (widgets.js tabs() sets is-clipped-left/right). */
+.tabs.is-clipped-left { -webkit-mask-image: linear-gradient(to right, transparent, #000 36px); mask-image: linear-gradient(to right, transparent, #000 36px); }
+.tabs.is-clipped-right { -webkit-mask-image: linear-gradient(to left, transparent, #000 36px); mask-image: linear-gradient(to left, transparent, #000 36px); }
+.tabs.is-clipped-left.is-clipped-right {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 36px, #000 calc(100% - 36px), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 36px, #000 calc(100% - 36px), transparent);
+}
 .tab {
   flex: 1 0 auto; min-height: 44px; padding: 0 var(--space-3); border-radius: calc(var(--radius) - 4px); border: 0; background: transparent;
   color: var(--text-2); font-weight: 700; font-size: 0.875rem; display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap;

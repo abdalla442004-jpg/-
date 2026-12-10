@@ -1,7 +1,7 @@
 // Form controls. Custom controls carry data-control + a `.value` accessor so readForm can read them.
 import { h, domId, isNode } from '../dom.js';
 import { icon, ICON_NAMES } from '../icons.js';
-import { parseAmount, parseQuantity } from '../../core/money.js';
+import { parseAmount, parseQuantity, normalizeDigits } from '../../core/money.js';
 import { formatDate, formatHijri, isValidISO } from '../../core/dates.js';
 import { money, qty as fmtQty, minorToInput, getFormatOptions, currencySymbol, currencyName } from '../format.js';
 import { CURRENCIES, CURRENCY_CODES, isCurrencyCode } from '../../core/currencies.js';
@@ -21,6 +21,16 @@ function latinizeLive(inputEl) {
 }
 
 function emit(el, type = 'change') { el.dispatchEvent(new Event(type, { bubbles: true })); }
+
+/** The user is changing the value: the error the form showed for it is stale (the live preview says what is wrong now). */
+function clearFieldError(el) {
+  const f = el.closest && el.closest('.field.has-error');
+  if (!f) return;
+  f.classList.remove('has-error');
+  const err = f.querySelector('.field-error');
+  if (err) { err.textContent = ''; err.hidden = true; }
+  f.querySelectorAll('[aria-invalid="true"]').forEach((c) => c.removeAttribute('aria-invalid'));
+}
 
 /** Adds ids to an element's aria-describedby, keeping the ones already there (unit, preview, ...). */
 function addDescribedBy(el, ...ids) {
@@ -84,9 +94,30 @@ export function textarea(props = {}) {
   return el;
 }
 
+export const MSG_AMOUNT_DECIMALS = 'اكتب لحد خانتين عشريتين';
+const MSG_BAD_NUMBER = 'اكتب رقمًا صحيحًا';
+
+/**
+ * Why a typed amount cannot be taken as it is (Arabic message), or null. An amount has two decimals at most: parseAmount
+ * would round a third one (10.555 -> 10.56) and the form would save another amount than the one typed, so the input
+ * refuses it instead. Latin or Arabic digits, '.' or '٫'; trailing zeros are fine (10.500), and so are three more
+ * digits before the "k" (thousands) suffix ("1.255k" = 1255).
+ */
+export function amountInputError(text) {
+  const s = normalizeDigits(text).toLowerCase();
+  const k = s.endsWith('k');
+  const body = k ? s.slice(0, -1) : s;
+  const dot = body.indexOf('.');
+  if (dot < 0) return null;
+  const frac = body.slice(dot + 1).replace(/0+$/, '');
+  return /^\d*$/.test(frac) && frac.length > (k ? 5 : 2) ? MSG_AMOUNT_DECIMALS : null;
+}
+
 // The unit (and, for amounts, the currency's full name) and the live preview describe the input: a screen reader hears
 // them with the field, without the preview being announced on every keystroke.
-function numericControl({ kind, name, value, placeholder, autofocus, onChange, parse, unit, unitLabel, format, toText, allowZero, allowNegative, big }) {
+// check(raw) -> message: a reason to refuse the text before parsing it (getValue() is then null). sensitive: the preview
+// is an amount of money, blurred with the others when amounts are hidden.
+function numericControl({ kind, name, value, placeholder, autofocus, onChange, parse, check, sensitive, unit, unitLabel, format, toText, allowZero, allowNegative, big }) {
   const unitId = unit ? domId('unit') : null;
   const previewId = domId('preview');
   const inputEl = h('input.input', {
@@ -101,22 +132,30 @@ function numericControl({ kind, name, value, placeholder, autofocus, onChange, p
     h('div.numeric-box', null, inputEl, unitEl, unitSpoken), preview);
   const parseOpts = { allowZero, allowNegative };
 
+  const reason = (raw) => (check ? check(raw) : null);
   const refresh = () => {
     const raw = inputEl.value.trim();
     if (!raw) { preview.textContent = ''; preview.className = 'numeric-preview'; return; }
-    const v = parse(raw, parseOpts);
-    if (v === null) { preview.textContent = 'اكتب رقمًا صحيحًا'; preview.className = 'numeric-preview is-invalid'; }
-    else { preview.textContent = format(v); preview.className = 'numeric-preview is-valid'; }
+    const bad = reason(raw);
+    const v = bad ? null : parse(raw, parseOpts);
+    if (v === null) { preview.textContent = bad || MSG_BAD_NUMBER; preview.className = 'numeric-preview is-invalid'; }
+    else { preview.textContent = format(v); preview.className = sensitive ? 'numeric-preview is-valid sensitive' : 'numeric-preview is-valid'; }
   };
   inputEl.addEventListener('input', () => {
     latinizeLive(inputEl);
+    clearFieldError(wrap);
     refresh();
     if (onChange) onChange(wrap.getValue());
     emit(wrap, 'change');
   });
   wrap.getValue = () => {
     const raw = inputEl.value.trim();
-    return raw ? parse(raw, parseOpts) : null;
+    return raw && !reason(raw) ? parse(raw, parseOpts) : null;
+  };
+  /** The specific reason the typed text is refused ('' when there is none): setErrors shows it instead of a generic one. */
+  wrap.inputError = () => {
+    const raw = inputEl.value.trim();
+    return (raw && reason(raw)) || '';
   };
   wrap.setValue = (v) => {
     inputEl.value = v === null || v === undefined ? '' : toText(v);
@@ -147,7 +186,7 @@ export function amountInput({
   if (choices.length && !choices.includes(cur)) cur = choices[0];
   const wrap = numericControl({
     kind: 'amount', name, value, placeholder, autofocus, onChange, big: true, unit: currencySymbol(cur), unitLabel: currencyName(cur), allowZero, allowNegative,
-    parse: (raw, o) => parseAmount(raw, o),
+    parse: (raw, o) => parseAmount(raw, o), check: amountInputError, sensitive: true,
     format: (v) => money(v, { decimals: 'auto', currency: cur }),
     toText: (v) => minorToInput(v),
   });
@@ -213,7 +252,8 @@ export function quantityInput({ name, value, unit, placeholder, autofocus, onCha
 
 /**
  * dateInput({ name, value (ISO), min, max, onChange }) -> wrapper with the chosen date in words under the native input:
- * "الخميس، 10 ديسمبر 2026 · 1 رجب 1448 هـ" (the native field shows the browser's numeric format, often month first).
+ * "الخميس، 10 ديسمبر 2026، 1 رجب 1448 هـ" (the native field shows the browser's numeric format, often month first).
+ * The parts are joined with an Arabic comma: with Arabic digits a middle dot next to the year reads like a zero.
  */
 export function dateInput({ name, value = '', min, max, onChange, required } = {}) {
   const captionId = domId('date');
@@ -228,7 +268,7 @@ export function dateInput({ name, value = '', min, max, onChange, required } = {
     const ok = isValidISO(v);
     const digits = getFormatOptions().digits;
     gregEl.textContent = ok ? formatDate(v, { style: 'long', weekday: true, digits }) : 'اختار التاريخ';
-    hijriPart.textContent = ok ? ` · ${formatHijri(v, { digits })}` : '';
+    hijriPart.textContent = ok ? `، ${formatHijri(v, { digits })}` : '';
     hijriEl.classList.toggle('is-empty', !ok);
   };
   inputEl.addEventListener('input', () => { refresh(); if (onChange) onChange(inputEl.value); });
@@ -369,12 +409,17 @@ export function readForm(root) {
   return out;
 }
 
-/** setErrors(formEl, { name: message }) -> shows messages, clears the rest, focuses the first invalid control */
+/**
+ * setErrors(formEl, { name: message }) -> shows messages, clears the rest, focuses the first invalid control.
+ * A control that knows why its text was refused (an amount with three decimals) gives its own message instead.
+ */
 export function setErrors(root, errors = {}) {
   let firstFocus = null;
   root.querySelectorAll('.field').forEach((f) => {
     const key = f.dataset.field;
-    const msg = key && errors[key];
+    const own = f.querySelector('[data-control]');
+    const ownMsg = own && typeof own.inputError === 'function' ? own.inputError() : '';
+    const msg = key && errors[key] ? (ownMsg || errors[key]) : '';
     const errEl = f.querySelector('.field-error');
     const ctl = f.querySelector('input, select, textarea') || f.querySelector('[data-control] [aria-checked="true"]') || f.querySelector('[data-control] button');
     if (errEl) { errEl.textContent = msg || ''; errEl.hidden = !msg; }

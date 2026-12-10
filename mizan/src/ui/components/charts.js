@@ -83,9 +83,48 @@ function xPositions(n, left, right) {
   return { step, x: (i) => right - (i + 0.5) * step };
 }
 
-function axisLabels(labels, x, y, step) {
-  const every = Math.max(1, Math.ceil(36 / step));
-  return labels.map((lb, i) => (i % every === 0 && lb !== '' ? svg('text', { class: 'chart-xlabel', x: x(i), y, 'text-anchor': 'middle' }, String(lb)) : null));
+// A month label ends with its year ("سبتمبر 2026", or with Arabic digits "سبتمبر ٢٠٢٦").
+const YEAR_TAIL = /^(.*\S)\s+([0-9\u0660-\u0669\u06F0-\u06F9]{4})$/;
+/** Estimated width of one label character at the 10px axis font, in viewBox units (Arabic letters and digits). */
+const LABEL_CHAR_W = 6.2;
+const LABEL_GAP = 8;
+const LINE_H = 12;
+
+/**
+ * axisLabelPlan(labels, step) -> { items: [{ i, text, sub }], twoLines }: which x labels to draw so that they never run
+ * into each other. Month labels drop their year, which goes on a second line (sub) under the first label drawn and
+ * wherever the year changes. Then every n-th label is drawn, n from the widest label and the room per label (step),
+ * counted from the newest label (the last one), so the latest month always has its label.
+ */
+export function axisLabelPlan(labels = [], step = 36) {
+  const texts = labels.map((l) => (l === null || l === undefined ? '' : String(l)));
+  const parts = texts.map((t) => YEAR_TAIL.exec(t));
+  const monthly = texts.some((t) => t !== '') && texts.every((t, i) => t === '' || parts[i]);
+  const main = texts.map((t, i) => (monthly && parts[i] ? parts[i][1] : t));
+  const widest = Math.max(1, ...main.map((t) => t.length)) * LABEL_CHAR_W + LABEL_GAP;
+  const every = Math.max(1, Math.ceil(widest / Math.max(1, step)));
+  const last = texts.length - 1;
+  const items = [];
+  let prevYear = null;
+  for (let i = 0; i <= last; i += 1) {
+    if ((last - i) % every !== 0 || main[i] === '') continue;
+    const year = monthly && parts[i] ? parts[i][2] : null;
+    items.push({ i, text: main[i], sub: year && year !== prevYear ? year : null });
+    if (year) prevYear = year;
+  }
+  return { items, twoLines: monthly };
+}
+
+/** The x labels of plan (axisLabelPlan) with their baseline at y; each one is kept inside the chart's width. */
+function axisLabels(plan, x, y, width) {
+  const nodes = [];
+  for (const it of plan.items) {
+    const half = (Math.max(it.text.length, it.sub ? it.sub.length : 0) * LABEL_CHAR_W) / 2;
+    const cx = Math.min(width - half, Math.max(half, x(it.i)));
+    nodes.push(svg('text', { class: 'chart-xlabel', x: cx, y, 'text-anchor': 'middle' }, it.text));
+    if (it.sub) nodes.push(svg('text', { class: 'chart-xlabel chart-xlabel-year', x: cx, y: y + LINE_H, 'text-anchor': 'middle' }, it.sub));
+  }
+  return nodes;
 }
 
 /** barChart({ labels, series: [{ key, label, color, values }], height, stacked, formatValue, width, showLegend, title }) */
@@ -97,10 +136,12 @@ export function barChart({ labels = [], series = [], height = 220, stacked = fal
   const negTotals = labels.map((_, j) => (stacked ? ser.reduce((a, s) => a + Math.min(0, s.values[j]), 0) : Math.min(0, ...ser.map((s) => s.values[j]))));
   const ticks = niceTicks(Math.min(0, ...negTotals), Math.max(0, ...posTotals));
   const lo = ticks[0]; const hi = ticks[ticks.length - 1];
-  const padT = 12; const padB = 26; const padR = 44; const padL = 6;
+  const padR = 44; const padL = 6;
   const left = padL; const right = width - padR;
-  const y = (v) => padT + (1 - (v - lo) / (hi - lo)) * (height - padT - padB);
   const { step, x } = xPositions(labels.length, left, right);
+  const plan = axisLabelPlan(labels, step);
+  const padT = 12; const padB = plan.twoLines ? 26 + LINE_H : 26;
+  const y = (v) => padT + (1 - (v - lo) / (hi - lo)) * (height - padT - padB);
   const groupW = Math.min(step * 0.7, 34);
   const barW = stacked ? groupW : Math.max(4, (groupW / ser.length) - 2);
   const t = chartTitle(title, labels.map((lb, j) => `${lb}: ${ser.map((s) => `${s.label} ${fullFormat(s.values[j])}`).join('، ')}`).join(' | '));
@@ -128,7 +169,7 @@ export function barChart({ labels = [], series = [], height = 220, stacked = fal
         svg('title', {}, `${lb} - ${s.label}: ${fullFormat(v)}`)));
     });
   });
-  parts.push(...axisLabels(labels, x, height - 8, step));
+  parts.push(...axisLabels(plan, x, height - 8 - (plan.twoLines ? LINE_H : 0), width));
   const chart = svg('svg', { class: 'chart-svg', viewBox: `0 0 ${width} ${height}`, width: '100%', role: 'img', 'aria-labelledby': `${t.tid} ${t.did}` }, parts);
   const showLg = showLegend === undefined ? ser.length > 1 : showLegend;
   return h('div.chart.chart-bar-wrap', null, chart, showLg ? legend(ser.map((s) => ({ label: s.label, color: s.color }))) : null);
@@ -162,10 +203,12 @@ export function lineChart({ labels = [], values = [], height = 200, color = '#0f
   if (!labels.length || !vals.some((v) => v !== 0)) return emptyChart();
   const ticks = niceTicks(Math.min(0, ...vals), Math.max(0, ...vals));
   const lo = ticks[0]; const hi = ticks[ticks.length - 1];
-  const padT = 14; const padB = 26; const padR = 44; const padL = 10;
+  const padR = 44; const padL = 10;
   const left = padL; const right = width - padR;
-  const y = (v) => padT + (1 - (v - lo) / (hi - lo)) * (height - padT - padB);
   const { step, x } = xPositions(labels.length, left, right);
+  const plan = axisLabelPlan(labels, step);
+  const padT = 14; const padB = plan.twoLines ? 26 + LINE_H : 26;
+  const y = (v) => padT + (1 - (v - lo) / (hi - lo)) * (height - padT - padB);
   const pts = vals.map((v, i) => ({ x: x(i), y: y(v) }));
   // Path is drawn oldest -> newest, i.e. from the right edge towards the left.
   const d = monotonePath(pts);
@@ -189,7 +232,7 @@ export function lineChart({ labels = [], values = [], height = 200, color = '#0f
         svg('title', {}, `${labels[i]}: ${fullFormat(vals[i])}`)));
     }
   });
-  parts.push(...axisLabels(labels, x, height - 8, step));
+  parts.push(...axisLabels(plan, x, height - 8 - (plan.twoLines ? LINE_H : 0), width));
   const chart = svg('svg', { class: 'chart-svg', viewBox: `0 0 ${width} ${height}`, width: '100%', role: 'img', 'aria-labelledby': `${t.tid} ${t.did}` }, parts);
   return h('div.chart.chart-line-wrap', null, chart);
 }

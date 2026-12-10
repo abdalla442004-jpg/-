@@ -1,5 +1,7 @@
 /* Advice screen (prefix: advice-, source-). */
-.advice-page { gap: var(--space-4); }
+/* One readable column on wide screens: the forms, the policy and the tips stop at 720px of content (the page's
+   padding comes on top), like the settings screen. Narrower screens are not affected. */
+.advice-page { gap: var(--space-4); max-inline-size: calc(720px + 2 * var(--space-5)); }
 .advice-body { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
 .advice-live { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
 .advice-tabs { overflow-x: auto; }
@@ -84,6 +86,7 @@
 
 /* Policy and learn */
 .advice-big { font-size: 1.75rem; font-weight: 800; }
+.advice-none { margin: 0; font-size: 1.125rem; font-weight: 700; color: var(--text-2); }
 .advice-policy-section { display: flex; flex-direction: column; gap: 6px; padding-block-end: var(--space-3); border-block-end: 1px solid var(--border); }
 .advice-policy-lines { margin: 0; padding-inline-start: 1.25rem; display: flex; flex-direction: column; gap: 4px; font-size: 0.875rem; line-height: 1.7; }
 .advice-tip { display: flex; flex-direction: column; gap: 8px; padding-block: var(--space-3); border-block-end: 1px solid var(--border); }

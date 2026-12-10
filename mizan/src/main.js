@@ -190,8 +190,7 @@ async function boot() {
     if (claudeMode && db && uid) {
       api.integration = startClaudeIntegration({ store, db, uid, getDerivedFor: getDerived, today: () => todayISO(), toast });
     }
-    const err = store.status().error;
-    if (err) toast(String(err.message || err), { type: 'warning', duration: 0 });
+    // start-up notices (a load error, repaired data, recurring entries posted on their own) are shown by startApp
     Promise.resolve(storage.requestPersistence && storage.requestPersistence()).catch(() => {});
     registerServiceWorker();
   } catch (e) {

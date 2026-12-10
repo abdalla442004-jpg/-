@@ -15,7 +15,9 @@ import { getAdvice } from '../../domain/advice.js';
 import { openHoldingForm } from '../forms/holdingForm.js';
 import { openInvestTxForm } from '../forms/investTxForm.js';
 import { executePlanAction } from '../views/plan.js';
-import { provenanceChip } from '../components/sourceLinks.js';
+import { provenanceChip, sourceLinks } from '../components/sourceLinks.js';
+import { sourcesFor } from '../../core/sources.js';
+import { adviceCitations } from '../../core/adviceSources.js';
 import { liveRegion, checkbox } from './common.js';
 
 const HEADLINES = {
@@ -50,24 +52,30 @@ function driftCard(plan) {
   });
 }
 
-function exitsBlock(plan, base) {
+/**
+ * Holdings Mizan's Sharia rules say to leave (§11). The heading states no ruling: each row carries the "من قواعد ميزان
+ * الشرعية" chip and the verified sources the tips tab cites for the same exit (by the holding's asset class).
+ */
+function exitsBlock(ctx, plan, base) {
   if (!plan.exits.length) return null;
-  return h('div.advice-block', { dataset: { block: 'exits' } }, h('h4.advice-block-title', 'خروج واجب'),
+  return h('div.advice-block', { dataset: { block: 'exits' } }, h('h3.advice-block-title', 'استثمارات لازم تخرج منها'),
     plan.exits.map((e) => {
       const cur = curOf(e.currency, base);
-      return h('div.advice-plan-row',
+      const cited = adviceCitations('exit-noncompliant', { assetClass: e.assetClass });
+      return h('div.advice-plan-row', { dataset: { holding: e.holdingId } },
         h('div.strong', e.name),
         h('div.small.muted', clsLabel(e.assetClass, ASSET_CLASSES[e.assetClass]?.short || '')),
         kv('القيمة', money(e.value, { currency: base })),
         kv('رأس المال', money(e.capital, { currency: base })),
         kv('يتطهّر', cur === base ? money(e.toPurify, { currency: base }) : `${money(e.toPurifyNative, { currency: cur })} (${money(e.toPurify, { currency: base })})`),
-        e.locked ? h('p.small.muted', 'الاستثمار ده مقيّد بمدة، اخرج منه عند الاستحقاق.') : null);
+        e.locked ? h('p.small.muted', 'الاستثمار ده مقيّد بمدة، اخرج منه عند الاستحقاق.') : null,
+        h('div.advice-row-meta', provenanceChip('mizan_rule', ctx), sourceLinks(sourcesFor(cited.sourceIds), { compact: true })));
     }));
 }
 
 function sellsBlock(ctx, plan, base) {
   if (!plan.sells.length) return null;
-  return h('div.advice-block', { dataset: { block: 'sells' } }, h('h4.advice-block-title', 'بيع'),
+  return h('div.advice-block', { dataset: { block: 'sells' } }, h('h3.advice-block-title', 'بيع'),
     plan.sells.map((s) => h('div.advice-plan-row',
       h('div.row.row-between', h('span.strong', clsLabel(s.assetClass, s.label)), h('span.strong', money(s.amount, { currency: base }))),
       h('p.small.muted', s.reason),
@@ -86,7 +94,7 @@ function sellsBlock(ctx, plan, base) {
 
 function buysBlock(ctx, plan, base) {
   if (!plan.buys.length) return null;
-  return h('div.advice-block', { dataset: { block: 'buys' } }, h('h4.advice-block-title', 'شراء'),
+  return h('div.advice-block', { dataset: { block: 'buys' } }, h('h3.advice-block-title', 'شراء'),
     plan.buys.map((b) => h('div.advice-plan-row',
       h('div.row.row-between', h('span.strong', clsLabel(b.assetClass, b.label)), h('span.strong', money(b.amount, { currency: base }))),
       h('p.small.muted', b.reason),
@@ -101,7 +109,7 @@ function buysBlock(ctx, plan, base) {
 function afterBlock(plan) {
   if (!plan.buys.length && !plan.sells.length) return null;
   const rows = plan.after.drift.filter((r) => r.targetPct > 0 || r.currentPct > 0);
-  return h('div.advice-block', { dataset: { block: 'after' } }, h('h4.advice-block-title', 'بعد التنفيذ'),
+  return h('div.advice-block', { dataset: { block: 'after' } }, h('h3.advice-block-title', 'بعد التنفيذ'),
     rows.map((r) => kv(clsLabel(r.assetClass, r.label), afterText(r))),
     plan.after.withinBand ? h('p.small', badge('جوه الحد المسموح', 'success')) : null);
 }
@@ -110,10 +118,10 @@ function planResult(ctx, plan, base) {
   const head = HEADLINES[plan.status];
   return [
     head ? alertBox({ tone: head.tone, title: head.text }) : null,
-    exitsBlock(plan, base),
+    exitsBlock(ctx, plan, base),
     sellsBlock(ctx, plan, base),
     buysBlock(ctx, plan, base),
-    plan.leftover > 0 ? h('div.advice-block', h('h4.advice-block-title', 'يفضل معاك'), h('p', money(plan.leftover, { currency: base }))) : null,
+    plan.leftover > 0 ? h('div.advice-block', h('h3.advice-block-title', 'يفضل معاك'), h('p', money(plan.leftover, { currency: base }))) : null,
     afterBlock(plan),
     plan.notes.length ? h('div.stack-sm', plan.notes.map((n) => h('p.small.muted', n.message))) : null,
   ];

@@ -4,7 +4,7 @@ import { h } from '../dom.js';
 import { icon } from '../icons.js';
 import { pageHeader, card, tabs, details } from '../components/widgets.js';
 import { sourceLinks, provenanceChip } from '../components/sourceLinks.js';
-import { actionButton } from '../advice/common.js';
+import { actionButton, readinessSubtitle } from '../advice/common.js';
 import { renderBalanceTab } from '../advice/balance.js';
 import { renderScreenTab } from '../advice/screen.js';
 import { renderPolicyTab } from '../advice/policy.js';
@@ -63,10 +63,8 @@ function sourcesNotice() {
 
 function readinessCard(ctx, a) {
   const r = a.readiness;
-  const subtitle = r.ready ? 'جاهز تستثمر للمدى الطويل'
-    : `فاضل ${digitize(String(r.blockingCount))} ${r.blockingCount === 1 ? 'خطوة' : r.blockingCount === 2 ? 'خطوتين' : 'خطوات'} قبل ما تستثمر`;
   return card({
-    title: 'قبل ما تستثمر', subtitle, icon: 'shield', cls: 'advice-readiness',
+    title: 'قبل ما تستثمر', subtitle: readinessSubtitle(r, ctx.state.settings), icon: 'shield', cls: 'advice-readiness',
     children: h('div.advice-rows', r.items.map((it) => h('div.advice-row.advice-ready-row', { dataset: { item: it.id, status: it.status } },
       h('span.advice-ready-icon', { class: `is-${STATUS_TONE[it.status] || 'info'}` }, icon(STATUS_ICON[it.status] || 'info', { size: 18 })),
       h('div.advice-row-main',
@@ -99,7 +97,7 @@ function renderTipsTab(ctx) {
 
 function tipBlock(ctx, t) {
   return h('div.advice-tip', { dataset: { tip: t.id } },
-    h('h4.advice-tip-title', t.title),
+    h('h3.advice-tip-title', t.title),
     h('p.advice-row-body', renderGuideText(t.body, ctx.state.settings)),
     h('div.advice-row-meta', provenanceChip(t.provenance, ctx), sourceLinks(sourcesFor(t.sourceIds), { compact: true })),
     t.action ? h('div.advice-row-action', actionButton(ctx, t.action)) : null);
@@ -139,13 +137,19 @@ export const view = {
     const body = {
       tips: renderTipsTab, balance: renderBalanceTab, screen: renderScreenTab, policy: renderPolicyTab, learn: renderLearnTab,
     }[vs.tab](ctx);
+    // The tab's content is the tab panel: tabs() gives it role="tabpanel", labels it with the active tab and points
+    // that tab's aria-controls at it.
+    const panel = h('div.advice-body', { dataset: { tab: vs.tab } }, body);
     return h('div.page.advice-page',
       pageHeader({
         title: 'نصايح الاستثمار',
         subtitle: 'إزاي تبني محفظتك وتديرها بالحلال خطوة بخطوة. العوائد كلها متوقعة مش مضمونة.',
       }),
       sourcesNotice(),
-      tabs({ items: TABS, active: vs.tab, cls: 'advice-tabs', onChange: (id) => { vs.tab = id; ctx.rerender(); } }),
-      h('div.advice-body', { dataset: { tab: vs.tab } }, body));
+      tabs({
+        items: TABS, active: vs.tab, cls: 'advice-tabs', label: 'أقسام النصايح', panel,
+        onChange: (id) => { vs.tab = id; ctx.rerender(); },
+      }),
+      panel);
   },
 };

@@ -58,14 +58,32 @@ function sourceItem(s) {
     parts.length ? h('span.source-meta', { id: metaId }, meta) : null);
 }
 
+const linkable = (sources) => (Array.isArray(sources) ? sources : []).filter((s) => s && isHttps(s.url));
+
 /**
  * sourceLinks(sources, { label, compact }) -> a list of external links (title, then publisher · year · number), or null
  * when there is nothing to show. Entries without an https URL are skipped. compact adds a "المصادر:" lead.
  */
 export function sourceLinks(sources, { compact = false, label = 'المصادر:' } = {}) {
-  const list = (Array.isArray(sources) ? sources : []).filter((s) => s && isHttps(s.url));
+  const list = linkable(sources);
   if (!list.length) return null;
   return h('div.source-links', { class: compact ? 'is-compact' : '' },
     compact ? h('span.source-links-label', null, label) : null,
     h('ul.source-list', null, list.map(sourceItem)));
+}
+
+/** One source as plain text, with the parts the screen shows: "{title} — {publisher}، {year}، رقم {number} — {url}". */
+export function sourceText(s) {
+  const { who, title } = sourceParts(s);
+  const meta = [who, s.year ? digitize(String(s.year)) : null, s.number ? `رقم ${digitize(String(s.number))}` : null].filter(Boolean);
+  return [title, meta.join('، '), s.url].filter(Boolean).join(' — ');
+}
+
+/**
+ * sourcesText(sources, { label }) -> the plain-text form of sourceLinks for copied and saved text ("المصادر: …", the
+ * sources separated by " · "), or '' when there is nothing to show. The same entries as sourceLinks are skipped.
+ */
+export function sourcesText(sources, { label = 'المصادر:' } = {}) {
+  const list = linkable(sources);
+  return list.length ? `${label} ${list.map(sourceText).join(' · ')}` : '';
 }

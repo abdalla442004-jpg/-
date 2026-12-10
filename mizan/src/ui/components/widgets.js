@@ -117,11 +117,76 @@ export function kv(label, value) {
   return h('div.kv', null, h('span.kv-label', null, label), h('span.kv-value', null, value));
 }
 
+// ----- tab lists wider than their place: edge fades + the selected tab kept in view ---------------------------------
+
+const TAB_FADE_PX = 36; // width of the edge fade (components.css .tabs.is-clipped-*)
+let tabsObserver = null;
+
+/** is-clipped-left / is-clipped-right: tabs are hidden past that edge (whatever the writing direction). */
+function paintTabClip(root) {
+  if (!root.isConnected) return;
+  const box = root.getBoundingClientRect();
+  let minLeft = Infinity;
+  let maxRight = -Infinity;
+  for (const el of [root.firstElementChild, root.lastElementChild]) {
+    if (!el) continue;
+    const r = el.getBoundingClientRect();
+    minLeft = Math.min(minLeft, r.left);
+    maxRight = Math.max(maxRight, r.right);
+  }
+  root.classList.toggle('is-clipped-left', minLeft < box.left - 1);
+  root.classList.toggle('is-clipped-right', maxRight > box.right + 1);
+}
+
+/** Scrolls the tab list itself (never the page) so the selected tab is fully visible, clear of the edge fade. */
+function revealActiveTab(root) {
+  if (!root.isConnected) return;
+  const el = root.querySelector('.tab.is-active');
+  if (!el) return;
+  const box = root.getBoundingClientRect();
+  const r = el.getBoundingClientRect();
+  const room = Math.min(TAB_FADE_PX, Math.max(0, (box.width - r.width) / 2));
+  if (r.left < box.left + room) root.scrollLeft -= box.left + room - r.left;
+  else if (r.right > box.right - room) root.scrollLeft += r.right - (box.right - room);
+}
+
+function watchTabs(root) {
+  let frame = 0;
+  root.addEventListener('scroll', () => {
+    if (frame) return;
+    frame = requestAnimationFrame(() => { frame = 0; paintTabClip(root); });
+  }, { passive: true });
+  // The list is built before the screen puts it on the page: measure once it is there (before the next paint).
+  let tries = 0;
+  const settle = () => {
+    if (!root.isConnected) {
+      if (tries < 3 && typeof requestAnimationFrame === 'function') { tries += 1; requestAnimationFrame(settle); }
+      return;
+    }
+    revealActiveTab(root);
+    paintTabClip(root);
+    // One observer for every tab list on the page: repaints the fades when a list changes size and lets go of lists
+    // that left the page (screens are rebuilt often). Lists are observed only once they are on the page.
+    if (typeof ResizeObserver !== 'function') return;
+    if (!tabsObserver) {
+      tabsObserver = new ResizeObserver((entries) => {
+        for (const e of entries) {
+          if (e.target.isConnected) paintTabClip(e.target); else tabsObserver.unobserve(e.target);
+        }
+      });
+    }
+    tabsObserver.observe(root);
+  };
+  queueMicrotask(settle);
+}
+
 /**
  * tabs({ items: [{ id, label, count? }], active, onChange, cls, label, panel }) -> role=tablist.
  * label: accessible name of the tab list. panel: the element showing the active tab's content (role=tabpanel,
  * labelled by the active tab); it can also be connected later with root.setPanel(el) once it exists.
  * Each tab keeps a stable data-focus-key, so keyboard focus survives the re-render a tab change causes.
+ * When the tabs do not fit, the list scrolls sideways with a fade on the edge where more tabs are hidden, and the
+ * selected tab is scrolled into view (on a phone it could otherwise sit off-screen).
  */
 export function tabs({ items = [], active, onChange, cls, label, panel } = {}) {
   let current = active === undefined && items.length ? items[0].id : active;
@@ -143,7 +208,12 @@ export function tabs({ items = [], active, onChange, cls, label, panel } = {}) {
       if (activeId) panelEl.setAttribute('aria-labelledby', activeId); else panelEl.removeAttribute('aria-labelledby');
     }
   };
-  const select = (id) => { current = id; paint(); if (onChange) onChange(id); };
+  const select = (id) => {
+    current = id;
+    paint();
+    revealActiveTab(root);
+    if (onChange) onChange(id);
+  };
   items.forEach((it, i) => {
     const hasCount = it.count !== undefined && it.count !== null && it.count !== '';
     const countText = hasCount ? digitize(String(it.count)) : '';
@@ -179,7 +249,8 @@ export function tabs({ items = [], active, onChange, cls, label, panel } = {}) {
     return root;
   };
   if (panel) root.setPanel(panel); else paint();
-  root.setActive = (id) => { current = id; paint(); };
+  root.setActive = (id) => { current = id; paint(); revealActiveTab(root); };
+  if (typeof document !== 'undefined') watchTabs(root);
   Object.defineProperty(root, 'value', { get: () => current });
   return root;
 }

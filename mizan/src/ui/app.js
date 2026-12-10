@@ -5,8 +5,9 @@ import { h, svg, focusSnapshot, restoreFocusSnapshot } from './dom.js';
 import { icon } from './icons.js';
 import { setFormatOptions, date as fmtDate, hijri as fmtHijri } from './format.js';
 import { iconButton, alertBox, button, pageHeader, detailsKey } from './components/widgets.js';
-import { openModal, confirmDialog } from './components/modal.js';
+import { openModal, confirmDialog, closeAllModals } from './components/modal.js';
 import { toast, ensureToastRegion } from './components/toast.js';
+import { startupNotices } from './components/startupNotices.js';
 import { todayISO } from '../core/dates.js';
 import { isClaudeHost, useCapability } from '../claude/runtime.js';
 import { saveFile as saveFileImpl } from './files.js';
@@ -115,6 +116,25 @@ const MSG_STALE_TAB = 'البيانات اتعدلت في نافذة تانية'
 const MSG_READONLY = 'البيانات مفتوحة للقراءة بس، ومش هنحفظ أي تعديل لحد ما المشكلة تتحل.';
 const MSG_RELOAD_FAILED = 'لسه مقدرناش نوصل لبياناتك. اتأكد من الاتصال وجرّب تاني بعد شوية.';
 const MSG_RELOADED = 'اتحمّلت بياناتك';
+/** What a form hears when it tries to save while the store is read-only (the banner above the page says why). */
+const MSG_READONLY_EDIT = 'الحفظ متوقف دلوقتي، فالتعديل ده مش هيتسجّل. شوف الرسالة اللي فوق الصفحة.';
+/** Settings that only change how the screen looks: they still apply (in memory) while saving is stopped. */
+const VIEW_SETTINGS = new Set(['hideAmounts', 'theme', 'digits']);
+
+/**
+ * Actions a read-only store still takes from the screens: an explicit import or reset (they take the storage slot
+ * over and end the read-only mode, SPEC 7.2) and view-only settings. Anything else would show its success message
+ * and then be lost when the page closes.
+ */
+function allowedWhileReadOnly(action) {
+  if (!action || typeof action !== 'object') return false;
+  if (action.type === 'state/replace' || action.type === 'state/reset') return true;
+  if (action.type === 'settings/update' && action.patch && typeof action.patch === 'object') {
+    const keys = Object.keys(action.patch);
+    return keys.length > 0 && keys.every((k) => VIEW_SETTINGS.has(k));
+  }
+  return false;
+}
 
 /**
  * startApp({ store, root, claude? }) -> { navigate, rerender, destroy }
@@ -146,6 +166,9 @@ export function startApp({ store, root, claude: claudeOpt } = {}) {
   let externalSeen = false;
   let topbarTitle = null;
   let topbarDate = null;
+  let routeTitle = '';
+  let titleRaf = 0;
+  let navTarget = null; // the hash navigate() is moving to: it already closed the modals of the screen it leaves
   const navEls = []; // { id, els: [] }
   let eyeBtns = [];
   let moreBtn = null;
@@ -154,7 +177,10 @@ export function startApp({ store, root, claude: claudeOpt } = {}) {
 
   // ----- ctx helpers --------------------------------------------------------
 
+  const readOnlyNow = () => { try { return !!store.status().readOnly; } catch { return false; } };
+
   function dispatch(action) {
+    if (readOnlyNow() && !allowedWhileReadOnly(action)) return { ok: false, error: MSG_READONLY_EDIT, readOnly: true };
     try {
       const next = store.dispatch(action);
       return { ok: true, state: next };
@@ -167,12 +193,22 @@ export function startApp({ store, root, claude: claudeOpt } = {}) {
 
   const hashFor = (route, params) => buildHash(route, params, host);
 
+  // A modal belongs to the screen it was opened on: going to another screen (a button, a link, browser back)
+  // closes it before the new screen shows, instead of leaving it on top of the wrong screen.
   function navigate(route, params) {
     const target = VIEWS[route] ? route : 'dashboard';
     if (host) mem = { route: target, params: params || {} };
     const hash = hashFor(target, params);
+    closeAllModals();
     if (location.hash === hash) render();
-    else location.hash = hash;
+    else { navTarget = hash; location.hash = hash; }
+  }
+
+  function onHashChange() {
+    // navigate() closed the modals already; one open now was opened after it (on the new screen) and stays
+    if (navTarget === null || location.hash !== navTarget) closeAllModals();
+    navTarget = null;
+    render();
   }
 
   // ----- theme / settings ---------------------------------------------------
@@ -317,7 +353,7 @@ export function startApp({ store, root, claude: claudeOpt } = {}) {
       h('div.sidebar-foot', eyeSide, statusNode(false)));
 
     // top bar
-    topbarTitle = h('div.topbar-title');
+    topbarTitle = h('div.topbar-title', { attrs: { 'aria-hidden': 'true' } }); // visual only: the brand link and the page h1 name it
     topbarDate = h('div.topbar-date');
     const eyeTop = iconButton('eye', { label: EYE_LABEL, onClick: toggleHide, variant: 'ghost', cls: 'eye-btn' });
     eyeBtns.push({ el: eyeTop, side: false });
@@ -355,8 +391,10 @@ export function startApp({ store, root, claude: claudeOpt } = {}) {
       }
     }
     moreBtn.classList.toggle('is-active', !BOTTOM_IDS.includes(routeId));
-    topbarTitle.textContent = title;
-    topbarDate.textContent = `${fmtDate(today, 'long')} · ${fmtHijri(today)}`;
+    routeTitle = title;
+    paintTopbarTitle();
+    // '، ' and not a middle dot: with Arabic digits a dot next to the year reads like a zero
+    topbarDate.textContent = `${fmtDate(today, 'long')}، ${fmtHijri(today)}`;
     const hidden = !!s.hideAmounts;
     for (const { el, side } of eyeBtns) {
       el.replaceChildren(icon(hidden ? 'eyeOff' : 'eye', { size: 20 }), ...(side ? [h('span', null, EYE_LABEL)] : []));
@@ -367,11 +405,32 @@ export function startApp({ store, root, claude: claudeOpt } = {}) {
     updateStatus();
   }
 
+  /**
+   * Phones: the top bar shows the app name while the screen's own h1 is in view (no title twice), and the screen's
+   * title once that heading has scrolled up under the bar. Desktop hides this title (the sidebar marks the screen).
+   */
+  function paintTopbarTitle() {
+    if (!shell || shell.mode !== 'full' || !topbarTitle) return;
+    const heading = shell.main.querySelector('h1');
+    const bar = topbarTitle.parentElement;
+    const scrolled = !heading || !bar || heading.getBoundingClientRect().bottom <= bar.getBoundingClientRect().bottom;
+    const text = scrolled ? routeTitle : APP_NAME;
+    if (topbarTitle.textContent !== text) topbarTitle.textContent = text;
+    topbarTitle.classList.toggle('is-route', scrolled);
+  }
+
+  function onScroll() {
+    if (titleRaf || destroyed) return;
+    titleRaf = requestAnimationFrame(() => { titleRaf = 0; paintTopbarTitle(); });
+  }
+
   // ----- routing + render ---------------------------------------------------
 
   function currentRouteInfo() {
     const { id, params, hasQuery } = parseHash(location.hash);
-    const onboarded = !!store.getState().meta.onboarded;
+    // A store that could not read the saved data is read-only with an empty fallback state: onboarding would only
+    // collect entries that cannot be saved, so the screens stay reachable (settings has the backups and the import).
+    const onboarded = !!store.getState().meta.onboarded || readOnlyNow();
     let routeId = id;
     if (!onboarded) routeId = 'onboarding';
     else if (id === 'onboarding' || !VIEWS[id]) {
@@ -471,10 +530,12 @@ export function startApp({ store, root, claude: claudeOpt } = {}) {
 
   const listen = (target, type, fn) => { target.addEventListener(type, fn); cleanups.push(() => target.removeEventListener(type, fn)); };
 
+  const notices = startupNotices({ store, getCtx: () => makeCtx(currentRouteInfo().params) });
   cleanups.push(store.subscribe(() => schedule()));
-  cleanups.push(store.onStatus(() => { updateStatus(); updateBanners(); }));
-  listen(window, 'hashchange', () => render());
-  listen(window, 'resize', () => measureBanners());
+  cleanups.push(store.onStatus(() => { updateStatus(); updateBanners(); notices.onStatus(); }));
+  listen(window, 'hashchange', onHashChange);
+  listen(window, 'resize', () => { measureBanners(); onScroll(); });
+  listen(window, 'scroll', onScroll);
   listen(document, 'visibilitychange', () => { if (document.visibilityState === 'visible') render(); });
   if (typeof matchMedia === 'function') {
     const mq = matchMedia('(prefers-color-scheme: dark)');
@@ -491,6 +552,7 @@ export function startApp({ store, root, claude: claudeOpt } = {}) {
   }
 
   render();
+  notices.start(); // repaired data, recurring entries posted on their own (with undo) and the ones waiting for the user
 
   return {
     navigate,
@@ -498,6 +560,7 @@ export function startApp({ store, root, claude: claudeOpt } = {}) {
     destroy() {
       destroyed = true;
       if (raf) cancelAnimationFrame(raf);
+      if (titleRaf) cancelAnimationFrame(titleRaf);
       for (const fn of cleanups.splice(0)) { try { fn(); } catch { /* ignore */ } }
       bannerBox.remove();
       document.body.style.removeProperty('--banner-h');

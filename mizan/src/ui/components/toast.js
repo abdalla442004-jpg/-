@@ -85,3 +85,26 @@ export function toast(message, { type = 'info', duration, action } = {}) {
   if (ms > 0) timer = setTimeout(dismiss, ms);
   return { dismiss, el };
 }
+
+export const MSG_UNDO_TOO_LATE = 'مقدرناش نتراجع لأن في تعديل تاني حصل بعدها.';
+
+/**
+ * undoAction(store, count = 1, { label, tooLate, onDone }) -> a toast action that takes back the last `count` changes.
+ * Call it right after the dispatch(es) it undoes: it remembers the state they left and undoes only while the data is
+ * still exactly that. Once anything else changed it (the user, a Claude request, another device), undoing would remove
+ * that later change instead, so it warns (`tooLate`) and changes nothing. onDone(n) runs after n steps were undone.
+ */
+export function undoAction(store, count = 1, { label = 'تراجع', tooLate = MSG_UNDO_TOO_LATE, onDone } = {}) {
+  const after = store.getState();
+  const steps = Math.max(1, Math.floor(Number(count)) || 1);
+  return {
+    label,
+    onClick: () => {
+      if (store.getState() !== after) { toast(tooLate, { type: 'warning' }); return; }
+      let undone = 0;
+      while (undone < steps && store.undo()) undone += 1;
+      if (!undone) { toast(tooLate, { type: 'warning' }); return; }
+      if (typeof onDone === 'function') onDone(undone);
+    },
+  };
+}

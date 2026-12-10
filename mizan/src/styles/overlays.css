@@ -64,3 +64,13 @@ body.modal-open .toast.is-out { transform: translateY(-8px) scale(0.98); }
 .toast-close { width: 36px; height: 44px; background: none; border: 0; color: rgba(255, 255, 255, 0.6); display: grid; place-items: center; border-radius: 50%; flex: none; }
 .toast-close:hover { color: #fff; }
 .toast :focus-visible { outline-color: #5eead4; }
+
+/* Missed recurring entries (components/startupNotices.js): one row per rule with its two choices */
+.catchup-intro { color: var(--text-2); line-height: 1.7; }
+.catchup-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-3); }
+.catchup-rule { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); }
+.catchup-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
+.catchup-name { font-weight: 800; overflow-wrap: anywhere; min-width: 0; }
+.catchup-span { color: var(--text-2); }
+.catchup-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.catchup-link { background: none; border: 0; padding: 0; min-height: 44px; color: var(--primary-fg); font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
