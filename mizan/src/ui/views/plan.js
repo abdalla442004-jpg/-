@@ -449,6 +449,22 @@ export function executePlanAction(ctx, action) {
 // Actions list
 // ---------------------------------------------------------------------------------------------
 
+/**
+ * The verified sources behind each of an action's conditions, aligned with action.conditions: the action's own
+ * conditionSourceIds when the plan carries them, else its asset class's (the plan copies the class's conditions in
+ * order). [] for a condition that cites nothing, and for every condition when the lists do not line up.
+ */
+function conditionSources(action) {
+  const conditions = action.conditions || [];
+  const cls = ASSET_CLASSES[action.assetClass];
+  const own = Array.isArray(action.conditionSourceIds) && action.conditionSourceIds.length === conditions.length
+    ? action.conditionSourceIds : null;
+  const fromClass = cls && Array.isArray(cls.conditionSourceIds) && cls.conditionSourceIds.length === conditions.length
+    && (cls.conditions || []).every((c, i) => c === conditions[i]) ? cls.conditionSourceIds : null;
+  const ids = own || fromClass;
+  return conditions.map((_, i) => (ids && Array.isArray(ids[i]) ? ids[i] : []));
+}
+
 function actionCard(ctx, action, index) {
   const base = baseOf(ctx);
   const cls = ASSET_CLASSES[action.assetClass] || ASSET_CLASSES.other;
@@ -483,7 +499,11 @@ function actionCard(ctx, action, index) {
     h('ul', from.map((f) => h('li', h('span.plan-from-name', f.name), nativeAmount(ctx, f.amount, f.currency, f.currency !== base ? f.base : null))))) : null,
   action.conditions && action.conditions.length ? h('div.plan-conds',
     h('h4', 'قبل ما تنفّذ اتأكد من'),
-    h('ul.plan-checks', action.conditions.map((c) => h('li', icon('check', { size: 16 }), h('span', c))))) : null,
+    h('ul.plan-checks', action.conditions.map((c, i) => {
+      // A condition that names a standard, a resolution or a fatwa links its verified sources right under it.
+      const links = sourceLinks(sourcesFor(conditionSources(action)[i]), { compact: true });
+      return h('li', icon('check', { size: 16 }), h('div.plan-check-text', h('span', c), links));
+    }))) : null,
   action.vehicles && action.vehicles.length ? details({
     summary: 'أمثلة تنفّذ بيها',
     cls: 'plan-vehicles',
