@@ -30,6 +30,11 @@ function actionButton(label, variant, onClick) {
   return h('button.btn.btn-md', { type: 'button', class: `btn-${variant}`, onClick }, label);
 }
 
+/** True when the page runs inside a frame (Claude shows artifacts in one); a cross-origin parent counts as framed. */
+function isFramed() {
+  try { return window.top !== window.self; } catch { return true; }
+}
+
 async function downloadBackup() {
   try {
     if (!store) return;
@@ -153,7 +158,9 @@ function askStorageChoice(root, res) {
           actionButton(MSG_CHOICE_RETRY, 'primary', () => resolve('retry')),
           actionButton(MSG_CHOICE_USE_LOCAL, 'secondary', () => resolve('local'))))));
     document.documentElement.dataset.ready = '1'; // the page is ready: it waits for the user's choice
-    title.focus({ preventScroll: true });
+    // Inside Claude's frame a focus call without a user gesture is refused (and logged as a permissions-policy
+    // violation): move the focus there only after the user has interacted (the retry button), and always at top level.
+    if (!isFramed() || (navigator.userActivation && navigator.userActivation.hasBeenActive)) title.focus({ preventScroll: true });
   });
 }
 
