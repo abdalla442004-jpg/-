@@ -126,7 +126,7 @@ export const view = {
       const rateOf = new Map((st.rates || []).map((r) => [r.code, r]));
       currencyCard = card({
         title: 'حسب العملة', icon: 'coins', cls: 'accounts-bycur',
-        actions: button('تحديث الأسعار', { variant: 'ghost', size: 'sm', icon: 'refresh', onClick: () => ctx.navigate('settings', { section: 'fx' }) }),
+        actions: button('تحديث سعر الصرف', { variant: 'ghost', size: 'sm', icon: 'refresh', onClick: () => ctx.navigate('settings', { section: 'fx' }) }),
         children: h('div.accounts-curlist', inUse.map((code) => {
           const list = active.filter((a) => curOf(a) === code);
           const total = list.reduce((s, a) => s + bal(a), 0);

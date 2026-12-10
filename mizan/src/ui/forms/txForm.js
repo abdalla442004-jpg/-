@@ -1,6 +1,6 @@
 // Transaction form: quick add / edit for every non-investment type. Investment types (buy / sell / profit) belong to
 // investTxForm. A modal module: the DOM is built once and owned until the modal closes.
-import { h } from '../dom.js';
+import { h, domId } from '../dom.js';
 import { icon } from '../icons.js';
 import { openModal, confirmDialog } from '../components/modal.js';
 import {
@@ -9,10 +9,10 @@ import {
 import { alertBox, button } from '../components/widgets.js';
 import { money, num, date as fmtDate } from '../format.js';
 import { TX_TYPES } from '../../core/constants.js';
-import { addDays } from '../../core/dates.js';
+import { addDays, isValidISO } from '../../core/dates.js';
 import { currencyInfo, isCurrencyCode } from '../../core/currencies.js';
 import { baseCurrency, convert, currenciesInUse, impliedRate } from '../../core/fx.js';
-import { resolveAccountBucket, activeGoalIds } from '../../domain/ledger.js';
+import { resolveAccountBucket, activeGoalIds, accountBalances } from '../../domain/ledger.js';
 import { getDerived } from '../../domain/derive.js';
 import { openInvestTxForm } from './investTxForm.js';
 import { openCategoryForm } from './categoryForm.js';
@@ -74,6 +74,18 @@ export function openTxForm(ctx, { tx, type, prefill, onSaved } = {}) {
     const pool = ops.length ? ops : usable;
     return [...pool].sort((a, b) => (counts.get(b.id) || 0) - (counts.get(a.id) || 0))[0].id;
   };
+  // Zakat is usually one large payment: by default it comes from the operating account holding the most money in the
+  // base currency (the currency the zakat is reckoned in), not from the most used one (often a small cash wallet).
+  const zakatAccount = () => {
+    const bal = live(ctx).d.balances || {};
+    const open = usable.filter((a) => !a.archived);
+    const ops = open.filter((a) => resolveAccountBucket(a, activeGoalIds(state)) === 'operating');
+    const inBase = (a) => curOf(a.id) === base;
+    const pool = [ops.filter(inBase), open.filter(inBase), ops, open].find((p) => p.length);
+    if (!pool) return defaultAccount();
+    const worth = (a) => convert(bal[a.id] || 0, curOf(a.id), base, settings, ctx.today);
+    return [...pool].sort((a, b) => worth(b) - worth(a))[0].id;
+  };
 
   // ----- state -------------------------------------------------------------
   const wantedType = tx ? tx.type : (type || init.type);
@@ -83,6 +95,12 @@ export function openTxForm(ctx, { tx, type, prefill, onSaved } = {}) {
   let toTouched = !!(editing && init.toAmount);
   let catKind = null;
   let debtField = null;
+  // The account follows the type (zakat: zakatAccount, else defaultAccount) until the user picks one; an edited or
+  // prefilled account is kept. The amount the form fills in itself (what is left of the zakat) follows the hawl and
+  // the account until the user types one.
+  const accountFixed = editing || !!(init.accountId && usable.some((a) => a.id === init.accountId));
+  let accountTouched = false;
+  let amountAuto = false;
   const effType = () => (mainType === 'other' ? otherType : mainType);
 
   // ----- controls ----------------------------------------------------------
@@ -104,31 +122,49 @@ export function openTxForm(ctx, { tx, type, prefill, onSaved } = {}) {
     onChange: (v) => { otherType = v; applyType(); },
   });
   const accId = init.accountId && usable.some((a) => a.id === init.accountId) ? init.accountId : defaultAccount();
-  const amountC = amountInput({ name: 'amount', value: init.amount, currency: curOf(accId), autofocus: true, onChange: () => { autoFillTo(); paintRate(); } });
+  const amountC = amountInput({
+    name: 'amount', value: init.amount, currency: curOf(accId), autofocus: true,
+    onChange: () => { amountAuto = false; autoFillTo(); paintRate(); paintOverdraft(); },
+  });
   const toAmountC = amountInput({
     name: 'toAmount', value: init.toAmount, currency: curOf(init.toAccountId),
     onChange: () => { toTouched = true; paintRate(); },
   });
   const accountC = select({
     name: 'accountId', value: accId, options: accountOptions(),
-    onChange: () => { onAccountsChanged(); },
+    onChange: () => { accountTouched = true; onAccountsChanged(); },
   });
   const toAccountC = select({
     name: 'toAccountId', value: init.toAccountId || '', placeholder: 'اختار الحساب اللي هتحوّل له', options: accountOptions(),
     onChange: () => { onAccountsChanged(); },
   });
-  const dateC = dateInput({ name: 'date', value: init.date || ctx.today, onChange: () => {} });
+  const dateC = dateInput({ name: 'date', value: init.date || ctx.today, onChange: () => paintOverdraft() });
   const noteC = input({ name: 'note', value: init.note || '', placeholder: 'ملاحظة (اختياري)', maxLength: 140, autocomplete: 'off' });
   const dirC = segmented({
     name: 'direction', value: init.direction === 'out' ? 'out' : 'in',
     options: [{ value: 'in', label: 'زيادة في الرصيد', icon: 'arrowDown' }, { value: 'out', label: 'نقص من الرصيد', icon: 'arrowUp' }],
+    onChange: () => paintOverdraft(),
   });
   const purifyC = toggle({
     name: 'purification', checked: !!init.purification, label: 'تطهير مال غير مشروع',
     onChange: () => paintPurify(),
   });
 
-  // zakat hawl options (current hawl, then unpaid saved records)
+  // zakat hawl options (current hawl, then unpaid saved records). Zakat is owed per currency (byCurrency, native
+  // minor units); a saved hawl's totals are in the currency it was closed in (r.currency), not necessarily the base.
+  const recordCur = (r) => (isCurrencyCode(r.currency) ? r.currency : base);
+  const owedParts = (byCurrency, total, totalCur) => {
+    const parts = Object.entries(byCurrency || {})
+      .filter(([code, v]) => isCurrencyCode(code) && Number(v && v.remaining) > 0)
+      .map(([code, v]) => ({ amount: Number(v.remaining), currency: code }));
+    return parts.length ? parts : (total > 0 ? [{ amount: total, currency: totalCur }] : []); // data from before byCurrency
+  };
+  // One currency owed: that amount in it (like the zakat screen); several: their total in the base currency today.
+  const leftText = (r) => {
+    const parts = owedParts(r.byCurrency, r.remaining, recordCur(r));
+    if (parts.length === 1) return money(parts[0].amount, { currency: parts[0].currency });
+    return Number.isFinite(r.remainingBase) ? money(r.remainingBase, { currency: base }) : money(r.remaining, { currency: recordCur(r) });
+  };
   const hawlOptions = () => {
     const z = d.zakat || {};
     const out = [];
@@ -136,16 +172,24 @@ export function openTxForm(ctx, { tx, type, prefill, onSaved } = {}) {
     const add = (value, label) => { if (value && !seen.has(value)) { seen.add(value); out.push({ value, label }); } };
     if (z.currentHawlKey) add(z.currentHawlKey, `الحول الحالي (ينتهي ${fmtDate(z.currentHawlKey)})`);
     for (const r of z.records || []) {
-      if (r.remaining > 0) add(r.record.hawlEnd, `حول انتهى ${fmtDate(r.record.hawlEnd)} (متبقي ${money(r.remaining)})`);
+      if (r.remaining > 0) add(r.record.hawlEnd, `حول انتهى ${fmtDate(r.record.hawlEnd)} (متبقي ${leftText(r)})`);
     }
     if (init.hawlKey) add(init.hawlKey, `حول ينتهي ${fmtDate(init.hawlKey)}`);
     return out;
   };
   const hawls = hawlOptions();
-  const hawlC = select({ name: 'hawlKey', value: init.hawlKey || (hawls[0] && hawls[0].value) || '', placeholder: hawls.length ? undefined : 'من غير ربط بحول', options: hawls });
+  const hawlC = select({
+    name: 'hawlKey', value: init.hawlKey || (hawls[0] && hawls[0].value) || '', placeholder: hawls.length ? undefined : 'من غير ربط بحول', options: hawls,
+    onChange: () => { prefillZakat(); paintOverdraft(); },
+  });
 
   // ----- fields / hosts ----------------------------------------------------
   const amountField = field({ label: 'المبلغ', name: 'amount', control: amountC });
+  // Non-blocking warning under the amount when the payment is more than the account holds. The live region stays in
+  // the page while empty (no display:none), so the warning is announced when it appears.
+  const overdraftBox = h('div.transactions-overdraft', { id: domId('overdraft'), attrs: { 'aria-live': 'polite' } });
+  amountField.insertBefore(overdraftBox, amountField.querySelector('.field-error'));
+  amountC.input.setAttribute('aria-describedby', [amountC.input.getAttribute('aria-describedby'), overdraftBox.id].filter(Boolean).join(' '));
   const toAmountField = field({
     label: 'المبلغ اللي وصل', name: 'toAmount', control: toAmountC,
     hint: 'بالعملة بتاعة الحساب اللي استلم. اتحسب بسعر النهارده ومتاح تعدّله على اللي حصل فعلًا.',
@@ -209,7 +253,61 @@ export function openTxForm(ctx, { tx, type, prefill, onSaved } = {}) {
     const x = crossInfo();
     toAmountField.hidden = !x;
     if (x) autoFillTo();
+    prefillZakat();
     paintRate();
+    paintOverdraft();
+  }
+
+  // What is left to pay on a hawl, per currency: a saved hawl first, then the open hawl (same lookup order as the
+  // zakat payment form).
+  function hawlLeft(key) {
+    const z = d.zakat || {};
+    const rec = key ? (z.records || []).find((r) => r.record.hawlEnd === key) : null;
+    if (rec) return owedParts(rec.byCurrency, rec.remaining, recordCur(rec));
+    if (key && key === z.currentHawlKey) return owedParts(z.currentByCurrency, z.remainingCurrent || 0, base);
+    return [];
+  }
+
+  // A new zakat payment starts at what is left on the chosen hawl in the paying account's currency: its own currency's
+  // remainder as is, each other currency's converted at today's rate, the way the zakat domain credits an excess
+  // payment, so paying it settles the hawl with no rounding remainder. Recomputed when the hawl or the account
+  // changes, until the user types an amount.
+  function prefillZakat() {
+    if (editing || effType() !== 'zakat') return;
+    if (!amountAuto && amountC.getValue() !== null) return;
+    const to = curOf(accountC.value);
+    const total = hawlLeft(hawlC.value).reduce((s, p) => s + convert(p.amount, p.currency, to, settings, ctx.today), 0);
+    amountC.setValue(total > 0 ? total : null);
+    amountAuto = total > 0;
+  }
+
+  // The balance a payment is compared with: on the transaction date or today, whichever is later (a back-dated
+  // payment still leaves today's balance lower), without the transaction being edited. In the account currency.
+  let balMemo = null;
+  function balanceBefore(accountId) {
+    const st = live(ctx).state;
+    const asOf = isValidISO(dateC.value) && dateC.value > ctx.today ? dateC.value : ctx.today;
+    if (!balMemo || balMemo.state !== st || balMemo.asOf !== asOf) {
+      const others = editing ? { ...st, transactions: st.transactions.filter((x) => x.id !== tx.id) } : st;
+      balMemo = { state: st, asOf, balances: accountBalances(others, asOf) };
+    }
+    return balMemo.balances[accountId];
+  }
+
+  function paintOverdraft() {
+    const t = effType();
+    const flow = TX_TYPES[t] ? TX_TYPES[t].flow : 'in';
+    const paysOut = flow === 'out' || flow === 'move' || (flow === 'signed' && dirC.value === 'out');
+    const amt = amountC.getValue();
+    const acc = accountById(accountC.value);
+    const bal = paysOut && amt && acc ? balanceBefore(acc.id) : undefined;
+    if (bal === undefined || amt <= bal) { overdraftBox.replaceChildren(); return; }
+    const cur = curOf(acc.id);
+    const now = money(bal, { currency: cur });
+    const after = money(bal - amt, { currency: cur });
+    overdraftBox.replaceChildren(icon('alert', { size: 16 }), h('span', bal > 0
+      ? `رصيد «${acc.name}» ${now}، والمبلغ أكبر منه فالحساب هيبقى بالسالب (${after}).`
+      : `رصيد «${acc.name}» ${now}، فالحساب هيبقى بالسالب (${after}).`));
   }
 
   function categoryOptions(kind) {
@@ -328,12 +426,13 @@ export function openTxForm(ctx, { tx, type, prefill, onSaved } = {}) {
     dirField.hidden = t !== 'adjust';
     purifyField.hidden = t !== 'charity';
     accountField.querySelector('.field-label').textContent = ACCOUNT_LABEL[t] || 'من حساب';
-    buildDebt();
-    onAccountsChanged();
-    if (t === 'zakat' && amountC.getValue() === null && !editing) {
-      const rem = (d.zakat || {}).remainingCurrent || 0;
-      if (rem > 0) amountC.setValue(convert(rem, base, curOf(accountC.value), settings, ctx.today));
+    if (t !== 'zakat' && amountAuto) { amountC.setValue(null); amountAuto = false; } // the zakat amount was ours
+    if (!accountFixed && !accountTouched) {
+      const want = t === 'zakat' ? zakatAccount() : defaultAccount();
+      if (want && accountC.value !== want) accountC.value = want;
     }
+    buildDebt();
+    onAccountsChanged(); // also fills in the zakat amount and repaints the balance warning
     if (t === 'charity') paintPurify();
   }
 
@@ -373,11 +472,13 @@ export function openTxForm(ctx, { tx, type, prefill, onSaved } = {}) {
     setErrors(form, {});
     if (again && !editing) {
       amountC.setValue(null);
+      amountAuto = false;
       toAmountC.setValue(null);
       toTouched = false;
       noteC.value = '';
       rateBox.replaceChildren();
       ({ state, d } = live(ctx));
+      paintOverdraft();
       ctx.toast('اتسجّلت. كمّل اللي بعدها', { type: 'success' });
       amountC.focus();
       if (onSaved) onSaved(saved);

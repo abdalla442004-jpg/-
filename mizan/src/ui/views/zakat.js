@@ -1,5 +1,8 @@
 // Zakat screen: hawl, nisab, the zakatable breakdown, payments, saved records and purification.
 // Reads ctx.d.zakat and ctx.d.purification; closing a hawl and payments go through ctx.dispatch.
+// Currencies (SPEC §13.4): totals are in the base currency, but zakat and purification are owed per currency
+// (currentByCurrency, records[].byCurrency, purification byCurrency), so the screen lists what each currency owes,
+// a saved hawl keeps the currency it was closed in, and a remainder converted at today's rate says so.
 import { h } from '../dom.js';
 import { icon } from '../icons.js';
 import {
@@ -14,8 +17,11 @@ import { isCurrencyCode } from '../../core/currencies.js';
 import { baseCurrency, fxStatus } from '../../core/fx.js';
 import { diffDays, toHijri } from '../../core/dates.js';
 import { buildZakatRecord } from '../../domain/zakat.js';
-import { openZakatPayForm, openHawlForm } from '../forms/zakatForms.js';
-import { openMetalPricesForm } from '../forms/investTxForm.js';
+import {
+  openZakatPayForm, openHawlForm, openZakatRateForm, zakatRatesToConfirm, zakatCurrencyRows, zakatCurrencyList,
+  showsCurrencies, zakatOf, purifyPrefill,
+} from '../forms/zakatForms.js';
+import { openMetalPricesForm, freshD } from '../forms/investTxForm.js';
 import { openTxForm } from '../forms/txForm.js';
 import { openHoldingForm } from '../forms/holdingForm.js';
 
@@ -58,14 +64,26 @@ function daysText(daysLeft) {
 // ---------------------------------------------------------------------------
 
 function warningsBox(ctx, z) {
-  const actions = {
-    missing_price: { label: 'سجّل السعر', onClick: () => openMetalPricesForm(ctx) },
-    stale_price: { label: 'حدّث السعر', onClick: () => openMetalPricesForm(ctx) },
-    hawl_not_set: { label: 'حدد بداية الحول', onClick: () => openHawlForm(ctx) },
+  // A missing or old exchange rate: save the rate of the valuation date right here (the warning names that date).
+  const rateAction = (w) => {
+    const codes = zakatRatesToConfirm(ctx.state, z, [w]);
+    return codes.length ? { label: 'سجّل سعر يوم التقييم', onClick: () => openZakatRateForm(ctx, { date: z.valuationDate, codes }) } : undefined;
   };
-  const tones = { missing_price: 'warning', stale_price: 'warning', hawl_not_set: 'warning', below_nisab: 'info' };
-  const titles = { missing_price: 'سعر المعدن ناقص', stale_price: 'السعر محتاج تحديث', hawl_not_set: 'الحول مش محدد', below_nisab: 'تحت النصاب' };
-  return z.warnings.map((w) => alertBox({ tone: tones[w.code] || 'info', title: titles[w.code], message: w.message, action: actions[w.code] }));
+  const actions = {
+    missing_price: () => ({ label: 'سجّل السعر', onClick: () => openMetalPricesForm(ctx) }),
+    stale_price: () => ({ label: 'حدّث السعر', onClick: () => openMetalPricesForm(ctx) }),
+    hawl_not_set: () => ({ label: 'حدد بداية الحول', onClick: () => openHawlForm(ctx) }),
+    fx_estimated: rateAction,
+    fx_stale: rateAction,
+  };
+  const tones = { missing_price: 'warning', stale_price: 'warning', hawl_not_set: 'warning', below_nisab: 'info', fx_estimated: 'warning', fx_stale: 'warning' };
+  const titles = {
+    missing_price: 'سعر المعدن ناقص', stale_price: 'السعر محتاج تحديث', hawl_not_set: 'الحول مش محدد', below_nisab: 'تحت النصاب',
+    fx_estimated: 'سعر الصرف تقريبي', fx_stale: 'سعر الصرف قديم',
+  };
+  return z.warnings.map((w) => alertBox({
+    tone: tones[w.code] || 'info', title: titles[w.code], message: w.message, action: actions[w.code] ? actions[w.code](w) : undefined,
+  }));
 }
 
 function hawlCard(ctx, z) {
@@ -151,6 +169,9 @@ function breakdownCard(ctx, z) {
   const belowNisab = !z.nisab.missingPrice && !z.aboveNisab;
   const dueLabel = dueNow ? 'الزكاة المستحقة' : 'الزكاة المقدّرة (تقديري لحد ما الحول يتم)';
   const canPay = !!z.currentHawlKey && z.remainingCurrent > 0 && (z.aboveNisab || dueNow);
+  // What the current hawl owes in each currency (several currencies: the base remainder is valued at today's rate).
+  const rows = zakatCurrencyRows(z.currentByCurrency, base, { code: base, due: z.due, paid: z.paidCurrent, remaining: z.remainingCurrent });
+  const perCurrency = showsCurrencies(rows, base);
 
   const summary = h('div.zk-summary',
     kv('إجمالي الأموال الزكوية', amountText(t.gross, { currency: base, tone: 'neutral' })),
@@ -165,8 +186,9 @@ function breakdownCard(ctx, z) {
     z.aboveNisab ? h('div.small.muted', `${pct(z.rate, 3)} من الصافي`) : null,
     z.aboveNisab || z.paidCurrent > 0 ? h('div.zk-paid-row',
       h('span', 'اتدفع: ', amountText(z.paidCurrent, { currency: base, tone: 'neutral' })),
-      h('span.strong', 'المتبقي: ', amountText(z.remainingCurrent, { currency: base, tone: 'neutral' }))) : null,
-    canPay ? button('ادفع الزكاة', { variant: 'primary', icon: 'gift', onClick: () => openZakatPayForm(ctx, { hawlKey: z.currentHawlKey, amount: z.remainingCurrent }) }) : null,
+      h('span.strong', perCurrency ? 'المتبقي بسعر النهارده: ' : 'المتبقي: ', amountText(z.remainingCurrent, { currency: base, tone: 'neutral' }))) : null,
+    perCurrency ? zakatCurrencyList(rows) : null,
+    canPay ? button('ادفع الزكاة', { variant: 'primary', icon: 'gift', onClick: () => openZakatPayForm(ctx, { hawlKey: z.currentHawlKey }) }) : null,
     !z.currentHawlKey && z.aboveNisab ? h('p.small.muted', 'حدد بداية الحول الأول عشان تقدر تسجل الدفع.') : null,
     belowNisab ? h('p.small.muted', 'أموالك الزكوية تحت النصاب دلوقتي، فمفيش زكاة مقدّرة.') : null);
 
@@ -180,33 +202,87 @@ function breakdownCard(ctx, z) {
   });
 }
 
+/**
+ * One saved hawl. Its figures are in the currency it was closed in (r.currency), which stays even after the base
+ * currency changes; what each currency still owes is listed when the zakat is owed in several currencies (or in one
+ * that is not the record's), with the total remainder in the base currency at today's rate.
+ */
+function recordRow(ctx, r, base) {
+  const { record } = r;
+  const cur = isCurrencyCode(r.currency) ? r.currency : (isCurrencyCode(record.currency) ? record.currency : base);
+  const remainingBase = Number.isFinite(r.remainingBase) ? r.remainingBase : r.remaining;
+  const rows = zakatCurrencyRows(r.byCurrency, base, { code: cur, due: record.due, paid: r.paid, remaining: r.remaining, remainingBase });
+  const owing = rows.filter((x) => x.remaining > 0);
+  const done = owing.length === 0;
+  const listed = showsCurrencies(rows, cur);
+  let trailing = null;
+  if (owing.length === 1) {
+    const o = owing[0];
+    trailing = [
+      h('div.list-amount', amountText(o.remaining, { currency: o.code, tone: 'neutral' })),
+      h('div.list-trailing-sub', 'المتبقي'),
+      o.code !== base ? h('div.list-trailing-sub', '≈ ', sens(money(o.remainingBase, { currency: base }))) : null,
+    ];
+  } else if (owing.length > 1) {
+    trailing = [
+      h('div.list-amount', amountText(remainingBase, { currency: base, tone: 'neutral' })),
+      h('div.list-trailing-sub', 'المتبقي بسعر النهارده'),
+    ];
+  }
+  const label = done ? (record.due > 0 ? 'اتسددت' : 'مفيش زكاة') : 'لسه مدفعتش كلها';
+  return h('div.list-item.zk-record', { dataset: { hawl: record.hawlEnd } },
+    h('div.list-main',
+      h('div.list-title', `حول ${fmtDate(record.hawlEnd)}`, h('span.list-badges', badge(label, done ? 'success' : 'warning'))),
+      h('div.list-sub', `${hijri(record.hawlEnd)} · الصافي `, sens(money(record.net, { currency: cur }))),
+      listed
+        ? h('div.list-sub', 'المستحق ', sens(money(record.due, { currency: cur })))
+        : h('div.list-sub', 'المستحق ', sens(money(record.due, { currency: cur })), ' · اتدفع ', sens(money(r.paid, { currency: cur }))),
+      listed ? zakatCurrencyList(rows) : null),
+    h('div.list-trailing',
+      trailing,
+      done ? null : button('ادفع', { variant: 'primary', size: 'sm', onClick: () => openZakatPayForm(ctx, { hawlKey: record.hawlEnd }) })));
+}
+
 function recordsCard(ctx, z) {
   const base = baseCurrency(ctx.state.settings);
   if (!z.records.length) return null;
   return card({
     title: 'سجل الحولات', subtitle: 'الحولات اللي اتقفلت', icon: 'book', cls: 'zk-card',
-    children: h('div.list', z.records.map(({ record, paid, remaining }) => {
-      const done = remaining <= 0;
-      return h('div.list-item.zk-record', { dataset: { hawl: record.hawlEnd } },
-        h('div.list-main',
-          h('div.list-title', `حول ${fmtDate(record.hawlEnd)}`, h('span.list-badges', badge(done ? (record.due > 0 ? 'اتسددت' : 'مفيش زكاة') : 'لسه مدفعتش كلها', done ? 'success' : 'warning'))),
-          h('div.list-sub', `${hijri(record.hawlEnd)} · الصافي ${money(record.net, { currency: base })}`),
-          h('div.list-sub', `المستحق ${money(record.due, { currency: base })} · اتدفع ${money(paid, { currency: base })}`)),
-        h('div.list-trailing',
-          remaining > 0 ? h('div.list-amount', amountText(remaining, { currency: base, tone: 'neutral' })) : null,
-          remaining > 0 ? h('div.list-trailing-sub', 'المتبقي') : null,
-          remaining > 0 ? button('ادفع', { variant: 'primary', size: 'sm', onClick: () => openZakatPayForm(ctx, { hawlKey: record.hawlEnd, amount: remaining }) }) : null));
-    })),
+    children: h('div.list', z.records.map((r) => recordRow(ctx, r, base))),
   });
+}
+
+/** "تطهير الجنيه", "تطهير الريال". */
+const purifyOf = (code) => zakatOf(code).replace('زكاة', 'تطهير');
+
+/**
+ * What is left to give away per currency it is owed in ([{ code, remaining }], base currency first). A disposal
+ * settles its own currency first, so each currency gets its own button, prefilled with an account in that currency
+ * and its exact remainder (see purifyPrefill).
+ */
+function purifyOwed(pur, base) {
+  const by = pur.byCurrency && typeof pur.byCurrency === 'object' && !Array.isArray(pur.byCurrency) ? pur.byCurrency : null;
+  if (!by) {
+    const left = pur.remainingBase ?? pur.remaining;
+    return left > 0 ? [{ code: base, remaining: left }] : [];
+  }
+  const order = [base, ...Object.keys(by).filter((c) => c !== base)];
+  return order.filter((c) => by[c] && Number(by[c].remaining) > 0).map((code) => ({ code, remaining: by[code].remaining }));
 }
 
 function purificationCard(ctx, pur) {
   const base = baseCurrency(ctx.state.settings);
   const remaining = pur.remainingBase ?? pur.remaining;
-  const byCur = pur.byCurrency && typeof pur.byCurrency === 'object' && !Array.isArray(pur.byCurrency) ? Object.entries(pur.byCurrency) : [];
-  const perCurrency = byCur.length > 1
-    ? h('div.zk-percur', byCur.filter(([, v]) => Number(v && v.remaining) > 0).map(([code, v]) =>
-      h('div.row.row-between.small', h('span', currencyName(code)), amountText(v.remaining, { currency: code, tone: 'neutral' })))) : null;
+  const owed = purifyOwed(pur, base);
+  const several = owed.length > 1;
+  const record = (code) => openTxForm(ctx, { type: 'charity', prefill: purifyPrefill(ctx, pur, code) });
+  const perCurrency = several || (owed.length === 1 && owed[0].code !== base)
+    ? h('div.zk-percur.zk-curs', owed.map((o) => h('div.zk-cur', { dataset: { currency: o.code } },
+      h('div.zk-cur-head',
+        h('span.zk-cur-name', purifyOf(o.code)),
+        h('span.zk-cur-left', h('span.zk-cur-left-label', 'متبقي'), amountText(o.remaining, { currency: o.code, tone: 'neutral' })),
+        several ? button('سجّل', { variant: 'soft', size: 'sm', ariaLabel: `سجّل ${purifyOf(o.code)}`, onClick: () => record(o.code) }) : null))))
+    : null;
   const rows = pur.items.map((it) => {
     const unknown = it.needsPct || it.pct === null || it.pct === undefined;
     const holding = unknown && it.holdingId ? (ctx.state.holdings || []).find((x) => x.id === it.holdingId) : null;
@@ -226,13 +302,12 @@ function purificationCard(ctx, pur) {
       pur.total > 0 ? h('div.zk-summary',
         kv('إجمالي المطلوب', amountText(pur.total, { currency: base, tone: 'neutral' })),
         kv('اللي اتخلصت منه', amountText(pur.paid, { currency: base, tone: 'neutral' })),
-        kv('المتبقي', amountText(remaining, { currency: base, tone: 'neutral' }))) : null,
+        kv(perCurrency ? 'المتبقي بسعر النهارده' : 'المتبقي', amountText(remaining, { currency: base, tone: 'neutral' }))) : null,
       perCurrency,
       pur.total > 0 ? h('p.small.muted', 'التطهير مش صدقة تطوعية: بتتخلص من المبلغ ده في المصالح العامة ووجوه الخير بنية التخلص منه، من غير ما تنتظر أجر الصدقة.') : null,
-      remaining > 0 ? button('سجّل تطهير', {
-        variant: 'primary', icon: 'gift',
-        onClick: () => openTxForm(ctx, { type: 'charity', prefill: { purification: true, amount: remaining } }),
-      }) : null),
+      // One currency owed: one button, prefilled with an account in that currency and the exact amount. Several: each
+      // row above has its own button, since each currency is given away from its own money.
+      owed.length === 1 ? button('سجّل تطهير', { variant: 'primary', icon: 'gift', onClick: () => record(owed[0].code) }) : null),
   });
 }
 
@@ -258,12 +333,36 @@ function methodologyCard(ctx) {
 // Closing the hawl
 // ---------------------------------------------------------------------------
 
+/**
+ * Money in another currency is valued at the rate of the hawl's valuation date. When the estimate has no rate for
+ * that day (an old or a made-up one), ask for it before the hawl is closed. Resolves false when the user backs out.
+ */
+function confirmValuationRates(ctx) {
+  const z = freshD(ctx).zakat;
+  const codes = zakatRatesToConfirm(ctx.store.getState(), z);
+  if (!codes.length) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    openZakatRateForm(ctx, { date: z.valuationDate, codes, skippable: true, onDone: (how) => resolve(how !== 'cancelled') });
+  });
+}
+
+/** What a closed hawl owes per currency, as text: ["2,500 ج.م زكاة الجنيه", "250 ر.س زكاة الريال"] (base currency first). */
+function duesByCurrencyText(record, base) {
+  const by = record.dueByCurrency && typeof record.dueByCurrency === 'object' ? record.dueByCurrency : {};
+  const order = [base, ...Object.keys(by).filter((c) => c !== base)];
+  return order.filter((c) => isCurrencyCode(c) && by[c] > 0).map((c) => `${money(by[c], { currency: c })} ${zakatOf(c)}`);
+}
+
 async function closeHawl(ctx) {
+  if (!(await confirmValuationRates(ctx))) return;
   const state = ctx.store.getState();
   const record = buildZakatRecord(state, ctx.today, { now: new Date().toISOString(), today: ctx.today });
-  const base = baseCurrency(state.settings);
+  const base = isCurrencyCode(record.currency) ? record.currency : baseCurrency(state.settings);
+  const parts = duesByCurrencyText(record, base);
+  const several = parts.length > 1;
+  const dueText = several ? `${money(record.due, { currency: base })} (${parts.join(' و')})` : money(record.due, { currency: base });
   const message = record.due > 0
-    ? `هنثبّت حساب الزكاة لحول ${fmtDate(record.hawlEnd)}: صافي أموالك ${money(record.net, { currency: base })} والزكاة المستحقة ${money(record.due, { currency: base })}. وهيبدأ حول جديد من نفس التاريخ.`
+    ? `هنثبّت حساب الزكاة لحول ${fmtDate(record.hawlEnd)}: صافي أموالك ${money(record.net, { currency: base })} والزكاة المستحقة ${dueText}. وهيبدأ حول جديد من نفس التاريخ.`
     : `هنقفل حول ${fmtDate(record.hawlEnd)}. صافي أموالك ${money(record.net, { currency: base })} وده أقل من النصاب أو سعر المعدن ناقص، فمفيش زكاة مستحقة. وهيبدأ حول جديد من نفس التاريخ.`;
   const ok = await confirmDialog({ title: 'اقفل الحول', message, confirmLabel: 'اقفل الحول' });
   if (!ok) return;
@@ -272,10 +371,14 @@ async function closeHawl(ctx) {
   ctx.toast('اتقفل الحول', { type: 'success', action: { label: 'تراجع', onClick: () => ctx.store.undo() } });
   if (record.due > 0) {
     const pay = await confirmDialog({
-      title: 'تدفع الزكاة دلوقتي؟', message: `المستحق ${money(record.due, { currency: base })}. تقدر تدفعها كلها أو على دفعات.`,
+      title: 'تدفع الزكاة دلوقتي؟',
+      message: several
+        ? `المستحق ${parts.join(' و')}. كل عملة تتدفع من حساب بنفس العملة، أو من أي حساب بسعر الصرف. تقدر تدفعها كلها أو على دفعات.`
+        : `المستحق ${dueText}. تقدر تدفعها كلها أو على دفعات.`,
       confirmLabel: 'ادفع الآن', cancelLabel: 'بعدين',
     });
-    if (pay) openZakatPayForm(ctx, { hawlKey: record.hawlEnd, amount: record.due });
+    // The form prefills what each currency owes from an account in that currency.
+    if (pay) openZakatPayForm(ctx, { hawlKey: record.hawlEnd });
   }
 }
 

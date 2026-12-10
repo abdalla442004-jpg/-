@@ -100,6 +100,36 @@ async function normalMode({ page, h, assert, errors }) {
   assert.equal(await page.locator('.modal [data-name="note"], .modal input[name="note"]').first().inputValue(), '');
   await h.closeModal();
 
+  // ----- paying more than the account holds: a warning under the amount that never blocks saving ---------------
+  // كاش اختبار now holds 5,000 − 175 + 3,000 = 7,825
+  const warning = async () => (await page.locator('.modal .transactions-overdraft').innerText()).replace(/[\u2066-\u2069\u200e\u200f]/g, '').trim();
+  await openFab(page, h);
+  await h.fill('amount', '7825');
+  assert.equal(await warning(), '', 'no warning when the balance covers the amount exactly');
+  await h.fill('amount', '7826');
+  await expectModalText(page, 'والمبلغ أكبر منه فالحساب هيبقى بالسالب');
+  assert.match(await warning(), /«كاش اختبار» 7,825 ج\.م/, 'names the account and its balance');
+  assert.match(await warning(), /\(-1 ج\.م\)/, 'and the balance it would leave');
+  await h.fill('type', 'دخل');
+  assert.equal(await warning(), '', 'money coming in never warns');
+  await h.fill('type', 'مصروف');
+  await expectModalText(page, 'هيبقى بالسالب');
+  await pickCategory(page, 'أكل وبقالة');
+  await h.submit();
+  await h.expectToast('اتسجّلت المعاملة'); // the warning does not block saving
+  await modalGone(page);
+  const over = (await txs(h)).find((t) => t.amount === 782600);
+  assert.ok(over, 'the payment was saved');
+  // editing it: its own amount is not counted against the balance
+  await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
+  await page.locator('.transactions-row', { hasText: '7,826' }).first().click();
+  await expectModalText(page, 'تعديل معاملة');
+  assert.match(await warning(), /7,825 ج\.م/, 'compared with the balance before this transaction');
+  await h.fill('amount', '7825');
+  assert.equal(await warning(), '');
+  await h.closeModal();
+  await h.dispatch({ type: 'tx/delete', id: over.id });
+
   // ----- transfer between two accounts, other types ------------------------------------------------------------
   await h.dispatch({ type: 'account/add', account: { name: 'بنك اختبار', type: 'bank', openingBalance: 100000 } });
   await openFab(page, h);
@@ -255,9 +285,12 @@ async function normalMode({ page, h, assert, errors }) {
   await h.goto('transactions');
   await openFab(page, h);
   await h.fill('type', 'تحويل');
-  await h.fill('accountId', 'راجحي اختبار');
+  await h.fill('accountId', sar.id);
+  // with two currencies in use, every account option names its currency
+  assert.equal(await page.locator('.modal select[name="accountId"] option:checked').innerText(), 'راجحي اختبار (ر.س)');
+  assert.ok(await page.locator('.modal select[name="toAccountId"] option', { hasText: `${egp.name} (ج.م)` }).count(), 'the pound account is labelled too');
   assert.match(await page.locator('.modal [data-name="amount"]').innerText(), /ر\.س/);
-  await h.fill('toAccountId', egp.name);
+  await h.fill('toAccountId', egp.id);
   await h.fill('amount', '100');
   await expectModalText(page, 'المبلغ اللي وصل');
   assert.ok(Number(await page.locator('.modal [data-name="toAmount"] input').inputValue()) > 1000, 'received amount is prefilled');
@@ -275,6 +308,58 @@ async function normalMode({ page, h, assert, errors }) {
   assert.match(await h.mainText(), /ر\.س/);
   assert.ok((await page.locator('.transactions-note').count()) === 1, 'currency note under the totals');
   await h.shot('04-sar.png');
+
+  // ----- zakat from the quick form: the amount left follows the hawl and the paying account ---------------------
+  const amountNow = async () => Number(await page.locator('.modal [data-name="amount"] input').inputValue());
+  const accountNow = async () => page.locator('.modal select[name="accountId"]').inputValue();
+  await openFab(page, h);
+  await h.fill('type', 'أنواع أخرى');
+  await h.fill('otherType', 'zakat');
+  const dueEgp = await amountNow();
+  assert.ok(dueEgp > 0, 'what is left of the zakat is filled in');
+  await h.fill('accountId', sar.id);
+  const dueSar = await amountNow();
+  assert.ok(Math.abs(dueSar - dueEgp / 14.25) < 0.02, `converted into riyals at the saved rate (${dueEgp} -> ${dueSar})`);
+  await h.submit();
+  await h.expectToast('اتسجّلت المعاملة');
+  await modalGone(page);
+  const paid = (await txs(h)).find((t) => t.type === 'zakat' && t.accountId === sar.id);
+  assert.equal(paid.amount, Math.round(dueSar * 100));
+  // paying that amount settled the zakat of every currency: nothing is left to fill in
+  await openFab(page, h);
+  await h.fill('type', 'أنواع أخرى');
+  await h.fill('otherType', 'zakat');
+  assert.equal(await page.locator('.modal [data-name="amount"] input').inputValue(), '', 'no rounding remainder left');
+  await h.fill('amount', '50'); // typed by the user: kept when the account changes
+  await h.fill('accountId', egp.id);
+  assert.equal(await amountNow(), 50);
+  await h.closeModal();
+
+  // a hawl closed in pounds still owes pounds after the base currency becomes the riyal; zakat defaults to the
+  // operating account with the most money in the base currency (not the most used pound account)
+  await h.dispatch({
+    type: 'zakat/closeHawl',
+    record: {
+      hawlStart: '2025-01-10', hawlEnd: '2026-01-01', nisab: 4000000, rate: 2.5, zakatable: 40000000, deductions: 0,
+      net: 40000000, due: 1000000, currency: 'EGP', dueByCurrency: { EGP: 1000000 }, valuationDate: '2026-01-01',
+    },
+  });
+  await h.dispatch({ type: 'settings/setBaseCurrency', currency: 'SAR' });
+  const rajhi = (await h.state()).accounts.find((a) => a.name === 'الراجحي (ريال)');
+  await openFab(page, h);
+  const usual = await accountNow();
+  await h.fill('type', 'أنواع أخرى');
+  await h.fill('otherType', 'zakat');
+  assert.equal(await accountNow(), rajhi.id, 'zakat comes from the riyal account with the most money');
+  const old = page.locator('.modal select[name="hawlKey"] option', { hasText: 'حول انتهى 1 يناير 2026' });
+  assert.match((await old.innerText()).replace(/[\u2066-\u2069]/g, ''), /متبقي 10,000 ج\.م\)/, 'the closed hawl shows what it owes in its own currency');
+  await h.fill('hawlKey', '2026-01-01');
+  assert.ok(Math.abs((await amountNow()) - 10000 / 14.25) < 0.02, 'its amount is converted into the paying account currency');
+  await h.fill('type', 'مصروف');
+  assert.equal(await accountNow(), usual, 'other types go back to the usual account');
+  assert.equal(await page.locator('.modal [data-name="amount"] input').inputValue(), '', 'the zakat amount filled in by the form is cleared');
+  await h.shot('05-zakat-hawl.png');
+  await h.closeModal();
   assert.deepEqual(errors, []);
 }
 

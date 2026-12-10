@@ -11,10 +11,9 @@ async function sarSupported(h) {
   return !!ok;
 }
 
-async function closeTop(page, h) {
-  const n = await page.locator('.modal').count();
-  await page.keyboard.press('Escape');
-  await page.waitForFunction((c) => document.querySelectorAll('.modal').length < c, n, { timeout: 5000 });
+// Closes the top modal. A form the user changed asks 'تتجاهل اللي كتبته؟' first: h.closeModal() answers 'تجاهل'.
+async function closeTop(h) {
+  await h.closeModal();
   await h.settle(250);
 }
 
@@ -91,8 +90,8 @@ async function core({ page, h, assert }) {
   await h.click('الكل');
   await h.fill('amount', '6000');
   await h.expectText('ربح محقق');
-  await closeTop(page, h);
-  await closeTop(page, h);
+  await closeTop(h);
+  await closeTop(h);
   await h.click('شهادة البركة');
   await h.click('تسجيل أرباح');
   await h.fill('amount', '150');
@@ -119,7 +118,7 @@ async function core({ page, h, assert }) {
   await h.click('تراجع');
   st = await h.state();
   assert.equal(st.holdings.find((x) => x.name === 'شهادة البركة').archived, false);
-  await closeTop(page, h);
+  await closeTop(h);
   // delete an empty holding and undo
   await h.dispatch({ type: 'holding/add', holding: { name: 'استثمار فاضي', assetClass: 'sukuk' } });
   await h.click('استثمار فاضي');
@@ -156,11 +155,19 @@ async function core({ page, h, assert }) {
   st = await h.state();
   assert.ok(st.transactions.some((t) => t.type === 'zakat' && t.hawlKey));
 
-  // ---- purification: interest income then record it
+  // ---- purification: interest income, then give it away from the prefilled form (account + amount owed)
   await h.dispatch({ type: 'tx/add', tx: { type: 'income', amount: 20000, accountId: st.accounts[0].id, categoryId: 'inc_interest', date: '2026-12-01' } });
   await h.goto('zakat');
   await h.expectText('فوائد ربوية');
   await h.click('سجّل تطهير');
+  assert.equal(await h.modal().locator('[data-name="amount"] input').inputValue(), '200');
+  assert.equal(await h.modal().locator('input[name="purification"]').isChecked(), true, 'the purification switch is on');
+  await h.submit();
+  await h.expectToast('اتسجّلت المعاملة');
+  st = await h.state();
+  const disposal = st.transactions.find((t) => t.type === 'charity' && t.purification);
+  assert.ok(disposal && disposal.amount === 20000 && disposal.accountId === st.accounts[0].id, 'disposal of the whole interest from the EGP account');
+  assert.equal(await page.locator('.zk-purify button', { hasText: 'سجّل تطهير' }).count(), 0, 'nothing left to purify');
 }
 
 async function saudi({ page, h, assert }) {
