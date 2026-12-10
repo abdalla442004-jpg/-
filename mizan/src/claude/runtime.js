@@ -124,7 +124,8 @@ const MESSAGES = {
   language_not_supported: 'اللغة دي مش مدعومة في الإملاء الصوتي.',
   // downloads
   download_failed: 'التنزيل فشل. جرّب تاني.',
-  downloads_unavailable: 'التنزيل مش متاح هنا. جرّب تفتح الصفحة من Claude.',
+  // only shown inside Claude (saveFile uses the capability only there), so it never says "open the page from Claude"
+  downloads_unavailable: 'التنزيل مش متاح في Claude دلوقتي. جرّب تاني بعد شوية.',
   download_not_granted: 'ميزان محتاج إذن عشان ينزّل الملف. وافق على الإذن وجرّب تاني.',
   invalid_filename: 'اسم الملف مش صالح.',
   invalid_data: 'بيانات الملف مش صالحة.',

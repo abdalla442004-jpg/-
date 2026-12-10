@@ -73,3 +73,17 @@ test('claude guide: Sharia wording (the screening note and the trusted-scholar r
   assert.match(guide, /Where no source is\s+listed \(bank certificates, purifying capital gains\), say only that scholars differ/);
   assert.doesNotMatch(guide, /Dar al-Ifta|دار الإفتاء|qualified scholar/);
 });
+
+test('claude guide: exchange of currencies, gold and silver is hand to hand (Mizan\'s rule); nothing deferred is suggested', () => {
+  const answer = section('## 7. How to answer questions');
+  const rule = answer.slice(answer.indexOf('- Exchange'), answer.indexOf('\n   - For zakat details'));
+  assert.ok(rule.startsWith('- Exchange (Mizan\'s rule)'), 'section 7 has the exchange rule, just before the point on differing views');
+  const flat = rule.replace(/\s+/g, ' ');
+  assert.match(flat, /exchanging one currency for another \(pounds, riyals, dollars\), or buying or selling gold or silver for money, is done only hand to hand at the day's price/);
+  assert.match(flat, /Never suggest a forward, deferred, installment or leveraged exchange, or fixing a rate now for delivery later/);
+  assert.match(flat, /Queue a `tx\/add` transfer between a riyal and a pound account only for an exchange that already happened/);
+  assert.match(flat, /`fx\/setRate` only for the rate of today or an earlier day, never for a rate agreed now for an exchange later/);
+  assert.match(flat, /give this as the rule Mizan follows and handle differing views as the next point says/);
+  const never = section('## 6. What never to do').replace(/\s+/g, ' ');
+  assert.match(never, /or a deferred or forward exchange of currencies, gold or silver \(section 7\)/);
+});

@@ -134,6 +134,9 @@ test('saveDownload uses the downloads capability and never throws', async () => 
   assert.deepEqual(none, { ok: false, error: claudeErrorMessage('downloads_unavailable') });
   const noSave = await saveDownload({ filename: 'a', data: 'b' }, { win: winWith(async () => ({})) });
   assert.deepEqual(noSave, { ok: false, error: claudeErrorMessage('downloads_unavailable') });
+  // the page is already inside Claude when it says this: no advice to open it from Claude
+  assert.equal(claudeErrorMessage('downloads_unavailable'), 'التنزيل مش متاح في Claude دلوقتي. جرّب تاني بعد شوية.');
+  assert.doesNotMatch(claudeErrorMessage('downloads_unavailable'), /تفتح|افتح/);
 });
 
 test('saveDownload explains a refused permission about the file, and maps other failures', async () => {

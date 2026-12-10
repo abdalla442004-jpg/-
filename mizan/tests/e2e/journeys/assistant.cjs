@@ -209,6 +209,7 @@ async function smartEntry({ page, h, assert }) {
   await h.click('حلّل');
   await page.waitForSelector('.assistant-draft');
   assert.equal(await page.locator('.assistant-draft').count(), 2);
+  assert.equal(await page.locator('.assistant-entry-title').innerText(), 'لقيت معاملتين، راجعهم قبل الحفظ', 'two is counted in the dual');
   assert.equal(await txCount(h), before, 'nothing saved before confirmation');
   await h.shot('smart-entry-cards-mobile.png');
   await h.click('حفظ الكل');
@@ -277,15 +278,21 @@ async function smartEntry({ page, h, assert }) {
   assert.equal(await txCount(h), before);
 
   // stop at the first error: the valid card is saved, the rejected one stays with its Arabic error
+  // (two more items cannot become transactions: the warning counts them, with plural pronouns)
   await open();
   await h.fake('queueAnswer', [
     { type: 'expense', amount: 40, accountId: bank.id, categoryId: 'exp_food', note: 'سندوتش' },
     { type: 'repay_in', amount: 99999, accountId: bank.id, debtId: debt.id, note: 'سداد' },
+    { type: 'expense', amount: 'كتير', accountId: bank.id, note: 'مبلغ مش مفهوم' },
     { type: 'expense', amount: 10, accountId: bank.id, categoryId: 'exp_food', note: 'بعد الخطأ' },
+    { type: 'gift_card', amount: 5, accountId: bank.id },
   ]);
   await h.fill('text', 'اتنين وثلاثة');
   await h.click('حلّل');
   await page.waitForSelector('.assistant-draft');
+  assert.equal(await page.locator('.assistant-entry-title').innerText(), 'لقيت 3 معاملات، راجعهم قبل الحفظ');
+  assert.equal(await page.locator('.assistant-entry .alert-warning .alert-message').innerText(), 'في عنصرين مقدرناش نفهمهم فاتجاهلناهم.');
+  await h.shot('smart-entry-counts-mobile.png');
   await h.click('حفظ الكل');
   await page.waitForSelector('.assistant-draft-error');
   assert.equal(await txCount(h), before + 1, 'only the first card was saved');

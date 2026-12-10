@@ -16,6 +16,7 @@ import { egp, sar, sarRates } from './_helpers.js';
 import { buildZakatRecord } from '../../src/domain/zakat.js';
 import { addF, addR, moneyHolding } from './_investFixtures.js';
 import { findUnverifiedTerms, hasUnnegatedGuarantee } from './_investTerms.js';
+import { ASSET_CLASSES } from '../../src/core/constants.js';
 
 const TODAY = '2026-12-09';
 const setup = (onDraft) => {
@@ -466,4 +467,110 @@ test('investing tools validate their input with short English errors', () => {
   assert.doesNotThrow(() => tools.getInvestmentAdvice.execute({ junk: 1 }, {}));
   assert.doesNotThrow(() => tools.screenStock.execute(undefined, {}));
   assert.equal(tools.screenStock.execute({ interestDebt: '12.5', denominator: '100' }, {}).checks[1].valuePct, 12.5);
+});
+
+// ----- Sharia wording: the exchange rule and the sources behind the conditions a tool sends -----
+
+test('rules: exchange is hand to hand at the day\'s price (Mizan\'s rule): nothing forward, deferred or on installments', () => {
+  const start = ASSISTANT_RULES.indexOf('\nSHARIA\n');
+  const end = ASSISTANT_RULES.indexOf('\nINVESTING\n', start);
+  const rule = ASSISTANT_RULES.slice(start, end).split('\n').find((line) => line.startsWith('- Exchange'));
+  assert.ok(rule, 'the SHARIA block has an exchange rule');
+  assert.match(rule, /Mizan's rule/);
+  assert.match(rule, /exchanging one currency for another \(pounds, riyals, dollars\), or buying or selling gold or silver for money, is done only hand to hand at the day's price/);
+  assert.match(rule, /Never suggest a forward, deferred, installment or leveraged exchange, or fixing a rate now for delivery later/);
+  assert.match(rule, /Call draftTransaction for a transfer between a riyal and a pound account only for an exchange that already happened/);
+  assert.match(rule, /give this as the rule Mizan follows, and handle differing views as the INVESTING section says/);
+  assert.deepEqual(findUnverifiedTerms(rule, []).map(String), [], 'the rule names no outside body');
+});
+
+/**
+ * Conditions sent by a tool name an outside body only together with that body's verified source (SPEC 15.0):
+ * conditionSourceIds lines up with the conditions, every id in it is in `sources`, and `sources` holds verified rows.
+ */
+function assertConditionSources(conditions, conditionSourceIds, sources, label) {
+  const verified = new Set(SOURCES.map((x) => x.id));
+  for (const src of sources) {
+    assert.ok(verified.has(src.id), `${label}: ${src.id} is verified`);
+    assert.deepEqual(Object.keys(src), ['id', 'name', 'publisher', 'title', 'url']);
+    assert.match(src.url, /^https:\/\//);
+  }
+  const listed = new Set(sources.map((x) => x.id));
+  if (conditionSourceIds !== undefined) {
+    assert.equal(conditionSourceIds.length, conditions.length, `${label}: the citations line up with the conditions`);
+    for (const id of conditionSourceIds.flat()) assert.ok(listed.has(id), `${label}: ${id} is listed`);
+    assert.ok(conditionSourceIds.some((ids) => ids.length), `${label}: no empty citation list is sent`);
+  }
+  conditions.forEach((text, i) => {
+    const cited = sources.filter((x) => ((conditionSourceIds || [])[i] || []).includes(x.id));
+    assert.deepEqual(findUnverifiedTerms(text, cited).map(String), [], `${label} condition ${i + 1} names only the bodies it cites`);
+  });
+}
+
+test('getHolding: a condition that names a body comes with its verified source (gold: the academy and the fatwas)', () => {
+  const { s, tools } = setup();
+  const cls = ASSET_CLASSES.gold;
+  const r = tools.getHolding.execute({ id: s.holdings.find((x) => x.assetClass === 'gold').id }, {});
+  assert.deepEqual(r.conditions, cls.conditions.slice(0, 3));
+  assert.ok(findUnverifiedTerms(r.conditions.join(' '), []).length > 0, 'the gold conditions do name bodies');
+  assert.deepEqual(r.conditionSourceIds, cls.conditionSourceIds.slice(0, 3).map((ids) => [...ids]));
+  assert.deepEqual(r.sources.map((x) => x.id), [...new Set(cls.conditionSourceIds.slice(0, 3).flat())]);
+  assert.deepEqual(r.sources.map((x) => x.id), ['iifa-84', 'ifta-fatwa-820', 'ifta-fatwa-4001', 'ifta-fatwa-5018']);
+  assertConditionSources(r.conditions, r.conditionSourceIds, r.sources, 'gold');
+  // shown conditions that cite nothing: an empty sources list and no citation list
+  const mm = tools.getHolding.execute({ id: s.holdings.find((x) => x.assetClass === 'money_market').id }, {});
+  assert.deepEqual(mm.sources, []);
+  assert.equal(mm.conditionSourceIds, undefined);
+});
+
+test('getHolding: in every asset class the shown conditions name only bodies whose sources are listed', () => {
+  const f = fixture({ today: TODAY });
+  for (const assetClass of Object.keys(ASSET_CLASSES)) f.holding({ name: `h-${assetClass}`, assetClass });
+  const d = getDerived(f.state, TODAY);
+  const tools = Object.fromEntries(assistantTools({ getState: () => f.state, getDerived: () => d, today: TODAY }).map((t) => [t.name, t]));
+  for (const hold of f.state.holdings) {
+    const r = tools.getHolding.execute({ id: hold.id }, {});
+    assert.deepEqual(r.conditions, ASSET_CLASSES[hold.assetClass].conditions.slice(0, 3), hold.assetClass);
+    assertConditionSources(r.conditions, r.conditionSourceIds, r.sources, hold.assetClass);
+  }
+  const sukuk = tools.getHolding.execute({ id: f.state.holdings.find((x) => x.assetClass === 'sukuk').id }, {});
+  assert.deepEqual(sukuk.sources.map((x) => x.id), ['aaoifi-ss17'], 'sukuk condition 3 names Shari\'ah Standard 17');
+});
+
+test('getLiquidityPlan: each step\'s conditions come with the sources they cite, listed once in the result', () => {
+  const f = fixture({ today: TODAY, settings: { estimatedMonthlyExpenses: egp(10000), estimatedMonthlyIncome: egp(20000) } });
+  f.account({ type: 'bank', name: 'بنك', openingBalance: egp(2000000), openingDate: '2026-01-01' });
+  const d = getDerived(f.state, TODAY);
+  const tools = Object.fromEntries(assistantTools({ getState: () => f.state, getDerived: () => d, today: TODAY }).map((t) => [t.name, t]));
+  const r = tools.getLiquidityPlan.execute({}, {});
+  assert.ok(size(r) <= 32 * 1024);
+  const gold = r.plan.actions.find((a) => a.assetClass === 'gold');
+  assert.ok(gold, 'the long-term steps buy gold');
+  assert.deepEqual(gold.conditions, ASSET_CLASSES.gold.conditions.slice(0, 2));
+  assert.deepEqual(gold.conditionSourceIds, ASSET_CLASSES.gold.conditionSourceIds.slice(0, 2).map((ids) => [...ids]));
+  assert.deepEqual(r.sources.map((x) => x.id), [...new Set(r.plan.actions.flatMap((a) => (a.conditionSourceIds || []).flat()))]);
+  assert.ok(r.sources.length > 0);
+  for (const a of r.plan.actions) assertConditionSources(a.conditions, a.conditionSourceIds, r.sources, `${a.step}:${a.assetClass}`);
+  // the demo plan (emergency steps only) cites nothing
+  const demo = setup().tools.getLiquidityPlan.execute({}, {});
+  assert.deepEqual(demo.sources, []);
+});
+
+test('getLiquidityPlan: a step\'s own citations are used when they line up; changed conditions cite nothing', () => {
+  const { s, d } = setup();
+  const plan = {
+    mode: 'idle',
+    actions: [
+      { step: 'long', assetClass: 'gold', label: 'ذهب', amount: 100000, conditions: ['أ', 'ب', 'ج'], conditionSourceIds: [['iifa-84', 'nope'], [], ['aaoifi-ss17']] },
+      { step: 'long', assetClass: 'gold', label: 'ذهب', amount: 100000, conditions: ['شرط مختلف'] },
+      { step: 'long', assetClass: 'gold', label: 'ذهب', amount: 100000, conditions: ASSET_CLASSES.gold.conditions, conditionSourceIds: [['iifa-84']] },
+    ],
+  };
+  const tools = Object.fromEntries(assistantTools({ getState: () => s, getDerived: () => ({ liquidity: d.liquidity, plan }), today: TODAY }).map((t) => [t.name, t]));
+  const r = tools.getLiquidityPlan.execute({}, {});
+  assert.deepEqual(r.plan.actions[0].conditionSourceIds, [['iifa-84'], []], 'its own list, cut to the conditions shown; unknown ids dropped');
+  assert.equal(r.plan.actions[1].conditionSourceIds, undefined, 'conditions that are not the class\'s get no citation');
+  assert.deepEqual(r.plan.actions[2].conditionSourceIds, ASSET_CLASSES.gold.conditionSourceIds.slice(0, 2).map((ids) => [...ids]),
+    'a list that does not line up falls back to the class\'s');
+  assert.deepEqual(r.sources.map((x) => x.id), ['iifa-84', 'ifta-fatwa-820', 'ifta-fatwa-4001', 'ifta-fatwa-5018']);
 });

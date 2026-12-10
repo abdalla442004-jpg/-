@@ -42,6 +42,7 @@ export const ASSISTANT_RULES = [
   'SHARIA',
   '- Give guidance that follows Mizan\'s Sharia rules, which take the cautious view. Some of them rest on AAOIFI Shari\'ah Standards 17, 21 and 35 and International Islamic Fiqh Academy resolutions 28, 63, 84, 121 and 178; name one only when it is in the "sources" list of a tool result or of the data. Never recommend riba (interest-bearing deposits, treasury bills, conventional bonds), gambling, speculative margin or leveraged trading, or any haram instrument. Recommend only compliant vehicles (Islamic savings accounts, Islamic money-market funds, sukuk, gold, compliant equity funds, real estate, halal business).',
   '- Expected returns are always "expected" (متوقع), never guaranteed. Mention conditions that a ruling depends on (for example gold must be exchanged hand to hand, the fund must have a Sharia board).',
+  '- Exchange (Mizan\'s rule): exchanging one currency for another (pounds, riyals, dollars), or buying or selling gold or silver for money, is done only hand to hand at the day\'s price. Never suggest a forward, deferred, installment or leveraged exchange, or fixing a rate now for delivery later. Call draftTransaction for a transfer between a riyal and a pound account only for an exchange that already happened. If the user asks whether such a deal is allowed, give this as the rule Mizan follows, and handle differing views as the INVESTING section says.',
   '- Interest received from a conventional bank is not income: it must be disposed of for public benefit without the intention of charity (this is what the app calls تطهير).',
   '- For fiqh questions (zakat details, inheritance, contracts, disputed rulings) answer from the data and the general rule, add that this is general guidance, and for complex or personal cases suggest asking a scholar the user trusts (عالم تثق فيه).',
   '',
@@ -126,6 +127,31 @@ function isoArg(v, name, fallback) {
 
 const noBidi = (s) => String(s ?? '').replace(BIDI, '');
 const sourceRow = (s) => ({ id: s.id, name: s.name, publisher: s.publisher, title: s.title, url: s.url });
+
+/**
+ * The first `n` conditions of an asset class, or of a plan action that copied them, with the verified sources they cite:
+ * { conditions, conditionSourceIds? (aligned with conditions, only when one cites a source), sources }. Some conditions
+ * name an outside body (a standard, a fiqh academy resolution, a fatwa); constants.js links each to its claims, so the
+ * body always comes with its link. The citations are `own` (an action's conditionSourceIds) when they line up with the
+ * conditions, else the asset class's while the conditions are still the class's ([] for every condition otherwise).
+ */
+function conditionsWithSources(conditions, assetClass, n, own) {
+  const all = Array.isArray(conditions) ? conditions.map(String) : [];
+  const cls = ASSET_CLASSES[assetClass];
+  const lined = (ids) => Array.isArray(ids) && ids.length === all.length;
+  let ids = null;
+  if (lined(own)) ids = own;
+  else if (cls && lined(cls.conditionSourceIds) && (cls.conditions || []).every((c, i) => c === all[i])) ids = cls.conditionSourceIds;
+  const shown = all.slice(0, n);
+  const cited = shown.map((_, i) => (ids && Array.isArray(ids[i]) ? ids[i].filter((id) => typeof id === 'string') : []));
+  const sources = sourcesFor(cited.flat()).map(sourceRow);
+  const known = new Set(sources.map((s) => s.id));
+  const conditionSourceIds = cited.map((list) => [...new Set(list.filter((id) => known.has(id)))]);
+  return conditionSourceIds.some((list) => list.length)
+    ? { conditions: shown, conditionSourceIds, sources }
+    : { conditions: shown, sources };
+}
+
 const SCREEN_FIGURES = ['interestDebt', 'interestDeposits', 'denominator', 'impermissibleIncome', 'totalRevenue'];
 export const SCREEN_NOTE = 'commonly cited ratios used as Mizan defaults; screening methods differ; not a fatwa';
 const INVEST_NOTE = 'Every number is a Mizan calculation from the user data or a Mizan default (see provenance). A source in "sources" is verified and backs only the principle of the items that cite it in sourceIds; give its url when you name it. Returns are expected, never guaranteed.';
@@ -284,7 +310,7 @@ export function assistantTools({ getState, getDerived, today, onDraft } = {}) {
     },
     {
       name: 'getHolding',
-      description: 'Details of one investment holding by id (see "holdings" in the data): value, cost, gain, expected return and Sharia status. Amounts are minor units in the holding currency, valueBase in the base currency.',
+      description: 'Details of one investment holding by id (see "holdings" in the data): value, cost, gain, expected return, Sharia status and the first conditions of its asset class. Amounts are minor units in the holding currency, valueBase in the base currency. sources lists the verified sources the conditions cite (conditionSourceIds, aligned with conditions, says which condition cites which); a condition that names an outside body comes with its source: give its url when you name it.',
       inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
       execute(input = {}) {
         const id = str(input.id, 'id', { required: true });
@@ -301,7 +327,7 @@ export function assistantTools({ getState, getDerived, today, onDraft } = {}) {
           xirrPct: item && item.xirrPct != null ? round1(item.xirrPct) : null,
           expectedReturnPct: item ? item.expectedReturnPct : hold.expectedReturnPct, shariaStatus: hold.shariaStatus,
           liquidity: hold.liquidity, maturityDate: hold.maturityDate || null,
-          conditions: (cls.conditions || []).slice(0, 3),
+          ...conditionsWithSources(cls.conditions, hold.assetClass, 3),
         });
       },
     },
@@ -327,13 +353,21 @@ export function assistantTools({ getState, getDerived, today, onDraft } = {}) {
     },
     {
       name: 'getLiquidityPlan',
-      description: 'Liquidity and the allocation plan for idle money: operating cash, emergency fund, idle (parked) money, what it loses per month, and the suggested Sharia-compliant allocation steps with expected (not guaranteed) profit. Base currency, minor units.',
+      description: 'Liquidity and the allocation plan for idle money: operating cash, emergency fund, idle (parked) money, what it loses per month, and the suggested Sharia-compliant allocation steps with expected (not guaranteed) profit and their first conditions. Base currency, minor units. sources lists the verified sources the steps\' conditions cite (each step\'s conditionSourceIds, aligned with its conditions, says which condition cites which); a condition that names an outside body comes with its source: give its url when you name it.',
       inputSchema: { type: 'object', properties: {} },
       execute() {
         const dd = derived();
         const lq = dd.liquidity || {};
         const plan = dd.plan || {};
         const em = lq.emergency || {};
+        const actions = (plan.actions || []).slice(0, 8).map((a) => {
+          const { conditions, conditionSourceIds } = conditionsWithSources(a.conditions, a.assetClass, 2, a.conditionSourceIds);
+          return {
+            step: a.step, assetClass: a.assetClass, label: a.label, amount: int(a.amount), expectedReturnPct: a.expectedReturnPct,
+            expectedMonthlyProfit: int(a.expectedMonthlyProfit), reason: a.reason, conditions,
+            ...(conditionSourceIds ? { conditionSourceIds } : {}),
+          };
+        });
         return fitResult({
           currency: base(),
           operating: { available: int(lq.operating && lq.operating.available), target: int(lq.operating && lq.operating.target) },
@@ -342,12 +376,10 @@ export function assistantTools({ getState, getDerived, today, onDraft } = {}) {
           deficit: int(lq.deficit),
           plan: {
             mode: plan.mode || null,
-            actions: (plan.actions || []).slice(0, 8).map((a) => ({
-              step: a.step, assetClass: a.assetClass, label: a.label, amount: int(a.amount), expectedReturnPct: a.expectedReturnPct,
-              expectedMonthlyProfit: int(a.expectedMonthlyProfit), reason: a.reason, conditions: (a.conditions || []).slice(0, 2),
-            })),
+            actions,
             summary: plan.summary ? { allocated: int(plan.summary.allocated), expectedMonthlyProfit: int(plan.summary.expectedMonthlyProfit) } : null,
           },
+          sources: sourcesFor(actions.flatMap((a) => (a.conditionSourceIds || []).flat())).map(sourceRow),
         });
       },
     },

@@ -30,13 +30,29 @@ const currencyOfAccount = (state, id) => {
   return a && isCurrencyCode(a.currency) ? a.currency : baseCurrency(state.settings);
 };
 
-/** "تمت X معاملة" with the right Arabic number form. */
+/** Arabic count with the user's digits: 1 -> one, 2 -> two (stands alone), 3-10 -> "n few", otherwise "n many". */
+function counted(n, [one, two, few, many]) {
+  if (n === 1) return one;
+  if (n === 2) return two;
+  return `${digitize(String(n))} ${n >= 3 && n <= 10 ? few : many}`;
+}
+const TX_WORDS = ['معاملة واحدة', 'معاملتين', 'معاملات', 'معاملة'];
+
+/** "اتسجّلت X معاملة" with the right Arabic number form. */
 export function savedMessage(n) {
-  const c = digitize(String(n));
-  if (n === 1) return 'اتسجّلت معاملة واحدة';
-  if (n === 2) return 'اتسجّلت معاملتين';
-  if (n >= 3 && n <= 10) return `اتسجّلت ${c} معاملات`;
-  return `اتسجّلت ${c} معاملة`;
+  return `اتسجّلت ${counted(n, TX_WORDS)}`;
+}
+
+/** The review title for n drafts: "لقيت معاملة واحدة، راجعها…", "لقيت معاملتين، راجعهم…", "لقيت ٣ معاملات…", "لقيت ١١ معاملة…". */
+export function foundMessage(n) {
+  return n === 1 ? 'لقيت معاملة واحدة، راجعها قبل الحفظ' : `لقيت ${counted(n, TX_WORDS)}، راجعهم قبل الحفظ`;
+}
+
+/** The warning for n items Claude sent that could not become a transaction (singular or plural pronouns to match). */
+export function droppedMessage(n) {
+  return n === 1
+    ? 'في عنصر واحد مقدرناش نفهمه فاتجاهلناه.'
+    : `في ${counted(n, ['عنصر واحد', 'عنصرين', 'عناصر', 'عنصر'])} مقدرناش نفهمهم فاتجاهلناهم.`;
 }
 
 export const MSG_UNDO_TOO_LATE = 'مقدرناش نتراجع لأن في تعديل حصل بعد الحفظ. امسح اللي مش عايزه من المعاملات.';
@@ -239,8 +255,8 @@ export function openSmartEntry(ctx, { text, editor } = {}) {
   function reviewPhase() {
     const n = drafts.length;
     return h('div.stack', { dataset: { phase: 'review' } },
-      h('p.assistant-entry-title', n === 1 ? 'لقيت معاملة واحدة، راجعها قبل الحفظ' : `لقيت ${digitize(String(n))} معاملات، راجعهم قبل الحفظ`),
-      droppedCount ? alertBox({ tone: 'warning', message: `${droppedCount === 1 ? 'في عنصر واحد' : `في ${digitize(String(droppedCount))} عناصر`} مقدرناش نفهمه فاتجاهلناه.` }) : null,
+      h('p.assistant-entry-title', foundMessage(n)),
+      droppedCount ? alertBox({ tone: 'warning', message: droppedMessage(droppedCount) }) : null,
       h('div.assistant-cards', drafts.map((item) => draftSummary(ctx, item.draft, {
         error: item.error,
         actions: [
