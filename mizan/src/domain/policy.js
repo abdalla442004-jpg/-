@@ -1,11 +1,14 @@
 // Investment policy statement (SPEC §15.3.5): ten short sections built from the user's data, settings and Mizan's
-// defaults, plus the same as plain text. Every section says where it comes from (`provenance`); nothing names an
+// defaults, plus the same as plain text. Every section says where it comes from (`provenance`), and a section names an
+// outside body only when it cites that body's verified claim (`claimIds`, `sourceIds`): the zakat section names AAOIFI
+// SS 21 to say Mizan's purification is the simpler method. Nothing credits a Mizan default or the written plan to an
 // outside body. The disclaimer is not part of the text: the UI and the summary append ADVICE_DISCLAIMER.
 // Pure functions with an explicit asOf; no Date.
 import { ASSET_CLASSES, HORIZONS, PROHIBITED_INSTRUMENTS, RISK_PROFILES } from '../core/constants.js';
 import { formatDate } from '../core/dates.js';
 import { itemCurrency } from '../core/fx.js';
 import { INVEST_DEFAULTS } from '../core/investDefaults.js';
+import { sourceIdsForClaims } from '../core/sources.js';
 import { getDerived } from './derive.js';
 import { scoreRisk } from './risk.js';
 import { contributionPlan, usesCustomAllocation } from './rebalance.js';
@@ -20,8 +23,8 @@ const own = (obj, key) => !!obj && Object.prototype.hasOwnProperty.call(obj, key
 /** The horizon's short name: the HORIZONS label before its parenthesis ("قصير", "متوسط", "طويل"). */
 const horizonName = (h) => String(own(HORIZONS, h) ? HORIZONS[h].label : HORIZONS.long.label).split(' (')[0];
 
-function section(id, title, lines, provenance, { defaultsUsed = [], settingsUsed = [] } = {}) {
-  return { id, title, lines, provenance, defaultsUsed, settingsUsed, sourceIds: [], claimIds: [] };
+function section(id, title, lines, provenance, { defaultsUsed = [], settingsUsed = [], claimIds = [] } = {}) {
+  return { id, title, lines, provenance, defaultsUsed, settingsUsed, sourceIds: sourceIdsForClaims(claimIds), claimIds: [...claimIds] };
 }
 
 function goalsSection(d, settings, t) {
@@ -134,12 +137,16 @@ function zakatSection(d, settings, t) {
   else if (hawl.dueDate) lines.push(`موعد الزكاة الجاي: ${formatDate(hawl.dueDate, { digits: t.digits })}`);
   else lines.push('الحول مش محدد');
   lines.push(settings.purifyCapitalGains === true
-    ? 'بنطهّر التوزيعات والأرباح الرأسمالية بنسبة التطهير (في الأرباح الرأسمالية العلماء ليهم رأيين، وده اختيارك)'
-    : 'بنطهّر التوزيعات بنسبة التطهير، والأرباح الرأسمالية لأ (العلماء ليهم فيها رأيين، وتقدر تغيّر اختيارك من الإعدادات)');
+    ? 'بنطهّر التوزيعات والأرباح الرأسمالية بنسبة التطهير (تطهير الأرباح الرأسمالية اختيارك)'
+    : 'بنطهّر التوزيعات بنسبة التطهير، والأرباح الرأسمالية لأ (وتقدر تغيّر اختيارك من الإعدادات)');
+  // SS 21 3/4/6/4 (claim sharia:aaoifi-ss21-purification): the per-share method, distributed or not
+  lines.push(`التطهير بنسبة من التوزيعات طريقة أبسط من طريقة المعيار الشرعي لأيوفي رقم ${t.num(21)}، اللي بيحسب نصيب السهم `
+    + 'من الدخل المحرم للشركة ويضربه في عدد أسهمك في نهاية الفترة المالية، وزّعت الشركة أرباح أو لأ');
   const sc = INVEST_DEFAULTS.screen;
   lines.push(`فحص الأسهم: الديون اللي بفايدة لحد ${t.pct(sc.debtPct)}، والودائع اللي بفايدة لحد ${t.pct(sc.depositsPct)}، والإيراد من نشاط غير مباح لحد ${t.pct(sc.impermissiblePct)} (نسب شائعة الاستخدام، افتراض من ميزان)`);
-  return section('zakat', 'الزكاة والتطهير', lines, 'mizan_rule',
-    { defaultsUsed: ['screen'], settingsUsed: ['hawlStartDate', 'purifyCapitalGains'] });
+  return section('zakat', 'الزكاة والتطهير', lines, 'mizan_rule', {
+    defaultsUsed: ['screen'], settingsUsed: ['hawlStartDate', 'purifyCapitalGains'], claimIds: ['sharia:aaoifi-ss21-purification'],
+  });
 }
 
 function reviewSection(t) {

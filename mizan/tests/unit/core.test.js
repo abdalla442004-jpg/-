@@ -11,6 +11,7 @@ import {
 import { createEmptyState, migrate, validateState, makeTransaction, makeHolding } from '../../src/core/schema.js';
 import {
   DEFAULT_CATEGORIES, RISK_PROFILES, ASSET_CLASSES, EMERGENCY_ALLOCATION, HORIZONS, PROHIBITED_INSTRUMENTS,
+  SHARIA_DISCLAIMER, EGYPT_IFTA_NOTE,
 } from '../../src/core/constants.js';
 
 const strip = (s) => s.replace(/[⁦⁩]/g, '');
@@ -136,21 +137,52 @@ test('constants are consistent', () => {
   assert.equal(new Set(ids).size, ids.length);
 });
 
-test('Sharia texts: trade intent for real estate, IIFA 108 on credit cards, murabaha sukuk are not traded', () => {
+test('Sharia texts: trade intent for real estate; only verified citations; sukuk trading per SS 17', () => {
   const estate = ASSET_CLASSES.real_estate.conditions.join(' ');
   assert.ok(!estate.includes('المعدّ للبيع'), 'the test is the intention of trade, not being listed for sale');
   assert.match(estate, /بنية التجارة/);
   assert.match(estate, /ولو لم تعرضه للبيع/);
   assert.match(estate, /لا يجعله عروض تجارة/);
 
+  // credit cards: no resolution number (IIFA 108 is not a verified source); the difference of opinion is stated
   const card = PROHIBITED_INSTRUMENTS.find((p) => p.name.includes('بطاقات الائتمان'));
   assert.ok(card);
   assert.ok(!card.name.includes('تدوير'), 'not limited to revolving a balance');
-  assert.match(card.reason, /108 \(2\/12\)/);
-  assert.match(card.reason, /فترة السماح/);
+  assert.doesNotMatch(card.reason, /108|مجمع الفقه/);
+  assert.match(card.reason, /خلاف بين العلماء المعاصرين/);
+  assert.match(card.reason, /عالمًا تثق فيه/);
 
+  // bank interest and certificates: no body's position is described or called the cautious view (no page verified)
+  const bank = PROHIBITED_INSTRUMENTS[0];
+  assert.match(bank.name, /«مضمون»/);
+  for (const text of [bank.reason, EGYPT_IFTA_NOTE]) {
+    assert.match(text, /خلاف معروف بين العلماء المعاصرين/);
+    assert.doesNotMatch(text, /جمهور|مجمع الفقه|أيوفي|الأحوط|ترى جواز/);
+  }
+  assert.doesNotMatch(SHARIA_DISCLAIMER, /108|هيئة المحاسبة/);
+  assert.match(SHARIA_DISCLAIMER, /\(17 و21 و35\)/);
+
+  // sukuk: SS 17 5/2/13 to 5/2/16, which list no ijara; no sovereign sukuk promised to Egyptian individuals
   assert.ok(!ASSET_CLASSES.sukuk.contract.includes('مرابحة'));
-  assert.ok(ASSET_CLASSES.sukuk.conditions.some((c) => /المرابحة/.test(c) && /القيمة الاسمية|قيمتها الاسمية/.test(c)));
+  const trading = ASSET_CLASSES.sukuk.conditions.find((c) => c.includes('رقم 17'));
+  assert.ok(trading);
+  for (const re of [/صكوك السلم لا تُتداول/, /المرابحة بعد تسليم السلعة/, /الاستصناع/, /بعد قفل الاكتتاب/]) assert.match(trading, re);
+  assert.doesNotMatch(trading, /الإجارة|القيمة الاسمية/);
+  assert.doesNotMatch(ASSET_CLASSES.sukuk.examples.join(' '), /السيادية/);
+
+  // no bank, fund manager, index or regulator by name; no gold funds as an alternative
+  const named = Object.values(ASSET_CLASSES).flatMap((c) => [c.desc, ...c.examples, ...c.conditions])
+    .concat(PROHIBITED_INSTRUMENTS.map((p) => p.alternative)).join(' ');
+  assert.doesNotMatch(named, /فيصل|البركة|أبوظبي|الكبرى|EGX|البورصة المصرية|الرقابة المالية|صناديق الذهب المتوافقة/);
+
+  // stock ratios as SS 21 states them; IIFA 63 and fatwa 3397 set no ratios; margin scoped to fatwa 5075's question
+  const stock = ASSET_CLASSES.stock.conditions;
+  assert.equal(stock.filter((c) => /لا تزيد عن 30% من القيمة السوقية للشركة/.test(c)).length, 2);
+  assert.ok(stock.some((c) => /لا يزيد عن 5% من إجمالي دخل الشركة/.test(c)));
+  assert.ok(stock.some((c) => /لا يذكر في نصه نسبًا/.test(c) && /77 و87/.test(c) && /3397 لا تحدد نسبًا/.test(c)));
+  assert.ok(stock.some((c) => /بالصورة الواردة في السؤال \(فتوى 5075\)/.test(c)));
+  assert.doesNotMatch(stock.join(' '), /أقل من 30%/);
+  assert.doesNotMatch(ASSET_CLASSES.equity_fund.conditions.join(' '), /5 سنوات/);
 });
 
 test('schema: empty state validates, migrate fills defaults', () => {

@@ -1,7 +1,8 @@
 // Investment advice (SPEC §15.3.4). Each item says where it comes from (`provenance`): the user's data, a Mizan
-// default (INVEST_DEFAULTS), one of the Sharia rules Mizan follows (§11) or Mizan's general guidance. Nothing here
-// names an outside body: an item cites a source only through ADVICE_CLAIMS (verified claims), and `sources` lists
-// exactly the sources those claims point to. The readiness checks live in readiness.js (the SPEC allows the move).
+// default (INVEST_DEFAULTS), one of the Sharia rules Mizan follows (§11) or Mizan's general guidance. An item cites a
+// source only through adviceCitations (verified claims: ADVICE_CLAIMS, and by asset class for exits and for a
+// concentration item about one stock), names an outside body only when it cites that body, and `sources` lists exactly
+// the sources the items cite. The readiness checks live in readiness.js (the SPEC allows the move).
 //
 // Currencies (SPEC §13): amounts are in the base currency (settings.currency) unless a row says otherwise;
 // purification stays in the currency it was earned in. Pure functions with an explicit asOf; no Date.
@@ -18,6 +19,11 @@ const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const own = (obj, key) => !!obj && Object.prototype.hasOwnProperty.call(obj, key);
 const classOf = (cls) => (own(ASSET_CLASSES, cls) ? ASSET_CLASSES[cls] : ASSET_CLASSES.other);
 const QUESTION_WORDS = ['سؤال', 'سؤالين', 'أسئلة', 'سؤال'];
+// Copy whose wording was checked against the cited claims; keep it verbatim.
+const EXIT_PURIFY = 'والربح يتطهّر حسب قاعدة ميزان';
+// The idle-money item cites portfolio:vanguard-lump-sum-vs-dca ("not delaying when funds are available").
+const IDLE_MONEY_RESEARCH = 'وأبحاث Vanguard على بيانات عالمية بتقول إن المستثمر بيستفيد لما ما يأخّرش '
+  + 'استثمار الفلوس المتاحة، وده بعد ما السيولة والطوارئ يكملوا.';
 
 /**
  * Readiness to invest (SPEC §15.3.4) → { ready, blockingCount, items }; see readiness.js. Kept here too because the
@@ -33,8 +39,9 @@ export function investReadiness(state, asOf, d = getDerived(state, asOf)) {
 
 const BALANCE = Object.freeze({ route: 'advice', params: { tab: 'balance' } });
 
-function adviceItem(id, priority, tone, fields) {
-  const { claimIds, sourceIds } = adviceCitations(id);
+/** context: what the item is about ({ assetClass }), for the rules whose claims depend on it (see adviceSources.js). */
+function adviceItem(id, priority, tone, fields, context) {
+  const { claimIds, sourceIds } = adviceCitations(id, context);
   return {
     id,
     priority,
@@ -79,9 +86,10 @@ function exitAdvice(P, settings, t) {
     const ex = exitFigures(it, settings);
     const long = it.bucket === 'long';
     const capitalNative = ex.nativeValue - ex.toPurifyNative;
+    const profit = ex.toPurifyNative > 0 ? `، واللي زيادة عنه (حوالي ${t.money(ex.toPurifyNative, ex.currency)}) ربح` : '';
     return adviceItem(`exit-noncompliant:${it.holding.id}`, 10, 'danger', {
       title: `${quoted(it.holding.name)} مش متوافق`,
-      body: `اخرج منه في أقرب فرصة: رأس مالك (حوالي ${t.money(capitalNative, ex.currency)}) يرجع لخطتك، والربح (حوالي ${t.money(ex.toPurifyNative, ex.currency)}) يتطهّر.`,
+      body: `اخرج منه في أقرب فرصة: رأس مالك (حوالي ${t.money(capitalNative, ex.currency)}) يرجع لخطتك${profit}، ${EXIT_PURIFY}.`,
       action: long
         ? { label: 'شوف خطة التوازن', ...BALANCE }
         : { label: 'افتح الاستثمار', route: 'investments', params: { holdingId: it.holding.id } },
@@ -91,7 +99,7 @@ function exitAdvice(P, settings, t) {
         holdingId: it.holding.id, bucket: it.bucket, value: ex.value, capital: ex.capital, toPurify: ex.toPurify,
         currency: ex.currency, capitalNative, toPurifyNative: ex.toPurifyNative,
       },
-    });
+    }, { assetClass: it.assetClass });
   });
 }
 
@@ -148,7 +156,7 @@ function rebalanceAdvice(rb, ct, t) {
   })];
 }
 
-function concentrationAdvice(cc, t) {
+function concentrationAdvice(cc, t, classOfHolding) {
   const out = cc.items.map((x) => {
     const where = x.kind === 'holding' ? 'شركة واحدة' : 'فئة واحدة سعرها بيتحرك';
     return adviceItem(`concentration:${x.kind}:${x.id}`, 34, x.severity === 'info' ? 'info' : 'warning', {
@@ -161,7 +169,7 @@ function concentrationAdvice(cc, t) {
         : ['volatileRiskMin', 'volatileClassMaxPct', 'rebalanceBandPct', 'concentrationMinTotalMultiple'],
       settingsUsed: ['minActionAmount'],
       data: { kind: x.kind, id: x.id, value: x.value, pct: x.pct, limitPct: x.limitPct, severity: x.severity },
-    });
+    }, { assetClass: x.kind === 'holding' ? classOfHolding.get(x.id) : x.id });
   });
   for (const w of cc.targetWarnings) {
     out.push(adviceItem(`concentration:target:${w.assetClass}`, 35, 'info', {
@@ -290,7 +298,7 @@ export function buildAdvice(state, asOf, d = getDerived(state, asOf)) {
   }
 
   items.push(...rebalanceAdvice(rb, ct, t));
-  items.push(...concentrationAdvice(cc, t));
+  items.push(...concentrationAdvice(cc, t, new Map((P.items || []).map((it) => [it.holding.id, it.assetClass]))));
 
   if (P.review?.length) {
     const names = P.review.slice(0, 3).map((it) => quoted(it.holding.name)).join('، ');
@@ -308,7 +316,7 @@ export function buildAdvice(state, asOf, d = getDerived(state, asOf)) {
     if (idle >= min && idle > 0) {
       items.push(adviceItem('idle-money', 42, 'info', {
         title: 'عندك فلوس مركونة',
-        body: `${t.money(idle)} زيادة عن احتياجك وعن صندوق الطوارئ. وزّعها من صفحة الخطة.`,
+        body: `${t.money(idle)} زيادة عن احتياجك وعن صندوق الطوارئ. ${IDLE_MONEY_RESEARCH} وزّعها من صفحة الخطة.`,
         action: { label: 'وزّع فلوسك', route: 'plan' },
         provenance: 'data', settingsUsed: ['minActionAmount'], insightId: 'idle-money', data: { idle },
       }));
@@ -338,7 +346,7 @@ export function buildAdvice(state, asOf, d = getDerived(state, asOf)) {
     const names = unscreened.slice(0, 3).map((it) => quoted(it.holding.name)).join('، ');
     items.push(adviceItem('screen-stocks', 46, 'info', {
       title: 'احسب نسبة التطهير لأسهمك',
-      body: `${names}: لسه نسبة التطهير مش محددة. أداة الفحص بتحسبها من القوائم المالية للشركة.`,
+      body: `${names}: لسه نسبة التطهير مش محددة. أداة الفحص بتحسبها من القوائم المالية للشركة. ميزان بيحسب التطهير كنسبة من التوزيعات، ودي طريقة أبسط من طريقة المعيار الشرعي لأيوفي رقم ${t.num(21)}.`,
       action: { label: 'احسب النسبة', route: 'advice', params: { tab: 'screen', holdingId: unscreened[0].holding.id } },
       provenance: 'mizan_rule', defaultsUsed: ['screen'], insightId: 'purification-pct-missing',
       data: { holdingIds: unscreened.map((it) => it.holding.id) },

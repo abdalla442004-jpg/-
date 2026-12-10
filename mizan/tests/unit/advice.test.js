@@ -16,6 +16,9 @@ const ROUTES = new Set(['dashboard', 'transactions', 'plan', 'investments', 'adv
   'goals', 'debts', 'reports', 'learn', 'settings']);
 const READINESS_IDS = ['liquidity', 'emergency', 'interest_debt', 'zakat_purification', 'soon_money', 'risk_profile'];
 const ALL_ANSWERED = Object.fromEntries(RISK_QUESTIONS.map((q) => [q.id, 0]));
+// Copy checked against the cited claims (portfolio:vanguard-lump-sum-vs-dca) and Mizan's exit rule.
+const IDLE_MONEY_RESEARCH = 'وأبحاث Vanguard على بيانات عالمية بتقول إن المستثمر بيستفيد لما ما يأخّرش استثمار الفلوس المتاحة، وده بعد ما السيولة والطوارئ يكملوا.';
+const EXIT_PURIFY = 'والربح يتطهّر حسب قاعدة ميزان.';
 
 const statuses = (a) => Object.fromEntries(a.readiness.items.map((x) => [x.id, x.status]));
 const ids = (a) => a.items.map((x) => x.id);
@@ -56,8 +59,10 @@ function assertInvariants(state, a) {
     for (const text of [it.title, it.body]) {
       assert.equal(typeof text, 'string');
       assert.ok(text.length > 0, it.id);
-      assert.deepEqual(findUnverifiedTerms(text, SOURCES).map(String), [], text);
+      // an item names an outside body only when it cites that body's claim
+      assert.deepEqual(findUnverifiedTerms(text, sourcesFor(it.sourceIds)).map(String), [], `${it.id}: ${text}`);
       assert.equal(hasUnnegatedGuarantee(text), false, text);
+      assert.doesNotMatch(text, /رأيين|العلماء ليهم/, `${it.id}: no scholars' positions without a verified page`);
     }
   }
   for (const it of a.items) for (const id of it.sourceIds) if (!allSourceIds.includes(id)) allSourceIds.push(id);
@@ -116,7 +121,14 @@ test('F with a full emergency fund: ready; only the risk profile is open (not bl
   assert.deepEqual(c.action, { label: 'وزّع المبلغ', route: 'plan', params: { mode: 'manual', amount: 600000 } });
   assert.equal(c.provenance, 'data');
   assert.ok(c.body.includes('6,000'), c.body);
-  assert.equal(item(a, 'idle-money').insightId, 'idle-money');
+  const idle = item(a, 'idle-money');
+  assert.equal(idle.insightId, 'idle-money');
+  // the Vanguard finding it cites, worded as checked against the claim; the plan page does the split
+  assert.ok(idle.body.includes(` ${IDLE_MONEY_RESEARCH} `), idle.body);
+  assert.ok(idle.body.endsWith('وزّعها من صفحة الخطة.'), idle.body);
+  assert.deepEqual(idle.claimIds, ['portfolio:vanguard-lump-sum-vs-dca']);
+  assert.deepEqual(idle.sourceIds, ['vanguard-cost-averaging']);
+  assert.equal(idle.provenance, 'data');
   assert.equal(item(a, 'all-good').tone, 'success');
   assert.ok(item(a, 'all-good').body.includes('12'));
   // the cited sources are those of the items, whatever the registry holds
@@ -337,6 +349,10 @@ test('a non-compliant stock is the first item: exit it', () => {
   assert.equal(first.data.capital, 800000);
   assert.equal(first.data.toPurify, 200000);
   assert.ok(first.body.includes('8,000') && first.body.includes('2,000'), first.body);
+  assert.ok(first.body.endsWith(`، ${EXIT_PURIFY}`), first.body);
+  // a stock: SS 21's screening rules (3/4/8: giving up the investment once they stop being met)
+  assert.deepEqual(first.claimIds, ['sharia:aaoifi-ss21-screening-thresholds']);
+  assert.deepEqual(first.sourceIds, ['aaoifi-ss21']);
   assertInvariants(state, a);
 
   // outside the long-term bucket the action opens the holding
@@ -359,6 +375,10 @@ test('concentration, review and unscreened stocks', () => {
   const c = item(a, `concentration:holding:${stock.id}`);
   assert.ok(c);
   assert.equal(c.tone, 'info', 'a small portfolio gets info, not a warning');
+  // one stock: FINRA's report of what "some experts" recommend joins the definition; the limit stays Mizan's default
+  assert.deepEqual(c.claimIds, ['portfolio:finra-concentration-risk-definition', 'portfolio:finra-single-stock-10pct']);
+  assert.equal(c.provenance, 'mizan_default');
+  assert.ok(c.body.includes('ميزان بيفضّل'), c.body);
   assert.equal(c.priority, 34);
   assert.ok(c.body.includes('10%'), c.body);
   const r = item(a, 'review-holdings');
@@ -370,6 +390,8 @@ test('concentration, review and unscreened stocks', () => {
   assert.equal(s.insightId, 'purification-pct-missing');
   assert.deepEqual(s.action, { label: 'احسب النسبة', route: 'advice', params: { tab: 'screen', holdingId: stock.id } });
   assert.deepEqual(s.defaultsUsed, ['screen']);
+  assert.ok(s.body.endsWith('ميزان بيحسب التطهير كنسبة من التوزيعات، ودي طريقة أبسط من طريقة المعيار الشرعي لأيوفي رقم 21.'), s.body);
+  assert.deepEqual(s.claimIds, ['sharia:aaoifi-ss21-purification']);
   assertInvariants(state, a);
 
   const custom = fixture({ today: TODAY, settings: { customAllocation: { gold: 80, sukuk: 20 } } });
@@ -378,6 +400,47 @@ test('concentration, review and unscreened stocks', () => {
   assert.ok(t);
   assert.equal(t.priority, 35);
   assert.ok(t.body.includes('80%'));
+});
+
+test('exit citations follow the asset class; deposits and other classes cite nothing', () => {
+  const { f, state } = stateF();
+  const nc = { ...OPENED, shariaStatus: 'noncompliant' };
+  const h = {
+    fund: f.holding({ ...nc, assetClass: 'equity_fund', name: 'صندوق', unit: 'unit', openingQuantity: 10, price: egp(100), openingCost: egp(1000) }),
+    sukuk: f.holding({ ...nc, assetClass: 'sukuk', name: 'سند', unit: 'unit', openingQuantity: 10, price: egp(100), openingCost: egp(900) }),
+    gold: f.holding({ ...nc, assetClass: 'gold', name: 'ذهب مؤجل', unit: 'gram', openingQuantity: 1, price: egp(4000), openingCost: egp(4000) }),
+    mm: moneyHolding(f, 'money_market', 1000, { ...nc, name: 'صندوق نقدي تقليدي' }),
+    dep: moneyHolding(f, 'islamic_deposit', 1000, { ...nc, name: 'وديعة' }),
+    other: moneyHolding(f, 'other', 1000, { ...nc, name: 'حاجة' }),
+  };
+  const a = getAdvice(state, TODAY);
+  const exit = (x) => item(a, `exit-noncompliant:${x.id}`);
+  assert.deepEqual(exit(h.fund).claimIds, ['sharia:aaoifi-ss21-screening-thresholds']);
+  assert.deepEqual(exit(h.sukuk).claimIds, ['sharia:aaoifi-ss21-bonds-prohibited', 'sharia:iifa-178-sukuk']);
+  assert.deepEqual(exit(h.sukuk).sourceIds, ['aaoifi-ss21', 'iifa-178']);
+  assert.deepEqual(exit(h.gold).claimIds, ['sharia:iifa-84-gold-possession']);
+  assert.deepEqual(exit(h.mm).claimIds, ['sharia:aaoifi-ss21-bonds-prohibited']);
+  assert.deepEqual([exit(h.dep).claimIds, exit(h.other).claimIds], [[], []]);
+  for (const x of Object.values(h)) {
+    const e = exit(x);
+    assert.equal(e.provenance, 'mizan_rule');
+    assert.ok(e.body.endsWith(`، ${EXIT_PURIFY}`), e.body);
+  }
+  // with a profit the body says how much of it is profit; with none it does not
+  assert.match(exit(h.sukuk).body, /يرجع لخطتك، واللي زيادة عنه \(حوالي \u2066100\u2069 ج\.م\) ربح، والربح يتطهّر/);
+  assert.ok(!exit(h.dep).body.includes('زيادة عنه'), exit(h.dep).body);
+  assertInvariants(state, a);
+});
+
+test('concentration in one business cites the definition only', () => {
+  const { f, state } = stateF();
+  const biz = moneyHolding(f, 'business', 2000, { name: 'مشروع' });
+  moneyHolding(f, 'other', 1000, { name: 'حاجة تانية' });
+  const a = getAdvice(state, TODAY);
+  const c = item(a, `concentration:holding:${biz.id}`);
+  assert.ok(c);
+  assert.deepEqual(c.claimIds, ['portfolio:finra-concentration-risk-definition']);
+  assertInvariants(state, a);
 });
 
 test('ready with no long-term money and little idle cash: start investing', () => {

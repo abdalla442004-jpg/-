@@ -5,7 +5,7 @@ import { TODAY, addR, addF, deepFreeze } from './_investFixtures.js';
 import { buildInvestmentPolicy } from '../../src/domain/policy.js';
 import { derive } from '../../src/domain/derive.js';
 import { INVEST_DEFAULTS, PROVENANCES } from '../../src/core/investDefaults.js';
-import { SOURCES, CLAIMS } from '../../src/core/sources.js';
+import { SOURCES, CLAIMS, sourceIdsForClaims, sourcesFor } from '../../src/core/sources.js';
 import { DEFAULT_SETTINGS, PROHIBITED_INSTRUMENTS, RISK_QUESTIONS } from '../../src/core/constants.js';
 import { findUnverifiedTerms, hasUnnegatedGuarantee } from './_investTerms.js';
 
@@ -23,14 +23,17 @@ function assertPolicy(p) {
     for (const key of s.settingsUsed) assert.ok(key in DEFAULT_SETTINGS, `${s.id}: ${key}`);
     for (const id of s.sourceIds) assert.ok(sourceIds.has(id), id);
     for (const id of s.claimIds) assert.ok(claimIds.has(id), id);
+    assert.deepEqual(s.sourceIds, sourceIdsForClaims(s.claimIds), s.id);
     assert.ok(s.lines.length > 0, s.id);
     for (const line of [s.title, ...s.lines]) {
       assert.equal(typeof line, 'string');
-      // the instruments section quotes PROHIBITED_INSTRUMENTS names, one of which says "بعائد ثابت مضمون"
-      if (s.id !== 'instruments') assert.equal(hasUnnegatedGuarantee(line), false, line);
+      assert.equal(hasUnnegatedGuarantee(line), false, line);
+      // a section names an outside body only when it cites that body's claim
+      assert.deepEqual(findUnverifiedTerms(line, sourcesFor(s.sourceIds)).map(String), [], `${s.id}: ${line}`);
+      // no scholars' positions without a verified page, and no default or plan credited to FINRA or Vanguard
+      assert.doesNotMatch(line, /رأيين|العلماء ليهم|FINRA|Vanguard/i, `${s.id}: ${line}`);
     }
   }
-  assert.deepEqual(findUnverifiedTerms(p.text, SOURCES).map(String), [], 'no outside body is named');
   // text: title line, then per section a blank line, its title and its lines prefixed "- "
   const expected = [p.text.split('\n')[0]];
   for (const s of p.sections) expected.push('', s.title, ...s.lines.map((l) => `- ${l}`));
@@ -134,4 +137,25 @@ test('purity: a deep-frozen state gives the same policy', () => {
   assert.equal(JSON.stringify(frozen), before);
   assert.ok(sectionOf(p, 'zakat').lines[1].includes('الأرباح الرأسمالية'));
   assertPolicy(p);
+});
+
+test('purification: the choice in the settings, and Mizan\'s method is simpler than AAOIFI SS 21\'s (cited)', () => {
+  const POLICY_ON = 'بنطهّر التوزيعات والأرباح الرأسمالية بنسبة التطهير (تطهير الأرباح الرأسمالية اختيارك)';
+  const POLICY_OFF = 'بنطهّر التوزيعات بنسبة التطهير، والأرباح الرأسمالية لأ (وتقدر تغيّر اختيارك من الإعدادات)';
+  for (const [purifyCapitalGains, expected] of [[true, POLICY_ON], [false, POLICY_OFF], [undefined, POLICY_OFF]]) {
+    const p = buildInvestmentPolicy(fixture({ today: TODAY, settings: { purifyCapitalGains } }).state, TODAY);
+    const z = sectionOf(p, 'zakat');
+    assert.equal(z.lines[1], expected);
+    assert.equal(z.lines[2], 'التطهير بنسبة من التوزيعات طريقة أبسط من طريقة المعيار الشرعي لأيوفي رقم 21، اللي بيحسب نصيب '
+      + 'السهم من الدخل المحرم للشركة ويضربه في عدد أسهمك في نهاية الفترة المالية، وزّعت الشركة أرباح أو لأ');
+    assert.deepEqual(z.claimIds, ['sharia:aaoifi-ss21-purification']);
+    assert.deepEqual(z.sourceIds, ['aaoifi-ss21']);
+    assert.equal(z.provenance, 'mizan_rule');
+    // the screen ratios are a Mizan default here: not credited to SS 21
+    assert.ok(z.lines[3].includes('افتراض من ميزان'), z.lines[3]);
+    for (const s of p.sections) if (s.id !== 'zakat') assert.deepEqual([s.claimIds, s.sourceIds], [[], []], s.id);
+    assertPolicy(p);
+  }
+  const arab = buildInvestmentPolicy(fixture({ today: TODAY, settings: { digits: 'arab' } }).state, TODAY);
+  assert.ok(sectionOf(arab, 'zakat').lines[2].includes('رقم ٢١'));
 });

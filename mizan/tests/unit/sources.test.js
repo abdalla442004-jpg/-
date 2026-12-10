@@ -3,7 +3,11 @@ import assert from 'node:assert/strict';
 import {
   SOURCE_KINDS, SOURCES, CLAIMS, sourceById, sourcesFor, claimById, sourceIdsForClaims, validateRegistry,
 } from '../../src/core/sources.js';
-import { ADVICE_CLAIMS, adviceCitations, claimsForAdvice } from '../../src/core/adviceSources.js';
+import {
+  ADVICE_CLAIMS, EXIT_CLAIMS_BY_CLASS, SINGLE_STOCK_CLAIMS, SCREEN_CONTEXT_CLAIMS, SCREEN_CONTEXT_NOTE, SCREEN_THRESHOLD_CLAIMS,
+  adviceCitations, claimsForAdvice, screenCitations,
+} from '../../src/core/adviceSources.js';
+import { ASSET_CLASSES, PROHIBITED_INSTRUMENTS, SHARIA_DISCLAIMER } from '../../src/core/constants.js';
 import { findUnverifiedTerms, hasUnnegatedGuarantee } from './_investTerms.js';
 
 const src = (over = {}) => ({
@@ -155,6 +159,128 @@ test('ADVICE_CLAIMS maps known advice rules to verified claims, frozen', () => {
   const c = adviceCitations('concentration:holding:h1');
   assert.deepEqual(c.claimIds, [...ADVICE_CLAIMS.concentration]);
   assert.deepEqual(c.sourceIds, sourceIdsForClaims(c.claimIds));
-  assert.deepEqual(adviceCitations('exit-noncompliant:h9').sourceIds, ['aaoifi-ss21']);
+  // exit-noncompliant cites by the holding's asset class: nothing without one
+  assert.deepEqual(adviceCitations('exit-noncompliant:h9'), { claimIds: [], sourceIds: [] });
+  assert.deepEqual(adviceCitations('exit-noncompliant:h9', { assetClass: 'stock' }).sourceIds, ['aaoifi-ss21']);
   assert.deepEqual(adviceCitations('nope'), { claimIds: [], sourceIds: [] });
+});
+
+test('SS 17: the quote carries clauses 5/2/13 to 5/2/16 (which sukuk may be traded), with their clause numbers and page', () => {
+  const c = claimById('sharia:aaoifi-ss17-sukuk-vs-bonds');
+  for (const n of ['5/2/13', '5/2/14', '5/2/15', '5/2/16']) assert.ok(c.quote.includes(` … ${n} `) || c.quote.includes(` ${n} `), n);
+  assert.ok(c.quote.includes(' … 5/2/13 It is permissible to trade in or redeem Istisna’a certificates'), 'joined with " … "');
+  assert.ok(c.quote.includes('trading in Istisna’a certificates is subject to rules of disposal of debts.'));
+  assert.ok(c.quote.includes('5/2/14 It is not permissible to trade in Salam certificates.'));
+  assert.ok(c.quote.includes('5/2/15 It is not permissible to trade in Murabahah certificates after delivery of the Murabahah '
+    + 'commodity to the buyer. However, trading of Murabahah certificates is permissible after purchasing the Murabahah '
+    + 'commodity and before selling it to the buyer.'));
+  assert.ok(c.quote.endsWith('5/2/16 It is permissible to trade in Mudarabah, Musharakah and investment agency certificates '
+    + 'after closing of subscription, allotment of the certificates and commencement of activity with respect to the assets '
+    + 'and usufructs.'));
+  assert.ok(c.quote.includes('5/2/2'), 'the earlier clauses stay');
+  assert.match(c.locator, /5\/2\/13 to 5\/2\/16 \(p\. 481\)$/);
+  // the sukuk condition that states these rules cites this claim
+  const i = ASSET_CLASSES.sukuk.conditions.findIndex((x) => x.includes('رقم 17'));
+  assert.ok(i >= 0);
+  assert.deepEqual(ASSET_CLASSES.sukuk.conditionClaimIds[i], ['sharia:aaoifi-ss17-sukuk-vs-bonds']);
+  assert.deepEqual(ASSET_CLASSES.sukuk.conditionSourceIds[i], ['aaoifi-ss17']);
+});
+
+test('exit-noncompliant cites by asset class: SS 21 screening, SS 21 bonds (and IIFA 178), IIFA 84; nothing otherwise', () => {
+  assert.ok(Object.isFrozen(EXIT_CLAIMS_BY_CLASS));
+  assert.equal(Object.prototype.hasOwnProperty.call(ADVICE_CLAIMS, 'exit-noncompliant'), false);
+  for (const [cls, ids] of Object.entries(EXIT_CLAIMS_BY_CLASS)) {
+    assert.ok(Object.prototype.hasOwnProperty.call(ASSET_CLASSES, cls), `unknown class ${cls}`);
+    assert.ok(Object.isFrozen(ids) && ids.length > 0, cls);
+    for (const id of ids) assert.ok(claimById(id), `${cls}: ${id}`);
+  }
+  const exit = (assetClass) => adviceCitations('exit-noncompliant:h1', { assetClass });
+  for (const cls of ['stock', 'equity_fund']) {
+    assert.deepEqual(exit(cls), { claimIds: ['sharia:aaoifi-ss21-screening-thresholds'], sourceIds: ['aaoifi-ss21'] }, cls);
+  }
+  assert.deepEqual(exit('sukuk'), {
+    claimIds: ['sharia:aaoifi-ss21-bonds-prohibited', 'sharia:iifa-178-sukuk'], sourceIds: ['aaoifi-ss21', 'iifa-178'],
+  });
+  assert.deepEqual(exit('money_market'), { claimIds: ['sharia:aaoifi-ss21-bonds-prohibited'], sourceIds: ['aaoifi-ss21'] });
+  for (const cls of ['gold', 'silver']) {
+    assert.deepEqual(exit(cls), { claimIds: ['sharia:iifa-84-gold-possession'], sourceIds: ['iifa-84'] }, cls);
+  }
+  // no verified page states a position on bank deposits or certificates (SPEC 15.0), and no single claim covers the rest
+  for (const cls of ['islamic_savings', 'islamic_deposit', 'foreign_currency', 'real_estate', 'business', 'other', 'nope',
+    'toString', undefined]) {
+    assert.deepEqual(exit(cls), { claimIds: [], sourceIds: [] }, String(cls));
+  }
+  assert.deepEqual(claimsForAdvice('exit-noncompliant:h1', 'stock'), [], 'the context is an object');
+  // a copy each time: callers cannot change the map
+  const a = claimsForAdvice('exit-noncompliant:h1', { assetClass: 'sukuk' });
+  a.push('x');
+  assert.equal(EXIT_CLAIMS_BY_CLASS.sukuk.length, 2);
+});
+
+test('concentration: an item about one stock adds the single-stock claim; holdings of other kinds and classes do not', () => {
+  const def = [...ADVICE_CLAIMS.concentration];
+  assert.deepEqual(def, ['portfolio:finra-concentration-risk-definition']);
+  assert.deepEqual([...SINGLE_STOCK_CLAIMS], ['portfolio:finra-single-stock-10pct']);
+  assert.ok(Object.isFrozen(SINGLE_STOCK_CLAIMS));
+  const stock = adviceCitations('concentration:holding:h1', { assetClass: 'stock' });
+  assert.deepEqual(stock.claimIds, [...def, 'portfolio:finra-single-stock-10pct']);
+  assert.deepEqual(stock.sourceIds, ['finra-concentration-risk', 'finra-company-stock']);
+  for (const [id, assetClass] of [['concentration:holding:h1', 'business'], ['concentration:holding:h1', undefined],
+    ['concentration:class:stock', 'stock'], ['concentration:class:gold', 'gold'], ['concentration:target:stock', 'stock']]) {
+    assert.deepEqual(claimsForAdvice(id, { assetClass }), def, `${id} ${assetClass}`);
+  }
+  // the claim is FINRA reporting what "some experts" recommend, not a FINRA limit
+  assert.match(claimById('portfolio:finra-single-stock-10pct').quote, /Some experts recommend/);
+});
+
+test('screen results: IIFA 63 and fatwa 3397 are context only, never behind the ratios, and the note says they set none', () => {
+  const r = screenCitations({ denominatorKind: 'marketCap', thresholds: { debtPct: 30, depositsPct: 30, impermissiblePct: 5 } });
+  assert.deepEqual(r.claimIds, ['sharia:aaoifi-ss21-screening-thresholds']);
+  assert.deepEqual(r.sourceIds, ['aaoifi-ss21']);
+  assert.deepEqual(r.contextClaimIds, ['sharia:iifa-63-default-prohibition-and-trading-bans', 'sharia:ifta-3397-bourse-shares']);
+  assert.deepEqual(r.contextSourceIds, ['iifa-63', 'ifta-fatwa-3397']);
+  assert.equal(r.contextNote, SCREEN_CONTEXT_NOTE);
+  const other = screenCitations({ denominatorKind: 'totalAssets', thresholds: { debtPct: 33, depositsPct: 33, impermissiblePct: 5 } });
+  assert.deepEqual([other.claimIds, other.sourceIds], [[], []]);
+  assert.deepEqual(other.contextSourceIds, ['iifa-63', 'ifta-fatwa-3397']);
+  assert.deepEqual(screenCitations(null).contextClaimIds, [...SCREEN_CONTEXT_CLAIMS]);
+  assert.ok(Object.isFrozen(SCREEN_CONTEXT_CLAIMS));
+  for (const id of SCREEN_CONTEXT_CLAIMS) {
+    assert.ok(claimById(id), id);
+    assert.ok(!SCREEN_THRESHOLD_CLAIMS.some((b) => b.claimId === id), `${id} never backs the ratios`);
+  }
+  // the note: both bodies, what each says, and that neither sets ratios (IIFA 63's footnote points to 77 and 87)
+  assert.match(SCREEN_CONTEXT_NOTE, /قرار مجمع الفقه الإسلامي الدولي 63 بيقول إن الأصل حرمة المساهمة/);
+  assert.match(SCREEN_CONTEXT_NOTE, /فتوى دار الإفتاء المصرية 3397 بتجيز/);
+  assert.match(SCREEN_CONTEXT_NOTE, /ما بيحددش نسب للفحص/);
+  assert.match(SCREEN_CONTEXT_NOTE, /77 و87 اللي ميزان ما راجعهمش/);
+  assert.deepEqual(findUnverifiedTerms(SCREEN_CONTEXT_NOTE, sourcesFor(r.contextSourceIds)).map(String), []);
+  assert.equal(hasUnnegatedGuarantee(SCREEN_CONTEXT_NOTE), false);
+});
+
+test('constants: each condition and prohibited instrument names a body only when it cites it, through verified claims', () => {
+  const checkLinks = (where, text, claimIds, sourceIds) => {
+    assert.ok(Object.isFrozen(claimIds) && Object.isFrozen(sourceIds), where);
+    for (const id of claimIds) assert.ok(claimById(id), `${where}: ${id}`);
+    assert.deepEqual(sourceIds, sourceIdsForClaims(claimIds), where);
+    assert.deepEqual(findUnverifiedTerms(text, sourcesFor(sourceIds)).map(String), [], `${where}: ${text}`);
+    if (claimIds.length) assert.ok(findUnverifiedTerms(text, []).length > 0, `${where} cites only where it names a body`);
+  };
+  for (const [key, cls] of Object.entries(ASSET_CLASSES)) {
+    assert.equal(cls.conditionClaimIds.length, cls.conditions.length, key);
+    assert.equal(cls.conditionSourceIds.length, cls.conditions.length, key);
+    assert.ok(Object.isFrozen(cls.conditionClaimIds) && Object.isFrozen(cls.conditionSourceIds), key);
+    cls.conditions.forEach((text, i) => checkLinks(`${key}[${i}]`, text, cls.conditionClaimIds[i], cls.conditionSourceIds[i]));
+    for (const text of [cls.label, cls.short, cls.desc, ...cls.examples]) {
+      assert.deepEqual(findUnverifiedTerms(text, []).map(String), [], `${key}: ${text}`);
+    }
+  }
+  for (const x of PROHIBITED_INSTRUMENTS) checkLinks(x.name, `${x.name} ${x.reason} ${x.alternative}`, x.claimIds, x.sourceIds);
+  // gold and currencies with deferred delivery: IIFA 84 and 63, and the three Dar al-Ifta fatwas it mentions, in order
+  const deferred = PROHIBITED_INSTRUMENTS.find((x) => x.name.startsWith('شراء الذهب أو العملات'));
+  assert.deepEqual(deferred.sourceIds, ['iifa-84', 'iifa-63', 'ifta-fatwa-820', 'ifta-fatwa-4001', 'ifta-fatwa-5018']);
+  // the disclaimer names only standards and resolutions the registry holds
+  for (const n of ['17', '21', '35']) assert.ok(sourceById(`aaoifi-ss${n}`), `SS ${n}`);
+  for (const n of ['28', '63', '84', '121', '178']) assert.ok(sourceById(`iifa-${n}`), `IIFA ${n}`);
+  assert.ok(SHARIA_DISCLAIMER.includes('(17 و21 و35)') && SHARIA_DISCLAIMER.includes('(28 و63 و84 و121 و178)'));
 });

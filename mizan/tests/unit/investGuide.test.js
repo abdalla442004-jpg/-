@@ -183,6 +183,8 @@ test('Sharia copy states differing views fairly and never turns an index or a pr
   assert.doesNotMatch(findTip('sharia-certificates').tip.body, /عقد تمويل|ربا|الأحوط/);
   assert.match(findTip('sharia-purify').tip.body, /ما اتكلمش عن تطهير الأرباح الرأسمالية/);
   assert.doesNotMatch(findTip('sharia-purify').tip.body, /رأيين/);
+  // Mizan's purification (a share of the distributions) is a simpler method than SS 21's (3/4/6/4)
+  assert.match(findTip('sharia-purify').tip.body, /ميزان بيحسب التطهير كنسبة من التوزيعات اللي تاخدها، ودي طريقة أبسط من طريقة معيار أيوفي/);
   // Dar al-Ifta 5075 is scoped to the contract in its question; the Sah programme is described as dated announcements
   assert.match(findTip('sharia-prohibited').tip.body, /اللي وردت في السؤال/);
   assert.match(findTip('saudi-options').tip.body, /أعلنت في 2024/);
