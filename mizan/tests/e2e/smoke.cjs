@@ -1,6 +1,7 @@
 // Smoke test: every route, mobile + desktop, light + dark, with demo data and with an empty state.
-// Usage: node tests/e2e/smoke.cjs [--built] [--claude] [--only <route>] [--quick]
+// Usage: node tests/e2e/smoke.cjs [--built [--min]] [--claude] [--only <route>] [--quick]
 //   --built   use a freshly built single-file bundle via file:// instead of dev.html over http
+//   --min     with --built: the bundle is built with --min (the smaller one meant for publishing)
 //   --claude  run in fake-Claude mode (tests/e2e/fakeClaude.js): db storage, the assistant route is visited too
 //   --only    visit a single route
 //   --quick   mobile + light only
@@ -62,7 +63,7 @@ async function checkRoute(page, hh, errors, ctx, route, shotName) {
 (async () => {
   let server = null;
   let url;
-  if (built) url = buildBundle();
+  if (built) url = buildBundle({ min: args.includes('--min') });
   else { server = await startServer(); url = server.url('/dev.html'); }
   const browser = await launch();
   const routes = only ? [only] : (claude ? CLAUDE_ROUTES : ROUTES);

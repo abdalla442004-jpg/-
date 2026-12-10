@@ -141,10 +141,10 @@ export function openModal({
   const backdrop = h('div.modal-backdrop', {
     onMouseDown: (e) => { if (e.target === backdrop && dismissable) dismiss(); },
   }, dialog);
-  // The fields as they were just before the user's first key or tap (later programmatic setup is part of the baseline).
+  // The fields as they were just before the user's first key, tap or typed input (dictation and some pastes only send
+  // beforeinput). Whatever the form sets up on its own before that is part of the baseline.
   const markBaseline = (e) => { if (e.isTrusted && baseline === null) baseline = formSnapshot(dialog); };
-  dialog.addEventListener('pointerdown', markBaseline, true);
-  dialog.addEventListener('keydown', markBaseline, true);
+  ['pointerdown', 'keydown', 'beforeinput'].forEach((type) => dialog.addEventListener(type, markBaseline, true));
 
   const entry = { close, dismiss, dialog, backdrop, dismissable };
   const content = typeof body === 'function' ? body(close) : body;

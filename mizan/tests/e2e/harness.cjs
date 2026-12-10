@@ -46,7 +46,8 @@
 //   fill(name, value)                       sets a form control by name / data-name: input, textarea, select (by value
 //                                           or label), checkbox (boolean), segmented/chips (clicks the option by text)
 //   submit()                                clicks the visible submit button (inside the open modal if any)
-//   modal() -> Locator for the top modal    closeModal() presses Escape and waits for it to go
+//   modal() -> Locator for the top modal    closeModal() presses Escape and waits for the top modal to go; when a
+//                                           changed form asks 'تتجاهل اللي كتبته؟' it answers 'تجاهل' (discard)
 //   expectText(text, { timeout })           wait until the page text contains text, else throw
 //   expectToast(text, { timeout })          wait for a .toast containing text
 //   mainText()                              innerText of main#main
@@ -100,12 +101,12 @@ async function startServer() {
   return handle;
 }
 
-/** buildBundle() -> file:// URL of a freshly built single-file index.html in a temp dir (repo is never written). */
-function buildBundle() {
+/** buildBundle({ min }) -> file:// URL of a freshly built single-file index.html in a temp dir (repo is never written). */
+function buildBundle({ min = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mizan-bundle-'));
   tmpDirs.push(dir);
   const out = path.join(dir, 'index.html');
-  execFileSync(process.execPath, [path.join(ROOT, 'scripts/build.mjs'), '--out', out], { cwd: ROOT, stdio: 'pipe' });
+  execFileSync(process.execPath, [path.join(ROOT, 'scripts/build.mjs'), '--out', out, ...(min ? ['--min'] : [])], { cwd: ROOT, stdio: 'pipe' });
   // The page references the manifest and icons relatively: copy them so file:// loads stay error free.
   fs.copyFileSync(path.join(ROOT, 'manifest.webmanifest'), path.join(dir, 'manifest.webmanifest'));
   fs.cpSync(path.join(ROOT, 'icons'), path.join(dir, 'icons'), { recursive: true });
@@ -233,9 +234,19 @@ function h(page, { shotsDir = SHOTS_DIR } = {}) {
     },
     modal() { return page.locator('.modal').last(); },
     async closeModal() {
-      if (!(await page.locator('.modal').count())) return;
+      const n = await page.locator('.modal').count();
+      if (!n) return;
       await page.keyboard.press('Escape');
-      await page.waitForSelector('.modal', { state: 'detached', timeout: 5000 });
+      // A modal whose fields were changed asks first ('تتجاهل اللي كتبته؟'): answer 'تجاهل' (discard).
+      const outcome = await page.waitForFunction((c) => {
+        const ask = Array.from(document.querySelectorAll('.modal-backdrop.is-open > .modal[role="alertdialog"]')).some((m) => m.textContent.includes('تتجاهل اللي كتبته؟'));
+        if (ask) return 'ask';
+        return document.querySelectorAll('.modal').length < c ? 'closed' : false;
+      }, n, { timeout: 5000 }).then((r) => r.jsonValue());
+      if (outcome === 'ask') {
+        await self.modal().getByRole('button', { name: 'تجاهل', exact: true }).click({ timeout: 5000 });
+        await page.waitForFunction((c) => document.querySelectorAll('.modal').length < c, n, { timeout: 5000 });
+      }
     },
     async expectText(text, { timeout = 8000 } = {}) {
       try {

@@ -450,12 +450,15 @@ function summaryCard(ctx, plan) {
   const s = plan.summary;
   return card({
     cls: 'plan-summary', tone: 'primary',
-    children: h('div.plan-summary-grid',
-      h('div', h('div.plan-sum-label', plan.mode === 'idle' ? 'اللي هنوزّعه' : 'المبلغ اللي هتوزّعه'), amountText(s.allocated, { tone: 'neutral', big: true, currency: base })),
-      h('div', h('div.plan-sum-label', 'ربح متوقع في الشهر'), amountText(safe(s.expectedMonthlyProfit), { tone: 'neutral', big: true, currency: base })),
-      h('div', h('div.plan-sum-label', 'ربح متوقع في السنة'), amountText(safe(s.expectedAnnualProfit), { tone: 'neutral', big: true, currency: base })),
-      h('div', h('div.plan-sum-label', 'متوسط العائد المتوقع'), h('span.plan-sum-pct', pct(s.blendedReturnPct, 1)))),
-  }, h('p.plan-sum-note', 'كل الأرقام دي متوقعة مش مضمونة: بتتغير مع أرباح الجهات الفعلية.'));
+    children: [
+      h('div.plan-summary-grid',
+        h('div', h('div.plan-sum-label', plan.mode === 'idle' ? 'اللي هنوزّعه' : 'المبلغ اللي هتوزّعه'), amountText(s.allocated, { tone: 'neutral', big: true, currency: base })),
+        h('div', h('div.plan-sum-label', 'ربح متوقع في الشهر'), amountText(safe(s.expectedMonthlyProfit), { tone: 'neutral', big: true, currency: base })),
+        h('div', h('div.plan-sum-label', 'ربح متوقع في السنة'), amountText(safe(s.expectedAnnualProfit), { tone: 'neutral', big: true, currency: base })),
+        h('div', h('div.plan-sum-label', 'متوسط العائد المتوقع'), h('span.plan-sum-pct', pct(s.blendedReturnPct, 1)))),
+      h('p.plan-sum-note', 'كل الأرقام دي متوقعة مش مضمونة: بتتغير مع أرباح الجهات الفعلية.'),
+    ],
+  });
 }
 
 function warningNode(ctx, w) {

@@ -488,7 +488,7 @@ function currencyCard(ctx) {
         if (foreign) {
           if (!r.ok) rateLabel = 'مفيش سعر صرف للعملة دي';
           else if (r.estimated) rateLabel = `سعر تقريبي: ${pair}`;
-          else rateLabel = `${pair}${r.date ? ` (${fmtDate(r.date, 'short')})` : ''}`;
+          else rateLabel = [pair, r.date ? [' ', h('span.dashboard-cur-date', `(${fmtDate(r.date, 'short')})`)] : null];
         }
         return h('li.dashboard-cur', { dataset: { currency: code } },
           h('div.dashboard-cur-main', h('strong', currencyName(code)), h('span.muted.small.dashboard-cur-rate', rateLabel)),

@@ -37,6 +37,12 @@ async function normalMode({ page, h, assert, errors }) {
     await page.waitForSelector('.modal', { state: 'detached', timeout: 5000 });
     assert.match(await page.title(), /· ميزان$/);
     assert.equal(await page.locator('.bottom-nav-item.is-active').count(), 1, 'the more button is active on a more route');
+    const outline = await page.evaluate(() => {
+      const hs = Array.from(document.querySelectorAll('main h1, main h2, main h3, main h4, main h5, main h6'));
+      return hs.filter((el, i) => el.matches('.card-title, .empty-title') && Number(el.tagName[1]) > (i ? Number(hs[i - 1].tagName[1]) : 1) + 1)
+        .map((el) => `${el.tagName} ${el.textContent.trim()}`);
+    });
+    assert.deepEqual(outline, [], `${id}: card and empty-state headings follow the page outline`);
   }
   // Back to the top: scroll position is reset on route change.
   await h.goto('dashboard');
@@ -91,6 +97,71 @@ async function normalMode({ page, h, assert, errors }) {
   assert.equal(st.meta.onboarded, true);
   await h.waitView('dashboard');
   await h.shot('shell-dashboard.png');
+
+  // Keyboard: the first Tab of a fresh page reaches the skip link (visible once focused); Enter moves focus to main.
+  await page.keyboard.press('Tab');
+  await h.settle(200); // it slides in
+  const skip = await page.evaluate(() => {
+    const a = document.activeElement;
+    const r = a.getBoundingClientRect();
+    return { cls: a.className, text: a.textContent, visible: r.top >= 0 && r.bottom <= innerHeight && r.width > 0 };
+  });
+  assert.deepEqual(skip, { cls: 'skip-link', text: 'الانتقال للمحتوى الرئيسي', visible: true });
+  await page.keyboard.press('Enter');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'main', 'the skip link moves focus to main');
+
+  // Arrow keys on tabs: the screen re-renders and the focus stays on the newly selected tab.
+  await h.goto('advice');
+  const selected = page.locator('.advice-tabs [role="tab"][aria-selected="true"]');
+  const firstTab = await selected.getAttribute('id');
+  await selected.focus();
+  await page.keyboard.press('ArrowLeft');
+  await h.settle(60);
+  const focusedTab = await page.evaluate(() => {
+    const a = document.activeElement;
+    return a && a.getAttribute('role') === 'tab' ? { selected: a.getAttribute('aria-selected'), label: a.textContent } : null;
+  });
+  assert.ok(focusedTab && focusedTab.selected === 'true', `focus follows the selected tab (${JSON.stringify(focusedTab)})`);
+  assert.notEqual(await selected.getAttribute('id'), firstTab, 'ArrowLeft selected another tab');
+  await page.keyboard.press('Home');
+  await h.settle(60);
+  assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-selected')), 'true');
+
+  // An opened section stays open when the screen re-renders (here: hiding amounts).
+  await h.goto('learn');
+  const second = page.locator('details.learn-section').nth(1);
+  await second.locator('summary').click();
+  await second.evaluate((d) => { d.dataset.before = '1'; });
+  await h.click('.app-topbar .eye-btn');
+  assert.equal(await page.locator('details[data-before]').count(), 0, 'the screen was rendered again');
+  assert.equal(await page.locator('details.learn-section').nth(1).evaluate((d) => d.open), true, 'the opened section is still open');
+  assert.equal(await page.locator('details.learn-section').nth(0).evaluate((d) => d.open), true, 'the first section keeps its state');
+  await h.click('.app-topbar .eye-btn');
+
+  // Esc on a changed form asks before discarding it ('كمّل' keeps it, 'تجاهل' closes it); an untouched form just closes.
+  await h.goto('dashboard');
+  await h.click('.fab');
+  await page.waitForSelector('.modal');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.modal', { state: 'detached', timeout: 5000 });
+  await h.click('.fab');
+  await page.waitForSelector('.modal');
+  const amount = page.locator('.modal [data-name="amount"] input, .modal input[name="amount"]').first();
+  await amount.click();
+  await page.keyboard.type('250');
+  await page.keyboard.press('Escape');
+  const ask = page.locator('.modal[role="alertdialog"]');
+  await ask.waitFor({ timeout: 5000 });
+  assert.match(await ask.innerText(), /تتجاهل اللي كتبته؟[\s\S]*المعلومات اللي دخلتها مش هتتحفظ/);
+  assert.ok(await ask.getAttribute('aria-describedby'), 'the question is described by its message');
+  await h.click('كمّل');
+  await ask.waitFor({ state: 'detached', timeout: 5000 });
+  assert.equal(await page.locator('.modal').count(), 1, 'the form stays open');
+  assert.match(await amount.inputValue(), /250|٢٥٠/);
+  await page.keyboard.press('Escape');
+  await ask.waitFor({ timeout: 5000 });
+  await h.click('تجاهل');
+  await page.waitForSelector('.modal', { state: 'detached', timeout: 5000 });
   assert.deepEqual(errors, []);
 }
 
@@ -130,8 +201,11 @@ async function claudeMode({ openApp, assert }) {
   await page.evaluate(() => window.__mizan.store.flush());
   const profile = await h.fake('get', dbPath(h, 'profile'));
   assert.equal(profile && profile.app, 'mizan', 'profile written to the db');
-  const accountsDoc = await h.fake('get', dbPath(h, 'accounts'));
-  assert.ok(accountsDoc.items.some((a) => a.name === 'حساب Claude'));
+  // Layout format 2: the profile names the data documents (lists/data/<id>) that hold each part.
+  const accountParts = Object.entries(profile.docs || {}).filter(([part]) => /^accounts(_\d+)?$/.test(part));
+  assert.ok(accountParts.length, `the profile lists the accounts documents (${Object.keys(profile.docs || {}).join(', ')})`);
+  const accountDocs = await Promise.all(accountParts.map(([, id]) => h.fake('get', dbPath(h, `lists/data/${id}`))));
+  assert.ok(accountDocs.some((d) => d && Array.isArray(d.items) && d.items.some((a) => a.name === 'حساب Claude')), 'account saved in the db');
   await page.reload({ waitUntil: 'load' });
   await page.waitForSelector('html[data-ready]', { state: 'attached' });
   try { await h.waitView('dashboard'); } catch (e) {
@@ -164,6 +238,22 @@ async function claudeMode({ openApp, assert }) {
   const top = await page.evaluate(() => document.querySelector('.toast-region').getBoundingClientRect().top);
   assert.ok(top < 120, `toast is at the top while a modal is open (top=${top})`);
   await h.closeModal();
+
+  // An icon that is not text (from Claude's inbox, an import, a hand-edited db) never becomes markup or crashes a screen.
+  const hostile = { style: 'animation: boot-spin 1ms 1', onanimationstart: 'window.__pwned = 1' };
+  await h.fake('queueInbox', { type: 'goal/add', payload: { goal: { name: 'هدف أيقونته كائن', targetAmount: 500000, currency: 'EGP', icon: hostile } } });
+  await h.fake('queueInbox', { type: 'goal/add', payload: { goal: { name: 'هدف أيقونته عقدة', targetAmount: 500000, currency: 'EGP', icon: { nodeType: 1 } } } });
+  await page.waitForFunction((prefix) => Object.entries(window.__fakeClaude.data)
+    .filter(([path]) => path.startsWith(prefix)).every(([, doc]) => doc.status !== 'pending'), dbPath(h, 'lists/inbox/'), { timeout: 10000 });
+  for (const route of ['goals', 'dashboard']) {
+    await h.goto(route);
+    await h.settle(150);
+    assert.equal(await page.locator('.view-error').count(), 0, `${route} still renders`);
+    const injected = await page.evaluate(() => Array.from(document.querySelectorAll('*'))
+      .filter((el) => Array.from(el.attributes).some((a) => /^on/i.test(a.name))).map((el) => el.outerHTML.slice(0, 120)));
+    assert.deepEqual(injected, [], `no inline event handler on ${route}`);
+    assert.equal(await page.evaluate(() => window.__pwned), undefined, 'no injected script ran');
+  }
 
   // The summary document gets written (debounced).
   await page.waitForFunction(() => window.__mizan.integration && window.__mizan.integration.summaryStatus().writes >= 0);
@@ -205,12 +295,35 @@ async function claudeMode({ openApp, assert }) {
   await app3.page.waitForSelector('.app-banner[data-banner="readonly"]', { state: 'detached', timeout: 8000 });
   await app3.context.close();
 
-  // No db capability: local storage plus the persistent "local only" banner.
+  // No db capability: the app says so and lets the user retry or knowingly keep the data in this browser only.
   const app4 = await openApp({ claude: true, features: { db: false } });
-  await app4.page.waitForSelector('.app-banner[data-banner="local"]');
-  assert.match(await app4.page.locator('.app-banner[data-banner="local"]').innerText(), /البيانات محفوظة على الجهاز ده بس/);
+  const p4 = app4.page;
+  await p4.waitForSelector('.boot-choice');
+  assert.match(await p4.locator('.boot-choice').innerText(), /مقدرناش نفتح بياناتك من حسابك في Claude/);
+  assert.equal(await p4.evaluate(() => document.activeElement && document.activeElement.id), 'boot-choice-title', 'focus on the title');
+  assert.equal(await p4.evaluate(() => typeof window.__mizan), 'undefined', 'the app waits for the choice');
+  await p4.evaluate(() => { document.querySelector('.boot-choice').dataset.before = '1'; });
+  await app4.h.click('جرّب تاني');
+  await p4.waitForSelector('.boot-choice:not([data-before])', { timeout: 8000 }); // still unavailable: asked again
+  await app4.h.shot('shell-claude-storage-choice.png');
+  await app4.h.click('كمّل على الجهاز ده بس');
+  await p4.waitForSelector('.app-banner[data-banner="local"]');
+  assert.match(await p4.locator('.app-banner[data-banner="local"]').innerText(), /البيانات محفوظة على الجهاز ده بس/);
   assert.equal(Object.keys(await app4.h.fake('dump', 'data/')).length, 0, 'nothing written to the db');
   await app4.context.close();
+
+  // Retry works once Claude grants the db: the data goes to the account, no banner.
+  const app5 = await openApp({ claude: true, features: { db: false } });
+  await app5.page.waitForSelector('.boot-choice');
+  await app5.h.fake('setFeature', 'db', true);
+  await app5.h.click('جرّب تاني');
+  await app5.h.waitView('onboarding');
+  assert.equal(await app5.page.locator('.app-banner').count(), 0, 'no banner with the db');
+  await app5.h.finishOnboarding();
+  await app5.page.evaluate(() => window.__mizan.store.flush());
+  const prof5 = await app5.h.fake('get', dbPath(app5.h, 'profile'));
+  assert.equal(prof5 && prof5.app, 'mizan', 'saved to the db after the retry');
+  await app5.context.close();
 }
 
 module.exports = {

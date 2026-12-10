@@ -30,7 +30,17 @@ export function card({ title, subtitle, icon: ic, actions, children, cls, tone, 
     ic ? h('span.card-icon', null, iconNode(ic, 20)) : null,
     h('div.card-titles', null, title ? h(`h${level}.card-title`, null, title) : null, subtitle ? h('p.card-subtitle', null, subtitle) : null),
     actions ? h('div.card-actions', null, actions) : null) : null;
-  return h('section.card', { class: [tone ? `card-${tone}` : '', flush ? 'card-flush' : '', cls] }, head, children);
+  const el = h('section.card', { class: [tone ? `card-${tone}` : '', flush ? 'card-flush' : '', cls] }, head, children);
+  if (title) nestEmptyTitles(el, level + 1);
+  return el;
+}
+
+/** An empty state inside a titled card sits one level below the card title (on its own it is a section of the page). */
+function nestEmptyTitles(root, level) {
+  root.querySelectorAll('.empty-title').forEach((t) => {
+    if (Number(t.tagName.slice(1)) >= level || level > 6) return;
+    t.replaceWith(h(`h${level}.empty-title`, null, ...Array.from(t.childNodes)));
+  });
 }
 
 export function statCard({ label, value, sub, icon: ic, tone = 'neutral', cls } = {}) {
@@ -61,9 +71,9 @@ export function sectionTitle(text, action) {
   return h('div.section-title', null, h('h2', null, text), action ? actionNode(action, 'ghost', 'sm') : null);
 }
 
-/** emptyState({ icon, title, message, action, headingLevel = 3 }) */
-export function emptyState({ icon: ic = 'sparkles', title, message, action, headingLevel = 3 } = {}) {
-  const level = Math.min(6, Math.max(2, Math.round(Number(headingLevel)) || 3));
+/** emptyState({ icon, title, message, action, headingLevel = 2 }): inside a titled card() it moves one level below the card title. */
+export function emptyState({ icon: ic = 'sparkles', title, message, action, headingLevel = 2 } = {}) {
+  const level = Math.min(6, Math.max(2, Math.round(Number(headingLevel)) || 2));
   return h('div.empty-state', null,
     h('div.empty-icon', null, iconNode(ic, 30)),
     title ? h(`h${level}.empty-title`, null, title) : null,
@@ -219,10 +229,15 @@ export function pageHeader({ title, subtitle, actions } = {}) {
     actions ? h('div.page-actions', null, actions) : null);
 }
 
-/** Stable key of a disclosure from its summary text (digits ignored), so the shell can keep it open across re-renders. */
+const plainText = (x) => {
+  if (isNode(x)) return x.textContent;
+  if (typeof x === 'string' || typeof x === 'number') return String(x);
+  return Array.isArray(x) ? x.map(plainText).join('') : '';
+};
+/** Stable key of a disclosure from its summary (text, node or array of both; digits ignored), so the shell can keep it
+ * open across re-renders. */
 export function detailsKey(summary) {
-  const text = isNode(summary) ? summary.textContent : (typeof summary === 'string' || typeof summary === 'number' ? String(summary) : '');
-  return text.replace(/[0-9٠-٩۰-۹]+([.,٫٬][0-9٠-٩۰-۹]+)*/g, '#').replace(/\s+/g, ' ').trim().slice(0, 80);
+  return plainText(summary).replace(/[0-9٠-٩۰-۹]+([.,٫٬][0-9٠-٩۰-۹]+)*/g, '#').replace(/\s+/g, ' ').trim().slice(0, 80);
 }
 
 /** details({ summary, children, open, cls, key }) -> <details>; key (default: the summary text) keeps it open across re-renders. */

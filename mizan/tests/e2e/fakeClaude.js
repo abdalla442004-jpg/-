@@ -17,7 +17,7 @@
 // Test control surface: window.__fakeClaude = { uid, data (live { path: body }), dump(prefix), get(path), set(path, body),
 //   remoteSet(path, body) / remoteDelete(path) (as if another device wrote: listeners are notified),
 //   queueInbox(action, { note, id, createdAt }) (adds a pending inbox doc for the app to apply), queueAnswer(a), queueTranscript(t),
-//   sampleCalls, downloads, writes, failNext(method, code, times = 1), setOffline(bool), clear() }.
+//   sampleCalls, downloads, writes, failNext(method, code, times = 1), setOffline(bool), setFeature(name, bool), clear() }.
 // A queued sample answer may be a string, an object/array (for .json), { error: { code } } or a function(prompt, opts).
 (() => {
   const opts = window.__FAKE_CLAUDE_OPTIONS__ || {};
@@ -257,6 +257,7 @@
     failNext: (method, code = 'unavailable', times = 1, match) => { state.fail.push({ method, code, times, match }); },
     failNextDownload: (code = 'download_failed') => { state.failDownload = code; },
     setOffline: (v) => { state.offline = !!v; },
+    setFeature: (name, on) => { if (Object.prototype.hasOwnProperty.call(features, name)) features[name] = !!on; },
     clear: () => { data = {}; save(); notify(); },
   };
 })();

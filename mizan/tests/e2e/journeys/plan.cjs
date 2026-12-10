@@ -63,7 +63,7 @@ async function minContrast(page, sel) {
 // symbol (or a grouped number like 12,345.67) that no ancestor blurs. `allow` lists selectors that may stay readable.
 async function readableAmounts(page, allow = []) {
   return page.evaluate((skip) => {
-    const amount = /[0-9٠-٩][⁦-⁩\s]*(ج\.م|ر\.س)|[0-9٠-٩]{1,3}([,٬][0-9٠-٩]{3})+/;
+    const amount = /[0-9\u0660-\u0669][\u2066-\u2069\s]*(ج\.م|ر\.س)|[0-9\u0660-\u0669]{1,3}([,\u066C][0-9\u0660-\u0669]{3})+/;
     const blurred = (el) => { for (let e = el; e; e = e.parentElement) if (getComputedStyle(e).filter.includes('blur')) return true; return false; };
     const out = [];
     const walker = document.createTreeWalker(document.querySelector('main#main'), NodeFilter.SHOW_TEXT);
@@ -188,6 +188,7 @@ async function demo({ page, h, assert }) {
   assert.ok(actions >= 2, 'demo plan has actions');
   await noBadText(page, assert, 'demo plan');
   await noOverflow(page, assert, 'demo plan');
+  assert.equal(await page.locator('.plan-summary .plan-sum-note').count(), 1, 'the summary card says its figures are expected, not guaranteed');
   const planObligations = await distinctLabels(page, assert, '.plan-row[data-row="obligations"] .plan-obl-label', 'demo plan');
   assert.ok(planObligations.some((t) => t.includes('بالريال')), `plan zakat lines name their currency: ${JSON.stringify(planObligations)}`);
   await h.shot('plan-demo.png');
