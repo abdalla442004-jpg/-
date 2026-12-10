@@ -1635,6 +1635,7 @@ body.modal-open .toast.is-out { transform: translateY(-8px) scale(0.98); }
 .zk-item-main { flex: 1; min-width: 0; }
 .zk-item-name { font-weight: 600; overflow-wrap: anywhere; }
 .zk-item-note { color: var(--muted); font-size: 0.75rem; line-height: 1.6; margin-block-start: 2px; }
+.zk-item-main .source-links { margin-block-start: 4px; }
 .zk-item-end { text-align: end; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex: none; max-width: 48%; }
 .zk-item-sub { color: var(--muted); font-size: 0.75rem; }
 .zk-summary { display: flex; flex-direction: column; padding-inline: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius); }
@@ -4594,6 +4595,20 @@ const SOURCES = Object.freeze([
     url: 'https://www.dar-alifta.org/ar/fatwa/details/22181/%d9%83%d9%8a%d9%81%d9%8a%d8%a9-%d8%ad%d8%b3%d8%a7%d8%a8-%d8%a7%d9%84%d8%b2%d9%83%d8%a7%d8%a9-%d8%b9%d9%84%d9%89-%d8%a7%d9%84%d9%85%d8%a7%d9%84-%d8%a7%d9%84%d9%85%d8%b3%d8%aa%d8%ab%d9%85%d8%b1-%d9%81%d9%8a-%d8%a7%d9%84%d8%a3%d8%b3%d9%87%d9%85',
   }),
   Object.freeze({
+    id: 'ifta-fatwa-8848', kind: 'sharia', lang: 'ar', publisher: 'دار الإفتاء المصرية',
+    name: 'دار الإفتاء المصرية: زكاة الذهب الذي تتخذه المرأة للزينة',
+    title: 'حكم زكاة الذهب الذي تتخذه المرأة للزينة',
+    number: '8848', year: 2025, checkedAt: '2026-12-10',
+    url: 'https://www.dar-alifta.org/ar/Fatwa/Details/22484/%D8%AD%D9%83%D9%85-%D8%B2%D9%83%D8%A7%D8%A9-%D8%A7%D9%84%D8%B0%D9%87%D8%A8-%D8%A7%D9%84%D8%B0%D9%8A-%D8%AA%D8%AA%D8%AE%D8%B0%D9%87-%D8%A7%D9%84%D9%85%D8%B1%D8%A3%D8%A9-%D9%84%D9%84%D8%B2%D9%8A%D9%86%D8%A9',
+  }),
+  Object.freeze({
+    id: 'ifta-fatwa-6851', kind: 'sharia', lang: 'ar', publisher: 'دار الإفتاء المصرية',
+    name: 'دار الإفتاء المصرية: وقت إخراج زكاة عروض التجارة لمن ينتظر زيادة الربح عند البيع',
+    title: 'وقت إخراج زكاة عروض التجارة لمن ينتظر زيادة الربح عند البيع',
+    number: '6851', year: 2021, checkedAt: '2026-12-10',
+    url: 'https://www.dar-alifta.org/ar/fatwa/details/17585/%D9%88%D9%82%D8%AA-%D8%A5%D8%AE%D8%B1%D8%A7%D8%AC-%D8%B2%D9%83%D8%A7%D8%A9-%D8%B9%D8%B1%D9%88%D8%B6-%D8%A7%D9%84%D8%AA%D8%AC%D8%A7%D8%B1%D8%A9-%D9%84%D9%85%D9%86-%D9%8A%D9%86%D8%AA%D8%B8%D8%B1-%D8%B2%D9%8A%D8%A7%D8%AF%D8%A9-%D8%A7%D9%84%D8%B1%D8%A8%D8%AD-%D8%B9%D9%86%D8%AF-%D8%A7%D9%84%D8%A8%D9%8A%D8%B9',
+  }),
+  Object.freeze({
     id: 'aaoifi-ss21', kind: 'sharia', lang: 'en', publisher: 'AAOIFI',
     name: 'أيوفي (هيئة المحاسبة والمراجعة للمؤسسات المالية الإسلامية): المعيار الشرعي للأوراق المالية (الأسهم والسندات)',
     title: 'Shari’ah Standard No. (21): Financial Paper (Shares and Bonds)',
@@ -4929,6 +4944,18 @@ const CLAIMS = Object.freeze([
     quote: 'فإن كانت في شركة تجارية أصالة، أو غير تجارية واشتراها المساهم متربصًا بها غلاء الأسعار ليبيعها، زُكيت حينئذ زكاة عروض التجارة، بحساب قيمتها السوقية في نهاية الحول، مع إضافة الأرباح إن وجدت، وخصم الديون إن كان ثمة ديون، ثم إخراج ربع العشر (2.5%)، وإن كانت الأسهم غير تجارية كالأسهم الخدمية والإنتاجية والصناعية ولم يشترها صاحبها بغرض التجارة فيها، فلا زكاة في أصل السهم، وإنما تجب الزكاة في ربحها فقط بنسبة ربع العشر، إذا بلغ الربح النصاب وحال عليه الحول من يوم قبض الربح.',
     locator: 'الجواب (فتوى رقم 8767)',
   }),
+  Object.freeze({
+    id: 'sharia:ifta-8848-jewelry-zakat', sourceId: 'ifta-fatwa-8848', checkedAt: '2026-12-10',
+    summary: 'دار الإفتاء المصرية: في الذهب والفضة اللي الست بتتخذه للزينة رأيين: الحنفية، ومعاهم قول للإمام الشافعي ورواية عن الإمام أحمد، بيوجبوا فيه الزكاة، وأبو حنيفة بيقول إن الحُلي اللي يبلغ النصاب فيه زكاة. وجمهور الفقهاء من المالكية والشافعية في الأظهر والحنابلة في ظاهر المذهب بيقولوا مفيش فيه زكاة. والمختار للفتوى عندها إن مفيش زكاة في حُلي الست اللي متاخد للزينة، ولو اتاخد للتجارة أو لمجرد الادخار أو للاستثمار ففيه زكاة لو بلغ النصاب. ميزان بيذكر الرأيين ومين بيقول بكل واحد، وافتراضيه إن الحُلي الشخصي مفيهوش زكاة، وتقدر تختار الرأي التاني من الإعدادات.',
+    quote: 'أما ما كان من الذهب والفضة وتتخذه المرأة للتزين والتجمل به، فقد تعددت كلمة الفقهاء بين موجِب للزكاة فيه وغير موجِب، وممن ذهب إلى وجوب الزكاة فيه: الحنفية، وقول للإمام الشافعي، ورواية عن الإمام أحمد … وقال أبو حنيفة: ليس من ذهب ولا فضة حلي ولا غيره يبلغ ما يجب فيه الزكاة إلا وجب فيه الزكاة … بينما ذهب جمهور الفقهاء من المالكية، والشافعية في الأظهر، والحنابلة في ظاهر المذهب، إلى عدم وجوب الزكاة فيه … المختار للفتوى هو: عدم وجوب الزكاة في حلي المرأة المتخذ بقصد الزينة … فإذا اتخذ الحلي من أجل التجارة أو محض الادخار أو الاستثمار وجبت فيه الزكاة إذا بلغ النصاب الشرعي',
+    locator: 'التفاصيل: «حكم زكاة الذهب والفضة الذي تتخذه المرأة للزينة» و«المختار للفتوى في حكم زكاة الذهب المتخذ للزينة» (فتوى رقم 8848)',
+  }),
+  Object.freeze({
+    id: 'sharia:ifta-6851-trade-goods-mutarabbis', sourceId: 'ifta-fatwa-6851', checkedAt: '2026-12-10',
+    summary: 'دار الإفتاء المصرية: التاجر المتربّص هو اللي بيشتري السلعة ويحبسها عن البيع لحد ما السوق يعلى، والعلماء اختلفوا فيه: الجمهور من الحنفية والشافعية والحنابلة شايفين إن عليه الزكاة كل سنة بقيمتها حتى لو ما اتباعتش (وده قول بعض المالكية كمان)، والمالكية شايفين إن مفيش عليه زكاة إلا بعد البيع، ولما يبيع يزكّي عن سنة واحدة بس ولو فضلت عنده أكتر من سنة. والدار اختارت للفتوى رأي المالكية في الفتوى دي، وكانت عن أسهم بيشتريها صاحبها ويستنى سعرها يعلى. ده مختلف عن قاعدة ميزان: ميزان ماشي على رأي الجمهور وبيحسب زكاة العقار المشترى للتجارة كل حول بقيمته السوقية. وكمان فتواها 8767 بتقول إن السهم اللي اشتراه صاحبه مستني غلاء سعره عشان يبيعه بيتزكّى زكاة عروض التجارة بقيمته السوقية في نهاية الحول.',
+    quote: 'يقول السائل: أنا رجل أضارب في أسهم بعض الشركات من خلال البورصة، وربما أشتري الأسهم وأنتظر فترة طويلة حتى يرتفع سعر الأسهم ثم أبيعها … الصورة المسئول عنها تُعْرَف في مصطلح الفقهاء بـ"التَّربُّص"، ويُقْصَد به: شراء السلعة ثم حبسها عن البيع انتظارًا لارتفاع السوق … إلا أنهم اختلفوا في هذا النوع من التجارة الذي لا يحصل النماء فيها إلَّا بمرور السنين، وهو ما يعرف بـ"التاجر المتربِّص". … فيرى الجمهور من الحنفية والشافعية والحنابلة: أنه يجب على هذا التاجر مع مرور كلّ حول إخراج زكاته –أي: زكاة العروض- ما دامت السِّلَع في ملكه وقد تملَّكها بنية التجارة، ولو أقامت عنده سنين، فلم يفرق الجمهور بين التاجر المدير والمحتكر، فمتى مَلَك التاجر السلعة وكان في نيته بيعها؛ فعليه الزكاة لكل سنة بقيمتها، وإن لم تُبَع بالفعل، وهذا قول بعض المالكية أيضًا. … بينما يرى المالكية أَنَّ التاجر الـمُتربِّص لا زكاة عليه في عروضه إلَّا بعد البيع، فإذا باعها زَكَّاها لسنة واحدة، ولو مكثت عنده أكثر من سنة … الذي نختاره للفتوى هو قول المالكية؛ فهو أقرب إلى قواعد الشريعة',
+    locator: 'السؤال، والتفاصيل: «وقت إخراج زكاة عروض التجارة لمن ينتظر زيادة الربح عند البيع» و«المختار للفتوى في هذه المسألة» (فتوى رقم 6851)',
+  }),
 ]);
 
 const ID_RE = /^[a-z0-9]+(?:[:-][a-z0-9]+)*$/;
@@ -5038,18 +5065,25 @@ const ZAKAT_RATE_HIJRI = 2.5; // % per Hijri (lunar) year
 const ZAKAT_RATE_GREGORIAN = 2.577; // % per Gregorian year (2.5 x 365.25 / 354.37)
 
 /**
- * Personal jewelry: the user picks a school's view (SPEC §11); Mizan's default is exempt (settings.zakatJewelry).
- * Each note gives the school and its view and nothing more: no verified page ranks the two, so neither is called the
- * cautious or the stronger one.
+ * Personal jewelry: the user picks a view (SPEC §11); Mizan's default is exempt (settings.zakatJewelry). Dar al-Ifta
+ * fatwa 8848 names who holds each view (claim sharia:ifta-8848-jewelry-zakat), so each note gives the holders and the
+ * view as the fatwa states them, and nothing more, and cites it (claimIds, sourceIds). The fatwa's own choice is
+ * stated on the learn screen; the notes call neither view the cautious or the stronger one.
  */
+const ZAKAT_JEWELRY_CLAIMS = Object.freeze(['sharia:ifta-8848-jewelry-zakat']);
+const ZAKAT_JEWELRY_SOURCES = Object.freeze(sourceIdsForClaims(ZAKAT_JEWELRY_CLAIMS));
 const ZAKAT_JEWELRY_OPTIONS = {
   exempt: {
     label: 'لا زكاة في الحُلي المستعمل',
-    note: 'رأي جمهور الفقهاء (المالكية والشافعية والحنابلة): الحُلي المعدّ للاستعمال المعتاد لا زكاة فيه.',
+    note: 'رأي جمهور الفقهاء (المالكية، والشافعية في الأظهر، والحنابلة في ظاهر المذهب): لا زكاة في حُلي المرأة من الذهب والفضة الذي تتخذه للزينة.',
+    claimIds: ZAKAT_JEWELRY_CLAIMS,
+    sourceIds: ZAKAT_JEWELRY_SOURCES,
   },
   zakatable: {
     label: 'الحُلي فيه زكاة',
-    note: 'رأي الحنفية: تجب الزكاة في الحُلي إذا بلغ النصاب.',
+    note: 'رأي الحنفية، وقول للإمام الشافعي ورواية عن الإمام أحمد: تجب الزكاة في حُلي المرأة من الذهب والفضة إذا بلغ النصاب.',
+    claimIds: ZAKAT_JEWELRY_CLAIMS,
+    sourceIds: ZAKAT_JEWELRY_SOURCES,
   },
 };
 
@@ -5585,7 +5619,7 @@ const DEFAULT_SETTINGS = {
   backupReminderDays: 14,
   lastBackupAt: null, // ISO timestamp
 };
-return { APP_NAME, APP_TAGLINE, APP_VERSION, SCHEMA_VERSION, CURRENCY, NISAB_GOLD_GRAMS, NISAB_SILVER_GRAMS, ZAKAT_RATE_HIJRI, ZAKAT_RATE_GREGORIAN, ZAKAT_JEWELRY_OPTIONS, ACCOUNT_TYPES, TX_TYPES, DEBT_DIRECTIONS, DEBT_KINDS, RECURRING_FREQUENCIES, DEFAULT_CATEGORIES, FALLBACK_CATEGORY, UNITS, PRICE_SOURCES, LIQUIDITY_LEVELS, SHARIA_STATUS, BUCKETS, ASSET_CLASSES, DEFAULT_EXPECTED_RETURNS, EMERGENCY_ALLOCATION, HORIZONS, RISK_PROFILES, RISK_QUESTIONS, RISK_THRESHOLDS, PROHIBITED_INSTRUMENTS, SHARIA_DISCLAIMER, EGYPT_IFTA_NOTE, INDICATIVE_METAL_PRICES, DEFAULT_SETTINGS };
+return { APP_NAME, APP_TAGLINE, APP_VERSION, SCHEMA_VERSION, CURRENCY, NISAB_GOLD_GRAMS, NISAB_SILVER_GRAMS, ZAKAT_RATE_HIJRI, ZAKAT_RATE_GREGORIAN, ZAKAT_JEWELRY_CLAIMS, ZAKAT_JEWELRY_OPTIONS, ACCOUNT_TYPES, TX_TYPES, DEBT_DIRECTIONS, DEBT_KINDS, RECURRING_FREQUENCIES, DEFAULT_CATEGORIES, FALLBACK_CATEGORY, UNITS, PRICE_SOURCES, LIQUIDITY_LEVELS, SHARIA_STATUS, BUCKETS, ASSET_CLASSES, DEFAULT_EXPECTED_RETURNS, EMERGENCY_ALLOCATION, HORIZONS, RISK_PROFILES, RISK_QUESTIONS, RISK_THRESHOLDS, PROHIBITED_INSTRUMENTS, SHARIA_DISCLAIMER, EGYPT_IFTA_NOTE, INDICATIVE_METAL_PRICES, DEFAULT_SETTINGS };
 })();
 // ---- src/core/schema.js
 __m["src/core/schema.js"] = (function () {
@@ -10121,7 +10155,7 @@ __m["src/domain/zakat.js"] = (function () {
 // its value on that date, so it is credited at the same value). A saved hawl (zakat record) keeps the currency it
 // was made in (record.currency) and its per-currency dues (record.dueByCurrency; older records owe their whole due
 // in record.currency).
-const { ASSET_CLASSES, NISAB_GOLD_GRAMS, NISAB_SILVER_GRAMS, ZAKAT_RATE_HIJRI, ZAKAT_RATE_GREGORIAN, ZAKAT_JEWELRY_OPTIONS } = __m["src/core/constants.js"];
+const { ASSET_CLASSES, NISAB_GOLD_GRAMS, NISAB_SILVER_GRAMS, ZAKAT_RATE_HIJRI, ZAKAT_RATE_GREGORIAN, ZAKAT_JEWELRY_OPTIONS, ZAKAT_JEWELRY_CLAIMS } = __m["src/core/constants.js"];
 const { CURRENCIES, CURRENCY_CODES, FX_PIVOT, FX_STALE_DAYS } = __m["src/core/currencies.js"];
 const { baseCurrency, convert, convertPrice, itemCurrency, metalPricesCurrency, rateFor, toBase } = __m["src/core/fx.js"];
 const { allocateProportional, formatNumber, roundMinor, percentOf } = __m["src/core/money.js"];
@@ -10146,17 +10180,26 @@ const joinNotes = (...notes) => notes.filter(Boolean).join(' ');
 // ---------------------------------------------------------------------------
 // Arabic notes and messages
 // ---------------------------------------------------------------------------
+// Mizan's own rule, naming no school: fatwa 8848 speaks of a woman's jewelry worn for adornment, while Mizan applies the
+// user's jewelry setting to every gold or silver holding marked as personal-use jewelry (SPEC §11)
+const JEWELRY_SCOPE = 'وميزان يطبّق اختيارك على كل ذهب أو فضة علّمته حُليًّا للاستعمال الشخصي.';
 const NOTE = {
   negativeBalance: 'رصيد بالسالب (سحب على المكشوف أو بطاقة ائتمان): دين مستحق الآن فيُخصم من الوعاء.',
   negativeBalanceKept: 'الرصيد بالسالب دين عليك؛ لا يُخصم لأنك اخترت عدم خصم الديون من الإعدادات.',
   archivedAccount: 'حساب مؤرشف لكن ما زال فيه رصيد، فيدخل في الزكاة.',
   prepaid: 'يشمل زكاة دفعتها مقدمًا عن هذا الحول، لأن الزكاة المعجَّلة تُحسب ضمن مالك عند تمام الحول.',
-  jewelryExempt: `حُلي للاستعمال الشخصي: ${ZAKAT_JEWELRY_OPTIONS.exempt.note} أما الحنفية فيوجبون فيه الزكاة، ويمكنك اختيار رأيهم من الإعدادات.`,
-  jewelryZakatable: `حُلي للاستعمال الشخصي محسوب حسب اختيارك: ${ZAKAT_JEWELRY_OPTIONS.zakatable.note} أما جمهور الفقهاء فلا يوجبون الزكاة في الحُلي المعدّ للاستعمال.`,
+  // both views with their holders, as fatwa 8848 names them (ZAKAT_JEWELRY_CLAIMS): jewelry items cite it. Then the
+  // scope of the setting, labelled as Mizan's (JEWELRY_SCOPE)
+  jewelryExempt: `حُلي للاستعمال الشخصي: ${ZAKAT_JEWELRY_OPTIONS.exempt.note} و${ZAKAT_JEWELRY_OPTIONS.zakatable.note} ويمكنك اختيار الرأي الثاني من الإعدادات. ${JEWELRY_SCOPE}`,
+  jewelryZakatable: `حُلي للاستعمال الشخصي محسوب حسب اختيارك: ${ZAKAT_JEWELRY_OPTIONS.zakatable.note} و${ZAKAT_JEWELRY_OPTIONS.exempt.note} ${JEWELRY_SCOPE}`,
   gold: 'ذهب للادخار أو الاستثمار: يُزكّى بقيمته السوقية.',
   silver: 'فضة للادخار أو الاستثمار: تُزكّى بقيمتها السوقية.',
   realEstate: 'عقار للسكن أو للإيجار (لم تشتره بنية التجارة): لا زكاة في قيمته، والزكاة في الإيجار المدخر فقط وهو محسوب ضمن أرصدة حساباتك. أما لو اشتريته بنية إعادة بيعه والربح منه فهو من عروض التجارة: اجعل نسبة الزكاة 100% حتى لو لم تعرضه للبيع بعد.',
-  realEstateForSale: 'عقار اشتريته بنية التجارة (لإعادة بيعه والربح منه) فهو من عروض التجارة: يُزكّى بقيمته السوقية كل حول عند جمهور الفقهاء، وعند المالكية من يشتري وينتظر ارتفاع السعر يزكّيه عند بيعه عن سنة واحدة.',
+  // the two views on a trader who waits for the price to rise, as fatwa 6851 names them, the fatwa's own choice and
+  // what it answered (shares held for a rise), then fatwa 8767 (shares bought to be sold when their price rises: trade
+  // goods at market value at the end of the hawl), and the yearly zakat Mizan keeps with its reason
+  // (ZAKAT_TRADE_GOODS_CLAIMS; SPEC §11, §15.0)
+  realEstateForSale: 'عقار اشتريته بنية التجارة (لإعادة بيعه والربح منه) فهو من عروض التجارة. وفيمن يشتري ثم ينتظر ارتفاع السعر ليبيع رأيان: يرى الجمهور من الحنفية والشافعية والحنابلة أن عليه الزكاة لكل سنة بقيمته وإن لم يُبَع، ويرى المالكية أنه لا زكاة عليه إلا بعد البيع، فإذا باعه زكّاه لسنة واحدة ولو مكث عنده أكثر من سنة، واختارت دار الإفتاء المصرية رأي المالكية في فتواها 6851 (2021) عن أسهم يشتريها صاحبها وينتظر ارتفاع سعرها، أما فتواها 8767 (2025) فتُزكّي السهم الذي اشتراه صاحبه متربصًا بغلاء سعره ليبيعه زكاة عروض التجارة بقيمته السوقية في نهاية الحول. وميزان يأخذ برأي الجمهور، وهو ما يوافق فتوى 8767، فيحسب زكاته كل حول بقيمته السوقية، فاسأل عالمًا تثق فيه.',
   business: 'حصة في مشروع: الزكاة على نصيبك من أمواله الزكوية فقط (النقد والبضاعة بسعر السوق والديون المرجوة، ناقص ديونه المستحقة قريبًا)، ولا زكاة في المعدات والمباني والأثاث والسيارات. حدّد نسبة الزكاة بنسبة هذه الأموال من قيمة حصتك، ولو المشروع بيخرج الزكاة عن الشركاء فاجعلها 0%.',
   shares: 'أسهم أو صندوق: لو اشتريتها للمتاجرة (لتبيعها قريبًا) فالزكاة على قيمتها السوقية كاملة. ولو للاقتناء طويل الأجل ففيها رأيان: معيار أيوفي للزكاة (35) وقرار مجمع الفقه الإسلامي الدولي 121 (13/3) يوجبان الزكاة على ما يقابل أسهمك من الأموال الزكوية للشركة (النقد والبضاعة والديون المرجوة)، فإن لم تكن لها أموال زكوية فالزكاة في الريع فقط. وترى دار الإفتاء المصرية (فتوى 8767) أن أسهم الشركة غير التجارية (الخدمية والإنتاجية والصناعية) التي لم تشترها للتجارة لا زكاة في أصلها، وإنما الزكاة ربع العشر في ربحها إذا بلغ النصاب وحال عليه الحول من يوم قبضه، أما أسهم الشركة التجارية فتُزكّى زكاة عروض التجارة بقيمتها السوقية. عدّل النسبة حسب الرأي الذي تتبعه (على رأي دار الإفتاء اجعلها 0% في أسهم الشركة غير التجارية، والأرباح التي قبضتها تُزكّى مع أموالك)، و100% هنا احتياط من ميزان. ولو الشركة أو الصندوق يُخرج الزكاة عنك (قرار المجمع 28 (4/3)) فاجعلها 0% حتى لا تُزكّي مرتين.',
   zeroPct: 'نسبة الزكاة المحددة لهذا الاستثمار 0%، فلا يدخل في وعاء الزكاة. راجع النسبة لو تغيّر الغرض منه.',
@@ -10182,6 +10225,25 @@ const ZAKAT_SHARES_CLAIMS = Object.freeze([
   'sharia:ifta-8767-zakah-shares',
   'sharia:iifa-28-zakah-shares',
 ]);
+
+/**
+ * The registry claims behind NOTE.realEstateForSale (SPEC §11): Dar al-Ifta fatwa 6851 (2021) names who holds each view
+ * on a trader who buys and waits for the price to rise (zakat every year at its value; or none until the sale, then for
+ * one year) and chooses the second, in answer to a question on shares held for a rise; its fatwa 8767 (2025) zakats a
+ * share bought to be sold when its price rises as trade goods at market value at the end of the hawl, which agrees with
+ * the yearly zakat Mizan keeps. Real estate counted in full as trade goods carries both.
+ */
+const ZAKAT_TRADE_GOODS_CLAIMS = Object.freeze([
+  'sharia:ifta-6851-trade-goods-mutarabbis',
+  'sharia:ifta-8767-zakah-shares',
+]);
+
+/** Notes that name who holds a view, and the claims they cite (SPEC §15.0). Shares cite ZAKAT_SHARES_CLAIMS. */
+const NOTE_CLAIMS = Object.freeze({
+  jewelryExempt: ZAKAT_JEWELRY_CLAIMS,
+  jewelryZakatable: ZAKAT_JEWELRY_CLAIMS,
+  realEstateForSale: ZAKAT_TRADE_GOODS_CLAIMS,
+});
 
 /** "n days" after أكثر من (يوم، يومين، 3 إلى 10 أيام، 11 يومًا فأكثر), in the user's digits. */
 const daysPhrase = (n, digits) => {
@@ -10589,24 +10651,29 @@ function holdingLabel(holding, assetClass) {
   return `${name} (${cls.short})`;
 }
 
-function holdingNote(assetClass, pct, jewelry, jewelryZakatable, priceKnown) {
-  let note;
-  if (jewelry) note = jewelryZakatable ? NOTE.jewelryZakatable : NOTE.jewelryExempt;
-  else if (assetClass === 'business') note = NOTE.business;
-  else if (pct <= 0) note = assetClass === 'real_estate' ? NOTE.realEstate : NOTE.zeroPct;
-  else if (pct < 100) note = NOTE.partialPct;
-  else if (assetClass === 'real_estate') note = NOTE.realEstateForSale;
-  else if (assetClass === 'gold') note = NOTE.gold;
-  else if (assetClass === 'silver') note = NOTE.silver;
-  else if (assetClass === 'stock' || assetClass === 'equity_fund') note = NOTE.shares;
-  return joinNotes(note, priceKnown ? '' : NOTE.noPrice);
+/** The NOTE key of a holding's own note, or null when it has none. */
+function holdingNoteKey(assetClass, pct, jewelry, jewelryZakatable) {
+  if (jewelry) return jewelryZakatable ? 'jewelryZakatable' : 'jewelryExempt';
+  if (assetClass === 'business') return 'business';
+  if (pct <= 0) return assetClass === 'real_estate' ? 'realEstate' : 'zeroPct';
+  if (pct < 100) return 'partialPct';
+  if (assetClass === 'real_estate') return 'realEstateForSale';
+  if (assetClass === 'gold') return 'gold';
+  if (assetClass === 'silver') return 'silver';
+  if (assetClass === 'stock' || assetClass === 'equity_fund') return 'shares';
+  return null;
+}
+
+function holdingNote(key, priceKnown) {
+  return joinNotes(key ? NOTE[key] : '', priceKnown ? '' : NOTE.noPrice);
 }
 
 /**
  * Held investments at market value x zakatablePct. Personal-use gold/silver jewelry counts only
  * when settings.zakatJewelry === 'zakatable'. Items with 0% stay listed (zakatable 0) with a note.
  * `value` is in the holding currency (the position on `at`); the zakatable share is taken of the base value (at the
- * rate of `date`). Stocks and equity funds carry the registry claims behind their note (claimIds, sourceIds).
+ * rate of `date`). Stocks and equity funds carry the registry claims behind their note (claimIds, sourceIds), and so do
+ * the notes that name who holds a view (personal jewelry, real estate counted as trade goods: NOTE_CLAIMS).
  */
 function holdingItems(state, date, settings, at = date) {
   const positions = holdingPositions(state, at);
@@ -10624,6 +10691,8 @@ function holdingItems(state, date, settings, at = date) {
     // Stock rule: the market value on the valuation date, at that date's rate.
     const valueBase = toBase(pos.value, currency, settings, date);
     const shares = assetClass === 'stock' || assetClass === 'equity_fund';
+    const noteKey = holdingNoteKey(assetClass, pct, jewelry, jewelryZakatable);
+    const claims = shares ? ZAKAT_SHARES_CLAIMS : (noteKey && own(NOTE_CLAIMS, noteKey) ? NOTE_CLAIMS[noteKey] : null);
     items.push({
       kind: 'holding',
       id: holding.id,
@@ -10633,8 +10702,8 @@ function holdingItems(state, date, settings, at = date) {
       valueBase,
       pct,
       zakatable: percentOf(valueBase, pct),
-      note: holdingNote(assetClass, pct, jewelry, jewelryZakatable, pos.price != null),
-      ...(shares ? { claimIds: [...ZAKAT_SHARES_CLAIMS], sourceIds: sourceIdsForClaims(ZAKAT_SHARES_CLAIMS) } : {}),
+      note: holdingNote(noteKey, pos.price != null),
+      ...(claims ? { claimIds: [...claims], sourceIds: sourceIdsForClaims(claims) } : {}),
     });
   }
   return items;
@@ -11033,8 +11102,9 @@ function zakatWarnings(settings, nisab, hawl, aboveNisab, asOf, fx = { estimated
     if (hawl.status === 'due') message = 'صافي أموالك الزكوية في موعد الحول كان أقل من النصاب: لا زكاة عليك عن هذا الحول.';
     else if (hawl.status === 'not_set') message = 'صافي أموالك الزكوية أقل من النصاب حاليًا: لا زكاة عليك الآن، ويبدأ حولك من اليوم الذي تبلغ فيه أموالك النصاب.';
     else {
-      // The continuity of the hawl is disputed: say which view is applied and what the majority hold.
-      message = 'صافي أموالك الزكوية أقل من النصاب حاليًا. ميزان يأخذ برأي الحنفية: العبرة ببلوغ النصاب في أول الحول وآخره، فلا زكاة عليك إن بقيت أموالك أقل من النصاب في موعد الحول. وعند جمهور الفقهاء ينقطع الحول متى نقص المال عن النصاب، ويبدأ حول جديد من يوم بلوغه النصاب مرة أخرى؛ فإن أخذت برأيهم فعدّل تاريخ بداية الحول.';
+      // The continuity of the hawl is disputed and no verified page names who holds which view (src/core/sources.js):
+      // give both views without their holders, and say which one Mizan applies (SPEC §6.2, §15.0).
+      message = 'صافي أموالك الزكوية أقل من النصاب حاليًا. وفي نقص المال عن النصاب أثناء الحول رأيان معروفان عند العلماء: الأول أن العبرة ببلوغ النصاب في أول الحول وآخره، فلا ينقطع الحول بنقص المال في أثنائه. والثاني أن الحول ينقطع متى نقص المال عن النصاب، ويبدأ حول جديد من يوم بلوغه النصاب مرة أخرى. وميزان يأخذ بالرأي الأول، فلا زكاة عليك إن بقيت أموالك أقل من النصاب في موعد الحول؛ فإن أخذت بالرأي الثاني فعدّل تاريخ بداية الحول.';
     }
     warnings.push({ code: 'below_nisab', message });
   }
@@ -11181,7 +11251,7 @@ function suggestHawlStart(state, asOf) {
   }
   return zakatBase(state, asOf, null).totals.net >= nisab.value ? asOf : null;
 }
-return { ZAKAT_SHARES_CLAIMS, nisabInfo, zakatRate, hawlInfo, zakatPaidFor, computeZakat, buildZakatRecord, suggestHawlStart };
+return { ZAKAT_SHARES_CLAIMS, ZAKAT_TRADE_GOODS_CLAIMS, nisabInfo, zakatRate, hawlInfo, zakatPaidFor, computeZakat, buildZakatRecord, suggestHawlStart };
 })();
 // ---- src/domain/portfolio.js
 __m["src/domain/portfolio.js"] = (function () {
@@ -23187,8 +23257,11 @@ function itemRow(it, base) {
   else if (partial) subs.push(h('span', `${pct(it.pct, 0)} من `, sens(money(it.value))));
   else if (it.kind === 'deduction' && it.pct < 100 && it.pct > 0) subs.push(h('span', `${pct(it.pct, 0)} فقط بيتخصم من `, sens(money(it.value))));
   if (foreign && partial) subs.push(h('span', ` (${pct(it.pct, 0)} بس بيدخل)`));
+  // an item that cites verified claims (shares; personal jewelry and trade real estate, whose notes name who holds each
+  // view) links their sources under its note (SPEC §15.0)
+  const links = it.note && it.sourceIds && it.sourceIds.length ? sourceLinks(sourcesFor(it.sourceIds), { compact: true }) : null;
   return h('div.zk-item', { dataset: { kind: it.kind } },
-    h('div.zk-item-main', h('div.zk-item-name', it.label), it.note ? h('div.zk-item-note', it.note) : null),
+    h('div.zk-item-main', h('div.zk-item-name', it.label), it.note ? h('div.zk-item-note', it.note) : null, links),
     h('div.zk-item-end', amountText(it.zakatable, { currency: base, tone: it.kind === 'deduction' && it.zakatable < 0 ? 'out' : 'neutral' }),
       subs.length ? h('div.zk-item-sub', subs) : null));
 }
@@ -24736,7 +24809,7 @@ const REFS = Object.freeze({
   invest: ['aaoifi-ss17', 'aaoifi-ss21', 'iifa-63', 'iifa-84', 'iifa-178', 'ifta-fatwa-3397', 'ifta-fatwa-5075',
     'ifta-fatwa-820', 'ifta-fatwa-4001', 'ifta-fatwa-5018'],
   prohibited: ['aaoifi-ss21', 'iifa-63', 'iifa-84', 'iifa-178', 'ifta-fatwa-5075', 'ifta-fatwa-820', 'ifta-fatwa-4001', 'ifta-fatwa-5018'],
-  zakat: ['aaoifi-ss35', 'iifa-28', 'iifa-121', 'ifta-fatwa-8767'],
+  zakat: ['aaoifi-ss35', 'iifa-28', 'iifa-121', 'ifta-fatwa-8767', 'ifta-fatwa-8848'],
   purify: ['aaoifi-ss21'],
   currencies: ['iifa-63', 'iifa-84'],
 });
@@ -24878,7 +24951,9 @@ function zakat(ctx) {
     nisab?.missingPrice ? alertBox({ tone: 'warning', message: 'ادخل سعر جرام الذهب أو الفضة عشان يظهر لك النصاب والزكاة بدقة.', action: { label: 'سجّل أسعار الذهب والفضة', onClick: () => openMetalPricesForm(ctx) } }) : null,
     sub('الحول'),
     p(`الأصل في الحول إنه بالسنة الهجرية، والنسبة ${pct(ZAKAT_RATE_HIJRI, 1)}. ومن يحسب بالسنة الميلادية يزيد النسبة لـ ${pct(ZAKAT_RATE_GREGORIAN, 3)} عشان السنة الميلادية أطول بحوالي ${digitize('11')} يومًا. الاختيار بتاعك في الإعدادات (دلوقتي: ${gregorian ? 'ميلادي' : 'هجري'}).`),
-    p('وفي الحول رأيان: الحنفية (وده اللي بيمشي عليه ميزان) يشترطون كمال النصاب في أول الحول وآخره، فلو نزل في نص السنة يفضل الحول شغّال. وجمهور الفقهاء يرون إن الحول بينقطع لو المال نزل عن النصاب أثناء السنة، ويبدأ من جديد لما يبلغه تاني. ولو بتتبع رأي الجمهور، عدّل تاريخ بداية الحول بنفسك.'),
+    // no verified page names who holds which view on the continuity of the hawl (src/core/sources.js): both views
+    // without their holders, and the one Mizan applies said as Mizan's (SPEC §6.2, §15.0)
+    p('ولو المال نزل عن النصاب في نص السنة، فالمسألة دي فيها رأيين معروفين عند العلماء: الأول إن العبرة بكمال النصاب في أول الحول وآخره، فلو نزل في نص السنة يفضل الحول شغّال. والتاني إن الحول بينقطع لو المال نزل عن النصاب أثناء السنة، ويبدأ من جديد لما يبلغه تاني. وميزان ماشي على الرأي الأول، ولو بتتبع الرأي التاني عدّل تاريخ بداية الحول بنفسك.'),
     sub('يدخل في الوعاء'),
     checklist([
       'النقد في البنك والبيت والمحافظ الإلكترونية، والعملات الأجنبية.',
@@ -24896,7 +24971,9 @@ function zakat(ctx) {
     sub('خصم الديون'),
     p('الديون اللي عليك وتستحق خلال السنة بتتخصم من الوعاء قبل حساب الزكاة (ده اختيار في الإعدادات). الأقساط اللي بعد سنة ما بتتخصمش هذا العام. وكمان بيتخصم الرصيد بالسالب في الحسابات وزكاة الحولات السابقة اللي لسه ما خرجتهاش. أما فلوس التطهير (فوائد ربوية وأرباح غير مشروعة) فهي مش ملكك فمفيهاش زكاة وبتتخصم دايمًا.'),
     sub('الحُلي الشخصي: خلاف معتبر'),
-    p('جمهور الفقهاء (المالكية والشافعية والحنابلة): لا زكاة في الحُلي المباح المعدّ للاستعمال المعتاد. الحنفية: تجب الزكاة فيه إذا بلغ النصاب. الرأيان لهما أدلتهما.'),
+    // who holds each view, and the view Dar al-Ifta chose, as fatwa 8848 states them (sharia:ifta-8848-jewelry-zakat),
+    // linked under the references line (REFS.zakat)
+    p('الذهب والفضة اللي الست بتتزيّن بيهم فيهم رأيين: جمهور الفقهاء من المالكية، والشافعية في الأظهر، والحنابلة في ظاهر المذهب، شايفين إن مفيش فيهم زكاة. والحنفية، ومعاهم قول للإمام الشافعي ورواية عن الإمام أحمد، شايفين إن فيهم زكاة لو بلغوا النصاب. ودار الإفتاء المصرية اختارت للفتوى إن مفيش زكاة في حُلي الست اللي متاخد للزينة، ولو اتاخد للتجارة أو لمجرد الادخار أو للاستثمار ففيه زكاة لو بلغ النصاب (فتوى 8848). والرأيين ليهم أدلتهم.'),
     alertBox({ tone: 'info', title: 'اختيارك الحالي', message: `${jewelry.label}. ميزان بيمشي على اختيارك وتقدر تغيّره من الإعدادات.` }),
     sub('زكاة الفطر'),
     p('زكاة الفطر واجبة على كل مسلم عن نفسه وعمّن تلزمه نفقته، وتُخرج قبل صلاة العيد. وفي وقت تعجيلها وفي إخراجها طعامًا أو نقدًا خلاف معروف بين العلماء، فاسأل عن مقدارها للسنة دي من جهة رسمية أو عالم تثق فيه.'),
@@ -24907,7 +24984,7 @@ function zakat(ctx) {
       'يقارن الصافي بالنصاب، ولو بلغه يضرب في نسبة الزكاة.',
       'يربط الحول بتاريخ البداية اللي حددته، ويسجل مدفوعاتك ويظهر المتبقي.',
     ]),
-    source('المراجع: المعيار الشرعي لأيوفي رقم 35 (زكاة الأسهم)، وقرارا مجمع الفقه الإسلامي الدولي 28 (4/3) و121 (13/3)، وفتوى دار الإفتاء المصرية 8767. وباقي الأحكام من قواعد ميزان الشرعية، مع بيان الخلاف في الحُلي.', REFS.zakat),
+    source('المراجع: المعيار الشرعي لأيوفي رقم 35 (زكاة الأسهم)، وقرارا مجمع الفقه الإسلامي الدولي 28 (4/3) و121 (13/3)، وفتويا دار الإفتاء المصرية 8767 (زكاة الأسهم) و8848 (زكاة الحُلي). وباقي الأحكام من قواعد ميزان الشرعية، مع بيان الخلاف في مواضعه.', REFS.zakat),
     linkRow(ctx, [
       { label: 'حاسبة الزكاة', route: 'zakat', icon: 'coins' },
       { label: 'الإعدادات', route: 'settings', icon: 'settings', variant: 'ghost' },
@@ -25414,7 +25491,7 @@ __m["src/claude/assistant.js"] = (function () {
 //  assistantTools         page functions Claude may call (read-only, plus draftTransaction which never writes)
 //  askAssistant           one chat round: instructions + last 20 turns + tools
 const { isValidISO, monthKey, monthStart } = __m["src/core/dates.js"];
-const { ASSET_CLASSES, TX_TYPES } = __m["src/core/constants.js"];
+const { ASSET_CLASSES, TX_TYPES, ZAKAT_JEWELRY_OPTIONS, ZAKAT_JEWELRY_CLAIMS } = __m["src/core/constants.js"];
 const { isCurrencyCode } = __m["src/core/currencies.js"];
 const { baseCurrency, toBase } = __m["src/core/fx.js"];
 const { filterTransactions, monthlySummary } = __m["src/domain/ledger.js"];
@@ -25422,7 +25499,7 @@ const { categoryBreakdown } = __m["src/domain/reports.js"];
 const { getDerived: deriveFor } = __m["src/domain/derive.js"];
 const { buildClaudeSummary, zakatByCurrency } = __m["src/claude/summary.js"];
 const { parseEntryDrafts } = __m["src/claude/smartEntry.js"];
-const { sourcesFor } = __m["src/core/sources.js"];
+const { sourcesFor, sourceIdsForClaims } = __m["src/core/sources.js"];
 const { screenCitations } = __m["src/core/adviceSources.js"];
 const { getAdvice } = __m["src/domain/advice.js"];
 const { rebalancePlan } = __m["src/domain/rebalance.js"];
@@ -25461,7 +25538,7 @@ const ASSISTANT_RULES = [
   '- Name a source only when it appears in the "sources" list of a tool result (or of the data), and give its link (url). A listed source backs the principle of the advice items that cite it in sourceIds, not Mizan\'s numbers.',
   '- Otherwise say the number is a Mizan calculation or default (حساب أو افتراض من ميزان). Never attribute a number or a ruling to an outside body (a standards body, fiqh academy, fatwa authority, regulator, central bank, exchange, index provider or firm) unless that source is listed.',
   '- Never recommend a specific stock, fund, bank or product: explain the method and let the user apply it. To screen a stock, ask the user for the company\'s figures from its latest financial statements and call screenStock; never guess them or judge a company from memory.',
-  '- Where verified sources differ, give both views briefly and fairly, say which one Mizan follows and why, and suggest asking a scholar the user trusts. Name the body behind a view only when its source is listed. On contemporary questions with no listed source (bank interest and certificates, purifying capital gains), say only that scholars differ, give Mizan\'s rule and suggest a trusted scholar; the classical madhhab views that Mizan\'s settings name (jewelry zakat) may be stated as the settings state them. Never present an index methodology, a regulator\'s warning or a provider\'s research as a fatwa, and never state any body\'s position on bank interest or bank certificates (no page was verified).',
+  '- Where verified sources differ, give both views briefly and fairly, say which one Mizan follows and why, and suggest asking a scholar the user trusts. Name the body behind a view only when its source is listed. On contemporary questions with no listed source (bank interest and certificates, purifying capital gains), say only that scholars differ, give Mizan\'s rule and suggest a trusted scholar; name a school of law or the majority only for jewelry zakat, exactly as the jewelry notes in getZakatDetails state them, and give the url of the source listed with them; on other disputed zakat questions give the views without saying who holds them; on whether the hawl breaks when the wealth falls below the nisab during it, give both views that way and say that Mizan applies the view that the nisab counts at the start and the end of the hawl, so a fall below it in between does not break the hawl (whoever follows the other view changes the hawl start date). Never present an index methodology, a regulator\'s warning or a provider\'s research as a fatwa, and never state any body\'s position on bank interest or bank certificates (no page was verified).',
   '- Returns are expected (متوقع), never guaranteed.',
   '',
   'SAFETY',
@@ -25743,10 +25820,16 @@ function assistantTools({ getState, getDerived, today, onDraft } = {}) {
     },
     {
       name: 'getZakatDetails',
-      description: 'Zakat position: nisab, hawl dates, the current hawl\'s amount due, paid and remaining in the base currency (minor units) and per currency it is owed in (dueByCurrency, currentByCurrency: native minor units of each currency, remainingBase in the base currency; a riyal balance owes riyals), saved hawls with zakat still owed (unpaidRecords, unpaidRecordsTotal), and the zakatable items (value in the item\'s own currency, valueBase and zakatable in the base currency).',
+      description: 'Zakat position: nisab, hawl dates, the current hawl\'s amount due, paid and remaining in the base currency (minor units) and per currency it is owed in (dueByCurrency, currentByCurrency: native minor units of each currency, remainingBase in the base currency; a riyal balance owes riyals), saved hawls with zakat still owed (unpaidRecords, unpaidRecordsTotal), the zakatable items (value in the item\'s own currency, valueBase and zakatable in the base currency) and the warnings. jewelry gives the user\'s personal-jewelry setting and the two views: each note names who holds its view as the source listed in sources does (give its url when you name it).',
       inputSchema: { type: 'object', properties: {} },
       execute() {
         const z = derived().zakat || {};
+        // the jewelry views name who holds each view as the fatwa they cite does (ZAKAT_JEWELRY_CLAIMS): the notes come
+        // with that source, so the assistant names a school only as these notes do, with the link (SPEC §15.0)
+        const jewelry = {
+          setting: state().settings.zakatJewelry || 'exempt',
+          views: Object.entries(ZAKAT_JEWELRY_OPTIONS).map(([key, o]) => ({ key, label: o.label, note: o.note, sourceIds: [...o.sourceIds] })),
+        };
         return fitResult({
           currency: base(), aboveNisab: !!z.aboveNisab, nisab: z.nisab ? { value: int(z.nisab.value), basis: z.nisab.basis, grams: z.nisab.grams } : null,
           ratePct: z.rate, due: int(z.due), paid: int(z.paidCurrent), remaining: int(z.remainingCurrent),
@@ -25757,7 +25840,10 @@ function assistantTools({ getState, getDerived, today, onDraft } = {}) {
             label: String(i.label || '').replace(BIDI, ''), kind: i.kind, currency: curOf(i), value: int(i.value),
             valueBase: i.valueBase !== undefined ? int(i.valueBase) : int(i.value), zakatable: int(i.zakatable), pct: i.pct,
           })),
-          warnings: (z.warnings || []).slice(0, 5).map((w) => String(w.message || w).slice(0, 160)),
+          // long enough for the running-hawl below-nisab message, which ends with the view Mizan applies
+          warnings: (z.warnings || []).slice(0, 5).map((w) => String(w.message || w).slice(0, 450)),
+          jewelry,
+          sources: sourcesFor(sourceIdsForClaims(ZAKAT_JEWELRY_CLAIMS)).map(sourceRow),
         });
       },
     },
@@ -27800,12 +27886,14 @@ const { money, num, pct, date, digitize, currencySymbol, currencyName, relative 
 const { pageHeader, card, button, iconButton, badge, alertBox, listItem, kv, tabs, details, emptyState, amountText } = __m["src/ui/components/widgets.js"];
 const { field, input, select, toggle, segmented, chips, quantityInput, amountInput, dateInput, currencySelect, formActions, setErrors } = __m["src/ui/components/form.js"];
 const { openModal } = __m["src/ui/components/modal.js"];
+const { sourceLinks } = __m["src/ui/components/sourceLinks.js"];
 const { undoAction } = __m["src/ui/components/toast.js"];
 const { openCategoryForm } = __m["src/ui/forms/categoryForm.js"];
 const { openRecurringForm } = __m["src/ui/forms/recurringForm.js"];
 const { openMetalPricesForm } = __m["src/ui/forms/investTxForm.js"];
-const { APP_VERSION, APP_TAGLINE, SHARIA_DISCLAIMER, ASSET_CLASSES, RISK_PROFILES, RISK_QUESTIONS, ZAKAT_JEWELRY_OPTIONS, TX_TYPES, FALLBACK_CATEGORY, DEFAULT_EXPECTED_RETURNS, ZAKAT_RATE_HIJRI, ZAKAT_RATE_GREGORIAN, NISAB_GOLD_GRAMS, NISAB_SILVER_GRAMS } = __m["src/core/constants.js"];
+const { APP_VERSION, APP_TAGLINE, SHARIA_DISCLAIMER, ASSET_CLASSES, RISK_PROFILES, RISK_QUESTIONS, ZAKAT_JEWELRY_OPTIONS, ZAKAT_JEWELRY_CLAIMS, TX_TYPES, FALLBACK_CATEGORY, DEFAULT_EXPECTED_RETURNS, ZAKAT_RATE_HIJRI, ZAKAT_RATE_GREGORIAN, NISAB_GOLD_GRAMS, NISAB_SILVER_GRAMS } = __m["src/core/constants.js"];
 const { CURRENCIES, FX_STALE_DAYS, isCurrencyCode } = __m["src/core/currencies.js"];
+const { sourcesFor, sourceIdsForClaims } = __m["src/core/sources.js"];
 const { rateFor, fxStatus } = __m["src/core/fx.js"];
 const { formatMoney, normalizeDigits } = __m["src/core/money.js"];
 const { formatDate, todayISO } = __m["src/core/dates.js"];
@@ -28212,6 +28300,17 @@ function zakatCard(ctx) {
     if (v === (s.hawlStartDate || null)) return;
     save(ctx, { hawlStartDate: v }, hawlField);
   });
+  // Each jewelry note names who holds its view as Dar al-Ifta fatwa 8848 names them (ZAKAT_JEWELRY_CLAIMS), so the
+  // field links that fatwa under its hint (SPEC §15.0). The links stay outside the option buttons.
+  const jewelryField = field({
+    label: 'الحُلي المستعمل (الذهب اللي بتلبسه)', name: 'zakatJewelry', hint: 'اختلاف فقهي معتبر. اختار الرأي اللي بتتبعه أو اللي أفتاك بيه عالم تثق فيه.',
+    control: optionCards({
+      name: 'zakatJewelry', value: s.zakatJewelry, onChange: (v) => save(ctx, { zakatJewelry: v }),
+      options: Object.entries(ZAKAT_JEWELRY_OPTIONS).map(([value, o]) => ({ value, label: o.label, note: o.note })),
+    }),
+  });
+  const jewelrySources = sourceLinks(sourcesFor(sourceIdsForClaims(ZAKAT_JEWELRY_CLAIMS)), { compact: true });
+  if (jewelrySources) jewelryField.insertBefore(jewelrySources, jewelryField.querySelector('.field-error'));
   return settingsCard('zakat', {
     title: 'الزكاة', subtitle: 'اختياراتك الفقهية بنحسب على أساسها', icon: 'coins',
     children: h('div.form',
@@ -28237,13 +28336,7 @@ function zakatCard(ctx) {
           ],
         }),
       }),
-      field({
-        label: 'الحُلي المستعمل (الذهب اللي بتلبسه)', name: 'zakatJewelry', hint: 'اختلاف فقهي معتبر. اختار الرأي اللي بتتبعه أو اللي أفتاك بيه عالم تثق فيه.',
-        control: optionCards({
-          name: 'zakatJewelry', value: s.zakatJewelry, onChange: (v) => save(ctx, { zakatJewelry: v }),
-          options: Object.entries(ZAKAT_JEWELRY_OPTIONS).map(([value, o]) => ({ value, label: o.label, note: o.note })),
-        }),
-      }),
+      jewelryField,
       field({
         name: 'zakatDeductDebts', hint: 'بنخصم الأقساط والديون اللي هتسددها خلال سنة من الوعاء الزكوي.',
         control: toggle({ name: 'zakatDeductDebts', checked: s.zakatDeductDebts, label: 'اخصم الديون المستحقة خلال سنة', onChange: (v) => save(ctx, { zakatDeductDebts: v }) }),
@@ -32413,6 +32506,11 @@ function actionButton(label, variant, onClick) {
   return h('button.btn.btn-md', { type: 'button', class: `btn-${variant}`, onClick }, label);
 }
 
+/** True when the page runs inside a frame (Claude shows artifacts in one); a cross-origin parent counts as framed. */
+function isFramed() {
+  try { return window.top !== window.self; } catch { return true; }
+}
+
 async function downloadBackup() {
   try {
     if (!store) return;
@@ -32536,7 +32634,9 @@ function askStorageChoice(root, res) {
           actionButton(MSG_CHOICE_RETRY, 'primary', () => resolve('retry')),
           actionButton(MSG_CHOICE_USE_LOCAL, 'secondary', () => resolve('local'))))));
     document.documentElement.dataset.ready = '1'; // the page is ready: it waits for the user's choice
-    title.focus({ preventScroll: true });
+    // Inside Claude's frame a focus call without a user gesture is refused (and logged as a permissions-policy
+    // violation): move the focus there only after the user has interacted (the retry button), and always at top level.
+    if (!isFramed() || (navigator.userActivation && navigator.userActivation.hasBeenActive)) title.focus({ preventScroll: true });
   });
 }
 

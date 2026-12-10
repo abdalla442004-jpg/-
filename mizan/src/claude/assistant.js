@@ -4,7 +4,7 @@
 //  assistantTools         page functions Claude may call (read-only, plus draftTransaction which never writes)
 //  askAssistant           one chat round: instructions + last 20 turns + tools
 import { isValidISO, monthKey, monthStart } from '../core/dates.js';
-import { ASSET_CLASSES, TX_TYPES } from '../core/constants.js';
+import { ASSET_CLASSES, TX_TYPES, ZAKAT_JEWELRY_OPTIONS, ZAKAT_JEWELRY_CLAIMS } from '../core/constants.js';
 import { isCurrencyCode } from '../core/currencies.js';
 import { baseCurrency, toBase } from '../core/fx.js';
 import { filterTransactions, monthlySummary } from '../domain/ledger.js';
@@ -12,7 +12,7 @@ import { categoryBreakdown } from '../domain/reports.js';
 import { getDerived as deriveFor } from '../domain/derive.js';
 import { buildClaudeSummary, zakatByCurrency } from './summary.js';
 import { parseEntryDrafts } from './smartEntry.js';
-import { sourcesFor } from '../core/sources.js';
+import { sourcesFor, sourceIdsForClaims } from '../core/sources.js';
 import { screenCitations } from '../core/adviceSources.js';
 import { getAdvice } from '../domain/advice.js';
 import { rebalancePlan } from '../domain/rebalance.js';
@@ -51,7 +51,7 @@ export const ASSISTANT_RULES = [
   '- Name a source only when it appears in the "sources" list of a tool result (or of the data), and give its link (url). A listed source backs the principle of the advice items that cite it in sourceIds, not Mizan\'s numbers.',
   '- Otherwise say the number is a Mizan calculation or default (حساب أو افتراض من ميزان). Never attribute a number or a ruling to an outside body (a standards body, fiqh academy, fatwa authority, regulator, central bank, exchange, index provider or firm) unless that source is listed.',
   '- Never recommend a specific stock, fund, bank or product: explain the method and let the user apply it. To screen a stock, ask the user for the company\'s figures from its latest financial statements and call screenStock; never guess them or judge a company from memory.',
-  '- Where verified sources differ, give both views briefly and fairly, say which one Mizan follows and why, and suggest asking a scholar the user trusts. Name the body behind a view only when its source is listed. On contemporary questions with no listed source (bank interest and certificates, purifying capital gains), say only that scholars differ, give Mizan\'s rule and suggest a trusted scholar; name a school of law or the majority only for jewelry zakat, as Mizan\'s settings name them; on other disputed zakat questions (for example whether the hawl breaks when the wealth falls below the nisab during it) give the views without saying who holds them, and say which one Mizan applies. Never present an index methodology, a regulator\'s warning or a provider\'s research as a fatwa, and never state any body\'s position on bank interest or bank certificates (no page was verified).',
+  '- Where verified sources differ, give both views briefly and fairly, say which one Mizan follows and why, and suggest asking a scholar the user trusts. Name the body behind a view only when its source is listed. On contemporary questions with no listed source (bank interest and certificates, purifying capital gains), say only that scholars differ, give Mizan\'s rule and suggest a trusted scholar; name a school of law or the majority only for jewelry zakat, exactly as the jewelry notes in getZakatDetails state them, and give the url of the source listed with them; on other disputed zakat questions give the views without saying who holds them; on whether the hawl breaks when the wealth falls below the nisab during it, give both views that way and say that Mizan applies the view that the nisab counts at the start and the end of the hawl, so a fall below it in between does not break the hawl (whoever follows the other view changes the hawl start date). Never present an index methodology, a regulator\'s warning or a provider\'s research as a fatwa, and never state any body\'s position on bank interest or bank certificates (no page was verified).',
   '- Returns are expected (متوقع), never guaranteed.',
   '',
   'SAFETY',
@@ -333,10 +333,16 @@ export function assistantTools({ getState, getDerived, today, onDraft } = {}) {
     },
     {
       name: 'getZakatDetails',
-      description: 'Zakat position: nisab, hawl dates, the current hawl\'s amount due, paid and remaining in the base currency (minor units) and per currency it is owed in (dueByCurrency, currentByCurrency: native minor units of each currency, remainingBase in the base currency; a riyal balance owes riyals), saved hawls with zakat still owed (unpaidRecords, unpaidRecordsTotal), and the zakatable items (value in the item\'s own currency, valueBase and zakatable in the base currency).',
+      description: 'Zakat position: nisab, hawl dates, the current hawl\'s amount due, paid and remaining in the base currency (minor units) and per currency it is owed in (dueByCurrency, currentByCurrency: native minor units of each currency, remainingBase in the base currency; a riyal balance owes riyals), saved hawls with zakat still owed (unpaidRecords, unpaidRecordsTotal), the zakatable items (value in the item\'s own currency, valueBase and zakatable in the base currency) and the warnings. jewelry gives the user\'s personal-jewelry setting and the two views: each note names who holds its view as the source listed in sources does (give its url when you name it).',
       inputSchema: { type: 'object', properties: {} },
       execute() {
         const z = derived().zakat || {};
+        // the jewelry views name who holds each view as the fatwa they cite does (ZAKAT_JEWELRY_CLAIMS): the notes come
+        // with that source, so the assistant names a school only as these notes do, with the link (SPEC §15.0)
+        const jewelry = {
+          setting: state().settings.zakatJewelry || 'exempt',
+          views: Object.entries(ZAKAT_JEWELRY_OPTIONS).map(([key, o]) => ({ key, label: o.label, note: o.note, sourceIds: [...o.sourceIds] })),
+        };
         return fitResult({
           currency: base(), aboveNisab: !!z.aboveNisab, nisab: z.nisab ? { value: int(z.nisab.value), basis: z.nisab.basis, grams: z.nisab.grams } : null,
           ratePct: z.rate, due: int(z.due), paid: int(z.paidCurrent), remaining: int(z.remainingCurrent),
@@ -347,7 +353,10 @@ export function assistantTools({ getState, getDerived, today, onDraft } = {}) {
             label: String(i.label || '').replace(BIDI, ''), kind: i.kind, currency: curOf(i), value: int(i.value),
             valueBase: i.valueBase !== undefined ? int(i.valueBase) : int(i.value), zakatable: int(i.zakatable), pct: i.pct,
           })),
-          warnings: (z.warnings || []).slice(0, 5).map((w) => String(w.message || w).slice(0, 160)),
+          // long enough for the running-hawl below-nisab message, which ends with the view Mizan applies
+          warnings: (z.warnings || []).slice(0, 5).map((w) => String(w.message || w).slice(0, 450)),
+          jewelry,
+          sources: sourcesFor(sourceIdsForClaims(ZAKAT_JEWELRY_CLAIMS)).map(sourceRow),
         });
       },
     },

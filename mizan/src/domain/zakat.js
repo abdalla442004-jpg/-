@@ -50,20 +50,26 @@ const joinNotes = (...notes) => notes.filter(Boolean).join(' ');
 // ---------------------------------------------------------------------------
 // Arabic notes and messages
 // ---------------------------------------------------------------------------
+// Mizan's own rule, naming no school: fatwa 8848 speaks of a woman's jewelry worn for adornment, while Mizan applies the
+// user's jewelry setting to every gold or silver holding marked as personal-use jewelry (SPEC §11)
+const JEWELRY_SCOPE = 'وميزان يطبّق اختيارك على كل ذهب أو فضة علّمته حُليًّا للاستعمال الشخصي.';
 const NOTE = {
   negativeBalance: 'رصيد بالسالب (سحب على المكشوف أو بطاقة ائتمان): دين مستحق الآن فيُخصم من الوعاء.',
   negativeBalanceKept: 'الرصيد بالسالب دين عليك؛ لا يُخصم لأنك اخترت عدم خصم الديون من الإعدادات.',
   archivedAccount: 'حساب مؤرشف لكن ما زال فيه رصيد، فيدخل في الزكاة.',
   prepaid: 'يشمل زكاة دفعتها مقدمًا عن هذا الحول، لأن الزكاة المعجَّلة تُحسب ضمن مالك عند تمام الحول.',
-  // both views with their holders, as fatwa 8848 names them (ZAKAT_JEWELRY_CLAIMS): jewelry items cite it
-  jewelryExempt: `حُلي للاستعمال الشخصي: ${ZAKAT_JEWELRY_OPTIONS.exempt.note} و${ZAKAT_JEWELRY_OPTIONS.zakatable.note} ويمكنك اختيار الرأي الثاني من الإعدادات.`,
-  jewelryZakatable: `حُلي للاستعمال الشخصي محسوب حسب اختيارك: ${ZAKAT_JEWELRY_OPTIONS.zakatable.note} و${ZAKAT_JEWELRY_OPTIONS.exempt.note}`,
+  // both views with their holders, as fatwa 8848 names them (ZAKAT_JEWELRY_CLAIMS): jewelry items cite it. Then the
+  // scope of the setting, labelled as Mizan's (JEWELRY_SCOPE)
+  jewelryExempt: `حُلي للاستعمال الشخصي: ${ZAKAT_JEWELRY_OPTIONS.exempt.note} و${ZAKAT_JEWELRY_OPTIONS.zakatable.note} ويمكنك اختيار الرأي الثاني من الإعدادات. ${JEWELRY_SCOPE}`,
+  jewelryZakatable: `حُلي للاستعمال الشخصي محسوب حسب اختيارك: ${ZAKAT_JEWELRY_OPTIONS.zakatable.note} و${ZAKAT_JEWELRY_OPTIONS.exempt.note} ${JEWELRY_SCOPE}`,
   gold: 'ذهب للادخار أو الاستثمار: يُزكّى بقيمته السوقية.',
   silver: 'فضة للادخار أو الاستثمار: تُزكّى بقيمتها السوقية.',
   realEstate: 'عقار للسكن أو للإيجار (لم تشتره بنية التجارة): لا زكاة في قيمته، والزكاة في الإيجار المدخر فقط وهو محسوب ضمن أرصدة حساباتك. أما لو اشتريته بنية إعادة بيعه والربح منه فهو من عروض التجارة: اجعل نسبة الزكاة 100% حتى لو لم تعرضه للبيع بعد.',
-  // the two views on a trader who waits for the price to rise, as fatwa 6851 names them, and the fatwa's own choice
-  // (ZAKAT_TRADE_GOODS_CLAIMS): Mizan keeps the yearly zakat (SPEC §11), and the note says so (SPEC §15.0)
-  realEstateForSale: 'عقار اشتريته بنية التجارة (لإعادة بيعه والربح منه) فهو من عروض التجارة. وفيمن يشتري ثم ينتظر ارتفاع السعر ليبيع رأيان: يرى الجمهور من الحنفية والشافعية والحنابلة أن عليه الزكاة لكل سنة بقيمته وإن لم يُبَع، ويرى المالكية أنه لا زكاة عليه إلا بعد البيع، فإذا باعه زكّاه لسنة واحدة ولو مكث عنده أكثر من سنة، واختارت دار الإفتاء المصرية رأي المالكية في فتواها 6851. وميزان يأخذ برأي الجمهور فيحسب زكاته كل حول بقيمته السوقية، فاسأل عالمًا تثق فيه.',
+  // the two views on a trader who waits for the price to rise, as fatwa 6851 names them, the fatwa's own choice and
+  // what it answered (shares held for a rise), then fatwa 8767 (shares bought to be sold when their price rises: trade
+  // goods at market value at the end of the hawl), and the yearly zakat Mizan keeps with its reason
+  // (ZAKAT_TRADE_GOODS_CLAIMS; SPEC §11, §15.0)
+  realEstateForSale: 'عقار اشتريته بنية التجارة (لإعادة بيعه والربح منه) فهو من عروض التجارة. وفيمن يشتري ثم ينتظر ارتفاع السعر ليبيع رأيان: يرى الجمهور من الحنفية والشافعية والحنابلة أن عليه الزكاة لكل سنة بقيمته وإن لم يُبَع، ويرى المالكية أنه لا زكاة عليه إلا بعد البيع، فإذا باعه زكّاه لسنة واحدة ولو مكث عنده أكثر من سنة، واختارت دار الإفتاء المصرية رأي المالكية في فتواها 6851 (2021) عن أسهم يشتريها صاحبها وينتظر ارتفاع سعرها، أما فتواها 8767 (2025) فتُزكّي السهم الذي اشتراه صاحبه متربصًا بغلاء سعره ليبيعه زكاة عروض التجارة بقيمته السوقية في نهاية الحول. وميزان يأخذ برأي الجمهور، وهو ما يوافق فتوى 8767، فيحسب زكاته كل حول بقيمته السوقية، فاسأل عالمًا تثق فيه.',
   business: 'حصة في مشروع: الزكاة على نصيبك من أمواله الزكوية فقط (النقد والبضاعة بسعر السوق والديون المرجوة، ناقص ديونه المستحقة قريبًا)، ولا زكاة في المعدات والمباني والأثاث والسيارات. حدّد نسبة الزكاة بنسبة هذه الأموال من قيمة حصتك، ولو المشروع بيخرج الزكاة عن الشركاء فاجعلها 0%.',
   shares: 'أسهم أو صندوق: لو اشتريتها للمتاجرة (لتبيعها قريبًا) فالزكاة على قيمتها السوقية كاملة. ولو للاقتناء طويل الأجل ففيها رأيان: معيار أيوفي للزكاة (35) وقرار مجمع الفقه الإسلامي الدولي 121 (13/3) يوجبان الزكاة على ما يقابل أسهمك من الأموال الزكوية للشركة (النقد والبضاعة والديون المرجوة)، فإن لم تكن لها أموال زكوية فالزكاة في الريع فقط. وترى دار الإفتاء المصرية (فتوى 8767) أن أسهم الشركة غير التجارية (الخدمية والإنتاجية والصناعية) التي لم تشترها للتجارة لا زكاة في أصلها، وإنما الزكاة ربع العشر في ربحها إذا بلغ النصاب وحال عليه الحول من يوم قبضه، أما أسهم الشركة التجارية فتُزكّى زكاة عروض التجارة بقيمتها السوقية. عدّل النسبة حسب الرأي الذي تتبعه (على رأي دار الإفتاء اجعلها 0% في أسهم الشركة غير التجارية، والأرباح التي قبضتها تُزكّى مع أموالك)، و100% هنا احتياط من ميزان. ولو الشركة أو الصندوق يُخرج الزكاة عنك (قرار المجمع 28 (4/3)) فاجعلها 0% حتى لا تُزكّي مرتين.',
   zeroPct: 'نسبة الزكاة المحددة لهذا الاستثمار 0%، فلا يدخل في وعاء الزكاة. راجع النسبة لو تغيّر الغرض منه.',
@@ -91,11 +97,16 @@ export const ZAKAT_SHARES_CLAIMS = Object.freeze([
 ]);
 
 /**
- * The registry claim behind NOTE.realEstateForSale (SPEC §11): Dar al-Ifta fatwa 6851 names who holds each view on a
- * trader who buys and waits for the price to rise (zakat every year at its value; or none until the sale, then for one
- * year) and chooses the second. Real estate counted in full as trade goods carries it.
+ * The registry claims behind NOTE.realEstateForSale (SPEC §11): Dar al-Ifta fatwa 6851 (2021) names who holds each view
+ * on a trader who buys and waits for the price to rise (zakat every year at its value; or none until the sale, then for
+ * one year) and chooses the second, in answer to a question on shares held for a rise; its fatwa 8767 (2025) zakats a
+ * share bought to be sold when its price rises as trade goods at market value at the end of the hawl, which agrees with
+ * the yearly zakat Mizan keeps. Real estate counted in full as trade goods carries both.
  */
-export const ZAKAT_TRADE_GOODS_CLAIMS = Object.freeze(['sharia:ifta-6851-trade-goods-mutarabbis']);
+export const ZAKAT_TRADE_GOODS_CLAIMS = Object.freeze([
+  'sharia:ifta-6851-trade-goods-mutarabbis',
+  'sharia:ifta-8767-zakah-shares',
+]);
 
 /** Notes that name who holds a view, and the claims they cite (SPEC §15.0). Shares cite ZAKAT_SHARES_CLAIMS. */
 const NOTE_CLAIMS = Object.freeze({

@@ -28,8 +28,13 @@ const byId = (z, id) => z.items.find((it) => it.id === id);
 const codes = (z) => z.warnings.map((w) => w.code);
 
 // How a zakat text would name a school of law or the majority ("الحنفية" holds "حنفي", "المالكية" holds "مالكي", and
-// "الشافعي" is in "الشافعية"). A text that names one must cite a verified claim whose quote names it (SPEC §15.0).
-const SCHOOL_TERMS = Object.freeze(['حنفي', 'حنيفة', 'مالكي', 'الشافعي', 'الحنابلة', 'حنبلي', 'الإمام أحمد', 'جمهور', 'مذهب']);
+// "الشافعي" is in "الشافعية"; "الأحناف" and "الشوافع" are the common Egyptian names of the Hanafis and Shafi'is). A text
+// that names one must cite a verified claim whose quote names it (SPEC §15.0).
+const SCHOOL_TERMS = Object.freeze([
+  'حنفي', 'حنيفة', 'أحناف', 'مالكي', 'الشافعي', 'شوافع', 'الحنابلة', 'حنبلي', 'الإمام أحمد', 'جمهور', 'مذهب',
+]);
+// Mizan's own rule on the scope of the jewelry setting, appended to both jewelry notes (names no school)
+const JEWELRY_SCOPE = 'وميزان يطبّق اختيارك على كل ذهب أو فضة علّمته حُليًّا للاستعمال الشخصي.';
 const SCHOOL_NAMES = new RegExp(SCHOOL_TERMS.join('|'));
 
 function deepFreeze(o) {
@@ -277,6 +282,11 @@ test('computeZakat: holdings by zakatablePct, real estate and jewelry notes, lab
   assert.match(jewelry.note, /جمهور الفقهاء \(المالكية، والشافعية في الأظهر، والحنابلة في ظاهر المذهب\)/);
   assert.match(jewelry.note, /رأي الحنفية، وقول للإمام الشافعي ورواية عن الإمام أحمد/);
   assert.match(jewelry.note, /ويمكنك اختيار الرأي الثاني من الإعدادات/);
+  // the views speak of a woman's adornment jewelry; applying the setting to all gold or silver marked as personal
+  // jewelry is Mizan's own rule, and the note says so after the two views
+  assert.ok(jewelry.note.endsWith(` ${JEWELRY_SCOPE}`), jewelry.note);
+  assert.ok(jewelry.note.indexOf(JEWELRY_SCOPE) > jewelry.note.indexOf(ZAKAT_JEWELRY_OPTIONS.zakatable.note));
+  assert.doesNotMatch(JEWELRY_SCOPE, SCHOOL_NAMES);
   assert.deepEqual(jewelry.claimIds, ['sharia:ifta-8848-jewelry-zakat']);
   assert.deepEqual(jewelry.sourceIds, ['ifta-fatwa-8848']);
 
@@ -312,6 +322,7 @@ test('computeZakat: personal jewelry counts when the user picks the view that it
   assert.equal(jewelry.zakatable, egp(157500));
   assert.match(jewelry.note, /حسب اختيارك/);
   assert.ok(jewelry.note.includes(ZAKAT_JEWELRY_OPTIONS.zakatable.note) && jewelry.note.includes(ZAKAT_JEWELRY_OPTIONS.exempt.note));
+  assert.ok(jewelry.note.endsWith(`${ZAKAT_JEWELRY_OPTIONS.exempt.note} ${JEWELRY_SCOPE}`), 'Mizan\'s scope rule after the two views');
   assert.deepEqual(jewelry.claimIds, ['sharia:ifta-8848-jewelry-zakat']);
   assert.deepEqual(jewelry.sourceIds, ['ifta-fatwa-8848']);
   assert.equal(z.totals.investments, egp(157000 + 157500));
@@ -523,14 +534,28 @@ test('computeZakat: real estate held for sale is zakatable at market value', () 
   assert.match(item.note, /بنية التجارة/);
   assert.match(item.note, /عروض التجارة/);
   // who holds each view on a trader who waits for the price to rise, and the view Dar al-Ifta chose, as fatwa 6851
-  // states them; Mizan keeps the yearly zakat and says so, and the item cites the fatwa (SPEC §11, §15.0)
+  // states them, with what it answered (shares held for a rise); then the same body's fatwa 8767, whose yearly rule for
+  // shares bought to be sold when their price rises is the one Mizan applies; Mizan's view and why, and both fatwas
+  // cited (SPEC §11, §15.0)
   assert.match(item.note, /يرى الجمهور من الحنفية والشافعية والحنابلة أن عليه الزكاة لكل سنة بقيمته وإن لم يُبَع/);
   assert.match(item.note, /ويرى المالكية أنه لا زكاة عليه إلا بعد البيع، فإذا باعه زكّاه لسنة واحدة/);
-  assert.match(item.note, /واختارت دار الإفتاء المصرية رأي المالكية في فتواها 6851/);
-  assert.match(item.note, /وميزان يأخذ برأي الجمهور فيحسب زكاته كل حول بقيمته السوقية، فاسأل عالمًا تثق فيه/);
+  assert.ok(item.note.includes('واختارت دار الإفتاء المصرية رأي المالكية في فتواها 6851 (2021) عن أسهم يشتريها صاحبها وينتظر ارتفاع سعرها، '
+    + 'أما فتواها 8767 (2025) فتُزكّي السهم الذي اشتراه صاحبه متربصًا بغلاء سعره ليبيعه زكاة عروض التجارة بقيمته السوقية في نهاية الحول.'), item.note);
+  assert.ok(item.note.endsWith('وميزان يأخذ برأي الجمهور، وهو ما يوافق فتوى 8767، فيحسب زكاته كل حول بقيمته السوقية، فاسأل عالمًا تثق فيه.'), item.note);
   assert.deepEqual(item.claimIds, [...ZAKAT_TRADE_GOODS_CLAIMS]);
-  assert.deepEqual(item.claimIds, ['sharia:ifta-6851-trade-goods-mutarabbis']);
-  assert.deepEqual(item.sourceIds, ['ifta-fatwa-6851']);
+  assert.deepEqual(item.claimIds, ['sharia:ifta-6851-trade-goods-mutarabbis', 'sharia:ifta-8767-zakah-shares']);
+  assert.deepEqual(item.sourceIds, ['ifta-fatwa-6851', 'ifta-fatwa-8767']);
+  // the numbers and years in the note are those of the cited sources, and what it says of each fatwa is in its quote
+  for (const id of item.sourceIds) {
+    const s = sourceById(id);
+    assert.ok(item.note.includes(`${s.number} (${s.year})`), `${id}: ${s.number} (${s.year})`);
+  }
+  assert.match(claimById('sharia:ifta-6851-trade-goods-mutarabbis').quote, /وربما أشتري الأسهم وأنتظر فترة طويلة حتى يرتفع سعر الأسهم/);
+  assert.match(claimById('sharia:ifta-6851-trade-goods-mutarabbis').quote, /الذي نختاره للفتوى هو قول المالكية/);
+  const q8767 = claimById('sharia:ifta-8767-zakah-shares').quote;
+  for (const part of ['واشتراها المساهم متربصًا بها غلاء الأسعار ليبيعها', 'زكاة عروض التجارة', 'بحساب قيمتها السوقية في نهاية الحول']) {
+    assert.ok(q8767.includes(part), part);
+  }
 });
 
 test('who holds a view: a zakat text names a school or the majority only when it cites a claim whose quote names it', () => {
@@ -567,6 +592,9 @@ test('who holds a view: a zakat text names a school or the majority only when it
     const z = computeZakat(s.f.state, s.f.today);
     for (const it of z.items) check(`${zakatJewelry}: ${it.label}`, it.note || '', it.claimIds);
     for (const w of z.warnings) assert.doesNotMatch(w.message, SCHOOL_NAMES, `${zakatJewelry}: ${w.code}`);
+    // a silver ring marked as personal jewelry gets the jewelry note, which says that Mizan applies the choice to it
+    const ring = z.items.find((it) => it.label.startsWith('خاتم فضة'));
+    assert.ok(ring && ring.note.includes(JEWELRY_SCOPE), `${zakatJewelry}: ${ring && ring.note}`);
   }
   // the below-nisab warning, in each hawl state (running, due, not set), names no school: no verified page does
   for (const hawlStartDate of ['2026-01-01', '2025-12-20', null]) {
@@ -576,8 +604,9 @@ test('who holds a view: a zakat text names a school or the majority only when it
     assert.ok(codes(z).includes('below_nisab'), String(hawlStartDate));
     for (const w of z.warnings) assert.doesNotMatch(w.message, SCHOOL_NAMES, `${hawlStartDate}: ${w.code}`);
   }
-  // the texts that name who holds a view are the jewelry notes (fatwa 8848) and trade real estate (fatwa 6851)
-  assert.deepEqual([...new Set(cited)].sort(), ['sharia:ifta-6851-trade-goods-mutarabbis', 'sharia:ifta-8848-jewelry-zakat']);
+  // the texts that name who holds a view are the jewelry notes (fatwa 8848) and trade real estate (fatwas 6851 and 8767)
+  assert.deepEqual([...new Set(cited)].sort(),
+    ['sharia:ifta-6851-trade-goods-mutarabbis', 'sharia:ifta-8767-zakah-shares', 'sharia:ifta-8848-jewelry-zakat']);
 });
 
 test('computeZakat: a business share counts only its zakatable assets; shares say how to set the percentage', () => {

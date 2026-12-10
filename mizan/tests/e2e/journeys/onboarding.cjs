@@ -302,7 +302,7 @@ async function learnGuideFlow({ page, h, assert }) {
   assert.ok(zakatText.includes('يفضل الحول شغّال') && !/بـ(الفضة|الذهب)|جرام الفضة\)|وفضل الحول/.test(zakatText), 'no broken phrases in the zakat section');
   // Who holds a view (SPEC 15.0): a paragraph that names a school or the majority cites fatwa 8848, which names them.
   // The hawl's continuity names no one (no verified page does) and labels the view Mizan applies as Mizan's.
-  const SCHOOLS = /حنفي|حنيفة|مالكي|الشافعي|الحنابلة|حنبلي|الإمام أحمد|جمهور|مذهب/;
+  const SCHOOLS = /حنفي|حنيفة|أحناف|مالكي|الشافعي|شوافع|الحنابلة|حنبلي|الإمام أحمد|جمهور|مذهب/;
   const blocks = await page.locator('main p, main li').allInnerTexts();
   const naming = blocks.filter((t) => SCHOOLS.test(t));
   assert.ok(naming.length === 1 && naming[0].includes('(فتوى 8848)') && naming[0].includes('دار الإفتاء المصرية اختارت للفتوى'),

@@ -320,21 +320,25 @@ test('Dar al-Ifta fatwas 8848 (jewelry) and 6851 (a trader who waits for a rise)
     'شراء السلعة ثم حبسها عن البيع انتظارًا لارتفاع السوق',
     'فيرى الجمهور من الحنفية والشافعية والحنابلة',
     'فعليه الزكاة لكل سنة بقيمتها، وإن لم تُبَع بالفعل، وهذا قول بعض المالكية أيضًا',
-    'بينما يرى المالكية أَنَّ التاجر الـمُتربِّص لا زكاة عليه في عروضه إلَّا بعد البيع، فإذا باعها زَكَّاها لسنة واحدة',
+    'بينما يرى المالكية أَنَّ التاجر الـمُتربِّص لا زكاة عليه في عروضه إلَّا بعد البيع، فإذا باعها زَكَّاها لسنة واحدة',
     'الذي نختاره للفتوى هو قول المالكية',
   ]) assert.ok(t.quote.includes(part), part);
+  // copied from the page text itself: the page writes the shadda before the vowel mark, and so does the quote
+  assert.doesNotMatch(t.quote, /[ً-ِ]ّ/);
   // the fatwa answers a question on shares and chooses a view other than Mizan's rule: the summary says both
   assert.match(t.summary, /أسهم/);
   assert.match(t.summary, /ده مختلف عن قاعدة ميزان/);
-  // the texts that state these views cite them
+  // the texts that state these views cite them; the trade real-estate note also cites fatwa 8767, whose yearly rule
+  // for shares bought to be sold when their price rises is the one Mizan applies
   assert.deepEqual([...ZAKAT_JEWELRY_CLAIMS], ['sharia:ifta-8848-jewelry-zakat']);
-  assert.deepEqual([...ZAKAT_TRADE_GOODS_CLAIMS], ['sharia:ifta-6851-trade-goods-mutarabbis']);
+  assert.deepEqual([...ZAKAT_TRADE_GOODS_CLAIMS], ['sharia:ifta-6851-trade-goods-mutarabbis', 'sharia:ifta-8767-zakah-shares']);
   for (const o of Object.values(ZAKAT_JEWELRY_OPTIONS)) assert.deepEqual(o.sourceIds, ['ifta-fatwa-8848']);
 });
 
 test('who holds a view: only the registry, and texts that cite fatwa 8848 or 6851, name a school or the majority', () => {
-  // "الحنفية" holds "حنفي", "المالكية" holds "مالكي", and "الشافعي" is in "الشافعية"
-  const SCHOOL_NAMES = /حنفي|حنيفة|مالكي|الشافعي|الحنابلة|حنبلي|الإمام أحمد|جمهور|مذهب/;
+  // "الحنفية" holds "حنفي", "المالكية" holds "مالكي", and "الشافعي" is in "الشافعية"; "الأحناف" and "الشوافع" are the
+  // common Egyptian names of the Hanafis and Shafi'is
+  const SCHOOL_NAMES = /حنفي|حنيفة|أحناف|مالكي|الشافعي|شوافع|الحنابلة|حنبلي|الإمام أحمد|جمهور|مذهب/;
   const root = fileURLToPath(new URL('../../src/', import.meta.url));
   const hits = [];
   for (const f of readdirSync(root, { recursive: true }).filter((x) => /\.(js|css|html)$/.test(x))) {

@@ -16,7 +16,7 @@ import { egp, sar, sarRates } from './_helpers.js';
 import { buildZakatRecord } from '../../src/domain/zakat.js';
 import { addF, addR, moneyHolding } from './_investFixtures.js';
 import { findUnverifiedTerms, hasUnnegatedGuarantee } from './_investTerms.js';
-import { ASSET_CLASSES } from '../../src/core/constants.js';
+import { ASSET_CLASSES, ZAKAT_JEWELRY_OPTIONS, ZAKAT_JEWELRY_CLAIMS } from '../../src/core/constants.js';
 
 const TODAY = '2026-12-09';
 const setup = (onDraft) => {
@@ -235,6 +235,44 @@ test('getZakatDetails: what is owed per currency, the items in their own currenc
   const { description } = setup().tools.getZakatDetails;
   assert.match(description, /currentByCurrency/);
   assert.match(description, /unpaidRecords/);
+});
+
+test('getZakatDetails: the jewelry views with the source their notes cite, and whole warnings (SPEC 15.0)', () => {
+  // a running hawl with the wealth below the nisab: the warning gives both views and ends with the one Mizan applies
+  const f = fixture({
+    today: TODAY,
+    settings: {
+      metalPrices: { gold24: egp(6000), gold21: egp(5250), gold18: egp(4500), silver: egp(75) },
+      metalPricesUpdatedAt: '2026-12-05', hawlStartDate: '2026-01-01', zakatJewelry: 'zakatable',
+    },
+  });
+  f.account({ type: 'cash', openingBalance: egp(1000), openingDate: '2026-01-01' });
+  const d = getDerived(f.state, TODAY);
+  const tools = Object.fromEntries(assistantTools({ getState: () => f.state, getDerived: () => d, today: TODAY }).map((t) => [t.name, t]));
+  const z = tools.getZakatDetails.execute({}, {});
+  const below = d.zakat.warnings.find((w) => w.code === 'below_nisab');
+  assert.equal(d.zakat.hawl.status, 'running');
+  assert.ok(below.message.length <= 450 && below.message.includes('وميزان يأخذ بالرأي الأول'), below.message);
+  assert.ok(z.warnings.includes(below.message), 'the running-hawl message reaches the assistant whole');
+  // the user's setting and both views, each note as the settings show it, with the fatwa they cite listed in sources
+  assert.equal(z.jewelry.setting, 'zakatable');
+  assert.deepEqual(z.jewelry.views, Object.entries(ZAKAT_JEWELRY_OPTIONS)
+    .map(([key, o]) => ({ key, label: o.label, note: o.note, sourceIds: [...o.sourceIds] })));
+  assert.deepEqual(z.sources.map((s) => s.id), sourceIdsForClaims(ZAKAT_JEWELRY_CLAIMS));
+  for (const s of z.sources) assert.deepEqual(Object.keys(s), ['id', 'name', 'publisher', 'title', 'url']);
+  const listed = new Set(z.sources.map((s) => s.id));
+  for (const v of z.jewelry.views) for (const id of v.sourceIds) assert.ok(listed.has(id), `${v.key}: ${id} is listed`);
+  // the default setting when none is saved
+  const demo = setup().tools.getZakatDetails.execute({}, {});
+  assert.ok(['exempt', 'zakatable'].includes(demo.jewelry.setting));
+  assert.ok(tools.getZakatDetails.description.length <= 1024 && /jewelry/.test(tools.getZakatDetails.description));
+});
+
+test('rules: who holds a zakat view is named only as a tool result lists it; the hawl rule Mizan applies is stated', () => {
+  assert.match(ASSISTANT_RULES, /name a school of law or the majority only for jewelry zakat, exactly as the jewelry notes in getZakatDetails state them, and give the url of the source listed with them/);
+  assert.match(ASSISTANT_RULES, /on other disputed zakat questions give the views without saying who holds them/);
+  assert.match(ASSISTANT_RULES, /say that Mizan applies the view that the nisab counts at the start and the end of the hawl, so a fall below it in between does not break the hawl \(whoever follows the other view changes the hawl start date\)/);
+  assert.doesNotMatch(ASSISTANT_RULES, /as Mizan's settings name them|say which one Mizan applies/);
 });
 
 test('fitResult trims oversized lists', () => {
