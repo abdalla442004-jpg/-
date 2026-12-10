@@ -151,6 +151,8 @@ function zakat(ctx) {
   const gregorian = s.zakatCalendar === 'gregorian';
   const jewelry = ZAKAT_JEWELRY_OPTIONS[s.zakatJewelry] || ZAKAT_JEWELRY_OPTIONS.exempt;
   const hawl = z?.hawl;
+  // karat 21 states only Dar al-Ifta's figure, as the zakat screen's nisab and method lines do (fromGold24 is a note)
+  const nisabNow = nisab.karat === 21 ? digitize(`قيمة ${NISAB_GOLD_GRAMS} جرام ذهب عيار 21`) : nisab.label;
   return [
     p('الزكاة ركن من أركان الإسلام وبتجب في المال لما يبلغ النصاب ويمر عليه سنة هجرية كاملة (الحول).'),
     sub('النصاب'),
@@ -159,7 +161,10 @@ function zakat(ctx) {
     // workmanship is Mizan's; 85 g of pure gold (24K) is offered saying only that scholars differ on the karat (no
     // verified page states it), named for no one; the silver weight is Mizan's rule (no verified claim). The basis in
     // force is nisabInfo's label (SPEC §11, §15.0).
-    p(digitize(`نصاب الذهب قيمة ${NISAB_GOLD_GRAMS} جرام ذهب. ودار الإفتاء المصرية بتقدّره بالذهب عيار 21 غير المشغول أو ما يساويه من العيارات التانية (فتوى 8087 و8848)، وميزان بيحسبه افتراضيًا بسعر جرام عيار 21 من غير مصنعية. والعلماء مختلفين في العيار، فتقدر تختار بدله من الإعدادات ${NISAB_GOLD_GRAMS} جرام ذهب خالص (عيار 24). أما نصاب الفضة فميزان بيحسبه ${NISAB_SILVER_GRAMS} جرام فضة. وميزان بيحسب دلوقتي على `), strong(nisab.label), ' حسب اختيارك في الإعدادات.'),
+    p(digitize(`نصاب الذهب قيمة ${NISAB_GOLD_GRAMS} جرام ذهب. ودار الإفتاء المصرية بتقدّره بالذهب عيار 21 غير المشغول أو ما يساويه من العيارات التانية (فتوى 8087 و8848)، وميزان بيحسبه افتراضيًا بسعر جرام عيار 21 من غير مصنعية. والعلماء مختلفين في العيار، فتقدر تختار بدله من الإعدادات ${NISAB_GOLD_GRAMS} جرام ذهب خالص (عيار 24). أما نصاب الفضة فميزان بيحسبه ${NISAB_SILVER_GRAMS} جرام فضة. وميزان بيحسب دلوقتي على `), strong(nisabNow), ' حسب اختيارك في الإعدادات.'),
+    // Mizan's own pricing of the 21K gram from the 24K price, said in the first person and outside the paragraph that
+    // gives Dar al-Ifta's figure (methodology §11.1)
+    nisab.fromGold24 ? h('p.small.muted', digitize('سعر عيار 21 مش متسجل، فحسبناه من سعر عيار 24 × 21 ÷ 24.')) : null,
     h('div.learn-facts',
       kv('النصاب الحالي', !nisab.missingPrice ? h('span.amount', money(nisab.value)) : 'لسه مفيش سعر مدخل'),
       kv('نسبة الزكاة', h('span', pct(gregorian ? ZAKAT_RATE_GREGORIAN : ZAKAT_RATE_HIJRI, gregorian ? 3 : 1), gregorian ? ' (سنة ميلادية)' : ' (سنة هجرية)')),
@@ -205,7 +210,7 @@ function zakat(ctx) {
       'يقارن الصافي بالنصاب، ولو بلغه يضرب في نسبة الزكاة.',
       'يربط الحول بتاريخ البداية اللي حددته، ويسجل مدفوعاتك ويظهر المتبقي.',
     ]),
-    source('المراجع: المعيار الشرعي لأيوفي رقم 35 (زكاة الأسهم)، وقرارا مجمع الفقه الإسلامي الدولي 28 (4/3) و121 (13/3)، وفتاوى دار الإفتاء المصرية 8767 (زكاة الأسهم) و8087 (مقدار النصاب) و8848 (زكاة الحُلي، والنصاب فيها كمان). وباقي الأحكام من قواعد ميزان الشرعية، مع بيان الخلاف في مواضعه.', REFS.zakat),
+    source('المراجع: المعيار الشرعي لأيوفي رقم 35 (زكاة الأسهم)، وقرارا مجمع الفقه الإسلامي الدولي 28 (4/3) و121 (13/3)، وفتاوى دار الإفتاء المصرية 8767 (زكاة الأسهم) و8087 (مقدار النصاب) و8848 (زكاة الحُلي ونصاب الذهب). وباقي الأحكام من قواعد ميزان الشرعية، مع بيان الخلاف في مواضعه.', REFS.zakat),
     linkRow(ctx, [
       { label: 'حاسبة الزكاة', route: 'zakat', icon: 'coins' },
       { label: 'الإعدادات', route: 'settings', icon: 'settings', variant: 'ghost' },

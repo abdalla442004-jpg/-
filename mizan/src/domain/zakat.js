@@ -152,10 +152,11 @@ const NO_CLAIMS = Object.freeze([]);
  * pricePerGram is the metal price used, in `priceCurrency` (settings.metalPricesCurrency); value and pricePerGramBase
  * are in the base currency (`currency`), converted at the rate of `date` (no date: the latest rate). label names the
  * basis («قيمة 85 جرام ذهب عيار 21») and priceName the price it needs («سعر جرام الذهب عيار 21»), in the user's
- * digits: every screen and message that names the nisab takes them from here, except the zakat screen's nisab line
- * and the nisab line of its method card with karat 21, which state only Dar al-Ifta's figure beside its sources and
- * leave the fromGold24 arithmetic to the card's first-person note (SPEC §11). claimIds / sourceIds: the verified
- * claims behind the basis (karat 21: Dar al-Ifta's figure, ZAKAT_NISAB_CLAIMS; none for karat 24 or silver).
+ * digits: every screen and message that names the nisab takes them from here, except the zakat screen's nisab line,
+ * the nisab line of its method card and the learn screen's nisab paragraph with karat 21, which state only Dar
+ * al-Ifta's figure beside its sources and leave the fromGold24 arithmetic to a first-person note (SPEC §11).
+ * claimIds / sourceIds: the verified claims behind the basis (karat 21: Dar al-Ifta's figure, ZAKAT_NISAB_CLAIMS; none
+ * for karat 24 or silver).
  */
 export function nisabInfo(settings, date) {
   const basis = settings?.nisabBasis === 'silver' ? 'silver' : 'gold';

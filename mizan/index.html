@@ -5616,7 +5616,7 @@ for (const item of PROHIBITED_INSTRUMENTS) {
  * ZAKAT_NISAB_CLAIMS), and Dar al-Ifta's view where it differs; the rest follows its stated rules and the user's
  * choices in settings. Every number it names is in the registry (sources.test.js).
  */
-const SHARIA_DISCLAIMER = 'ميزان أداة تنظيم وحساب، وليس جهة فتوى. يستند في مواضع محددة إلى المعايير الشرعية لأيوفي (17 و21 و35) وقرارات مجمع الفقه الإسلامي الدولي (28 و63 و84 و121 و178)، ويأخذ في نصاب الذهب برقم دار الإفتاء المصرية (فتوى 8087 و8848)، ويذكر رأيها حين يختلف، وفي باقي المسائل يتبع قواعده المعلنة واختياراتك في الإعدادات. راجع عالمًا تثق فيه في حالتك الخاصة.';
+const SHARIA_DISCLAIMER = 'ميزان أداة تنظيم وحساب، وليس جهة فتوى. يستند في مواضع محددة إلى المعايير الشرعية لأيوفي (17 و21 و35) وقرارات مجمع الفقه الإسلامي الدولي (28 و63 و84 و121 و178)، ويأخذ افتراضيًا في نصاب الذهب برقم دار الإفتاء المصرية (فتوى 8087 و8848)، ويذكر رأيها حين يختلف، وفي باقي المسائل يتبع قواعده المعلنة واختياراتك في الإعدادات. راجع عالمًا تثق فيه في حالتك الخاصة.';
 
 const EGYPT_IFTA_NOTE = 'ملاحظة: في فوائد البنوك وشهاداتها خلاف معروف بين العلماء المعاصرين، وميزان لا يقترح أي عائد ثابت محدد مسبقًا، ويقترح البدائل الإسلامية دائمًا. ولدار الإفتاء المصرية رأي يخالف اختيار ميزان في مسائل أخرى، منها عقد تمويل الشراء بالهامش الوارد في فتواها 5075 وبيع المشغولات الذهبية بالتقسيط، ويذكره ميزان في موضعه. اسأل عالمًا تثق فيه في حالتك.';
 
@@ -10338,10 +10338,11 @@ const NO_CLAIMS = Object.freeze([]);
  * pricePerGram is the metal price used, in `priceCurrency` (settings.metalPricesCurrency); value and pricePerGramBase
  * are in the base currency (`currency`), converted at the rate of `date` (no date: the latest rate). label names the
  * basis («قيمة 85 جرام ذهب عيار 21») and priceName the price it needs («سعر جرام الذهب عيار 21»), in the user's
- * digits: every screen and message that names the nisab takes them from here, except the zakat screen's nisab line
- * and the nisab line of its method card with karat 21, which state only Dar al-Ifta's figure beside its sources and
- * leave the fromGold24 arithmetic to the card's first-person note (SPEC §11). claimIds / sourceIds: the verified
- * claims behind the basis (karat 21: Dar al-Ifta's figure, ZAKAT_NISAB_CLAIMS; none for karat 24 or silver).
+ * digits: every screen and message that names the nisab takes them from here, except the zakat screen's nisab line,
+ * the nisab line of its method card and the learn screen's nisab paragraph with karat 21, which state only Dar
+ * al-Ifta's figure beside its sources and leave the fromGold24 arithmetic to a first-person note (SPEC §11).
+ * claimIds / sourceIds: the verified claims behind the basis (karat 21: Dar al-Ifta's figure, ZAKAT_NISAB_CLAIMS; none
+ * for karat 24 or silver).
  */
 function nisabInfo(settings, date) {
   const basis = settings?.nisabBasis === 'silver' ? 'silver' : 'gold';
@@ -25099,6 +25100,8 @@ function zakat(ctx) {
   const gregorian = s.zakatCalendar === 'gregorian';
   const jewelry = ZAKAT_JEWELRY_OPTIONS[s.zakatJewelry] || ZAKAT_JEWELRY_OPTIONS.exempt;
   const hawl = z?.hawl;
+  // karat 21 states only Dar al-Ifta's figure, as the zakat screen's nisab and method lines do (fromGold24 is a note)
+  const nisabNow = nisab.karat === 21 ? digitize(`قيمة ${NISAB_GOLD_GRAMS} جرام ذهب عيار 21`) : nisab.label;
   return [
     p('الزكاة ركن من أركان الإسلام وبتجب في المال لما يبلغ النصاب ويمر عليه سنة هجرية كاملة (الحول).'),
     sub('النصاب'),
@@ -25107,7 +25110,10 @@ function zakat(ctx) {
     // workmanship is Mizan's; 85 g of pure gold (24K) is offered saying only that scholars differ on the karat (no
     // verified page states it), named for no one; the silver weight is Mizan's rule (no verified claim). The basis in
     // force is nisabInfo's label (SPEC §11, §15.0).
-    p(digitize(`نصاب الذهب قيمة ${NISAB_GOLD_GRAMS} جرام ذهب. ودار الإفتاء المصرية بتقدّره بالذهب عيار 21 غير المشغول أو ما يساويه من العيارات التانية (فتوى 8087 و8848)، وميزان بيحسبه افتراضيًا بسعر جرام عيار 21 من غير مصنعية. والعلماء مختلفين في العيار، فتقدر تختار بدله من الإعدادات ${NISAB_GOLD_GRAMS} جرام ذهب خالص (عيار 24). أما نصاب الفضة فميزان بيحسبه ${NISAB_SILVER_GRAMS} جرام فضة. وميزان بيحسب دلوقتي على `), strong(nisab.label), ' حسب اختيارك في الإعدادات.'),
+    p(digitize(`نصاب الذهب قيمة ${NISAB_GOLD_GRAMS} جرام ذهب. ودار الإفتاء المصرية بتقدّره بالذهب عيار 21 غير المشغول أو ما يساويه من العيارات التانية (فتوى 8087 و8848)، وميزان بيحسبه افتراضيًا بسعر جرام عيار 21 من غير مصنعية. والعلماء مختلفين في العيار، فتقدر تختار بدله من الإعدادات ${NISAB_GOLD_GRAMS} جرام ذهب خالص (عيار 24). أما نصاب الفضة فميزان بيحسبه ${NISAB_SILVER_GRAMS} جرام فضة. وميزان بيحسب دلوقتي على `), strong(nisabNow), ' حسب اختيارك في الإعدادات.'),
+    // Mizan's own pricing of the 21K gram from the 24K price, said in the first person and outside the paragraph that
+    // gives Dar al-Ifta's figure (methodology §11.1)
+    nisab.fromGold24 ? h('p.small.muted', digitize('سعر عيار 21 مش متسجل، فحسبناه من سعر عيار 24 × 21 ÷ 24.')) : null,
     h('div.learn-facts',
       kv('النصاب الحالي', !nisab.missingPrice ? h('span.amount', money(nisab.value)) : 'لسه مفيش سعر مدخل'),
       kv('نسبة الزكاة', h('span', pct(gregorian ? ZAKAT_RATE_GREGORIAN : ZAKAT_RATE_HIJRI, gregorian ? 3 : 1), gregorian ? ' (سنة ميلادية)' : ' (سنة هجرية)')),
@@ -25153,7 +25159,7 @@ function zakat(ctx) {
       'يقارن الصافي بالنصاب، ولو بلغه يضرب في نسبة الزكاة.',
       'يربط الحول بتاريخ البداية اللي حددته، ويسجل مدفوعاتك ويظهر المتبقي.',
     ]),
-    source('المراجع: المعيار الشرعي لأيوفي رقم 35 (زكاة الأسهم)، وقرارا مجمع الفقه الإسلامي الدولي 28 (4/3) و121 (13/3)، وفتاوى دار الإفتاء المصرية 8767 (زكاة الأسهم) و8087 (مقدار النصاب) و8848 (زكاة الحُلي، والنصاب فيها كمان). وباقي الأحكام من قواعد ميزان الشرعية، مع بيان الخلاف في مواضعه.', REFS.zakat),
+    source('المراجع: المعيار الشرعي لأيوفي رقم 35 (زكاة الأسهم)، وقرارا مجمع الفقه الإسلامي الدولي 28 (4/3) و121 (13/3)، وفتاوى دار الإفتاء المصرية 8767 (زكاة الأسهم) و8087 (مقدار النصاب) و8848 (زكاة الحُلي ونصاب الذهب). وباقي الأحكام من قواعد ميزان الشرعية، مع بيان الخلاف في مواضعه.', REFS.zakat),
     linkRow(ctx, [
       { label: 'حاسبة الزكاة', route: 'zakat', icon: 'coins' },
       { label: 'الإعدادات', route: 'settings', icon: 'settings', variant: 'ghost' },
@@ -28225,7 +28231,7 @@ function legacyCopy(text) {
 }
 
 const reduceMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-const scrollToEl = (el) => el && el.scrollIntoView({ behavior: reduceMotion() ? 'auto' : 'smooth', block: 'start' });
+const scrollToEl = (el, instant = false) => el && el.scrollIntoView({ behavior: instant || reduceMotion() ? 'auto' : 'smooth', block: 'start' });
 
 function settingsCard(id, props) {
   const el = card({ ...props, cls: ['settings-card', props.cls] });
@@ -29468,7 +29474,9 @@ const view = {
       const token = `${ctx.params.section}|${typeof location !== 'undefined' ? location.hash : ''}`;
       if (fresh || vs.scrolledTo !== token) {
         vs.scrolledTo = token;
-        setTimeout(() => scrollToEl(document.getElementById(`settings-${ctx.params.section}`)), 80);
+        // a deep link jumps at once: the shell's re-render after an async card update (the linked file's info) calls
+        // scrollTo, which would cancel a smooth scroll still under way and leave the page at the top
+        setTimeout(() => scrollToEl(document.getElementById(`settings-${ctx.params.section}`), true), 80);
       }
     } else vs.scrolledTo = null;
     return page;

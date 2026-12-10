@@ -706,43 +706,43 @@ next step. Never show raw ids or English to the user.
   Where Dar al-Ifta differs (fatwa 5075 on the margin-financing contract described in its question; fatwas 820, 4001 and
   5018 on wrought gold sold on deferred payment or online), Mizan keeps these rules and the copy states both views.
 - Profit-sharing returns are always called "متوقع" (expected), never guaranteed.
-- Zakat: nisab = the value of 85 g of gold of the karat in `settings.nisabGoldKarat` (basis gold, the default) or of 595 g
-  of silver (`nisabBasis: 'silver'`). The default karat, 21, is Dar al-Ifta's figure (`ZAKAT_NISAB_CLAIMS`): fatwa 8087
-  says that what is applied in our time is that the nisab is what equals 85 g of unworked 21K gold, and fatwa 8848 puts
-  it at 85 g of 21K gold or what equals it in the other karats. Mizan reads "unworked" (غير المشغول) as the gram price
-  without workmanship (من غير مصنعية), and, with no 21K price but a 24K one, prices the 21K gram as 24K × 21 / 24 (its
-  own arithmetic, said as such: the zakat screen's nisab line and its method card's nisab line state only Dar al-Ifta's
-  figure, whatever price it is valued from, and the nisab card's first-person note gives the arithmetic). Karat 24 (85 g
-  of pure gold) is offered as an option no verified page states: the copy says only that scholars differ on the karat
-  and names no one. The silver weight has no verified claim and is Mizan's rule. Saved data without the key gets 21
-  (migrate fills the default; `SCHEMA_VERSION` stays 2); any other value is refused by `settings/update`, reset to 21
-  by `repairState` and read as 21 by `nisabInfo`. Rate 2.5% per Hijri year (2.577% when the user chooses the Gregorian year); all cash and cash-like holdings are zakatable, except riba interest and impermissible profit waiting
-  to be given away (not owned: deducted from the base, always); trade/investment gold & silver at market value;
-  personal jewelry per the user's setting (default: exempt; the two views and who holds each as Dar al-Ifta fatwa 8848
-  names them: the majority of jurists (the Malikis, the Shafi'is in their most evident view, the Hanbalis in the
-  apparent position of the school) exempt it, the Hanafis, with a saying of al-Shafi'i and a narration from Ahmad,
-  levy zakat on it at the nisab; the fatwa chooses no zakat on a woman's jewelry worn for adornment, and zakat at the
-  nisab when it is held for trade, purely for saving or for investment; the learn screen gives that choice, and the
-  option notes rank neither view; the jewelry item notes add Mizan's own rule, naming no school, that the choice applies
-  to every gold or silver holding marked as personal-use jewelry); stocks/funds by `zakatablePct`
-  (default 100% as a precaution; for long-term holdings the user may lower it to the company's zakatable-asset ratio,
-  IIFA resolutions 28 (4/3) and 121 (13/3) (a footnote on the Academy's page for 28 points to a resolution 120 (13/3) on
-  the same subject; the page Mizan verified is numbered 121) and AAOIFI SS 35 4/2/4; Dar al-Ifta fatwa 8767 levies zakat
-  on the profit only for a non-commercial company's shares not bought for trade and at market value for a commercial
-  company's shares, and the learn screen states both views; 0% when the company or fund pays the
-  zakat itself); a business share by its
-  zakatable assets only (cash, stock at market value, collectible receivables, minus its near debts; no zakat on
-  equipment and premises); real estate bought with the intent to trade (resell for profit) at market value (100%) even
-  before it is offered for sale, every hawl (the majority view in Dar al-Ifta fatwa 6851 (2021): the Hanafis, Shafi'is
-  and Hanbalis levy it yearly on a trader who holds goods waiting for the price to rise, the Malikis only after the sale
-  and for one year, and the fatwa, answering a question on shares bought and held for a rise, chooses the Maliki view;
-  the same body's fatwa 8767 (2025) zakats a share bought to be sold when its price rises as trade goods at market value
-  at the end of the hawl. The zakat item note states both views, 6851's choice and what it answered, 8767's rule, and
-  the rule Mizan keeps with its reason (the majority view, which agrees with 8767), cites both fatwas and tells the user
-  to ask a scholar), personal-use/rental real estate 0% (rent saved is already cash); collectible
-  receivables included; debts due within the year, negative balances (overdraft, card) and unpaid zakat of earlier hawls
-  deducted (setting); zakat is due only if net ≥ nisab on the hawl date; a hawl that ends below the nisab lapses and a
-  new one starts when the wealth reaches the nisab again.
+- Zakat: nisab = the value of 85 g of gold of the karat in `settings.nisabGoldKarat` (basis gold, the default) or of 595
+  g of silver (`nisabBasis: 'silver'`). The default karat, 21, is Dar al-Ifta's figure (`ZAKAT_NISAB_CLAIMS`): fatwa
+  8087 says that what is applied in our time is that the nisab is what equals 85 g of unworked 21K gold, and fatwa 8848
+  puts it at 85 g of 21K gold or what equals it in the other karats. Mizan reads "unworked" (غير المشغول) as the gram
+  price without workmanship (من غير مصنعية), and, with no 21K price but a 24K one, prices the 21K gram as 24K × 21 / 24
+  (its own arithmetic, said as such: the zakat screen's nisab line, its method card's nisab line and the learn screen's
+  nisab paragraph state only Dar al-Ifta's figure, whatever price it is valued from, and a first-person note (on the
+  nisab card and under the learn paragraph) gives the arithmetic). Karat 24 (85 g of pure gold) is offered as an option
+  no verified page states: the copy says only that scholars differ on the karat and names no one. The silver weight has
+  no verified claim and is Mizan's rule. Saved data without the key gets 21 (migrate fills the default; `SCHEMA_VERSION`
+  stays 2); any other value is refused by `settings/update`, reset to 21 by `repairState` and read as 21 by `nisabInfo`.
+  Rate 2.5% per Hijri year (2.577% when the user chooses the Gregorian year); all cash and cash-like holdings are
+  zakatable, except riba interest and impermissible profit waiting to be given away (not owned: deducted from the base,
+  always); trade/investment gold & silver at market value; personal jewelry per the user's setting (default: exempt; the
+  two views and who holds each as Dar al-Ifta fatwa 8848 names them: the majority of jurists (the Malikis, the Shafi'is
+  in their most evident view, the Hanbalis in the apparent position of the school) exempt it, the Hanafis, with a saying
+  of al-Shafi'i and a narration from Ahmad, levy zakat on it at the nisab; the fatwa chooses no zakat on a woman's
+  jewelry worn for adornment, and zakat at the nisab when it is held for trade, purely for saving or for investment; the
+  learn screen gives that choice, and the option notes rank neither view; the jewelry item notes add Mizan's own rule,
+  naming no school, that the choice applies to every gold or silver holding marked as personal-use jewelry);
+  stocks/funds by `zakatablePct` (default 100% as a precaution; for long-term holdings the user may lower it to the
+  company's zakatable-asset ratio, IIFA resolutions 28 (4/3) and 121 (13/3) (a footnote on the Academy's page for 28
+  points to a resolution 120 (13/3) on the same subject; the page Mizan verified is numbered 121) and AAOIFI SS 35
+  4/2/4; Dar al-Ifta fatwa 8767 levies zakat on the profit only for a non-commercial company's shares not bought for
+  trade and at market value for a commercial company's shares, and the learn screen states both views; 0% when the
+  company or fund pays the zakat itself); a business share by its zakatable assets only (cash, stock at market value,
+  collectible receivables, minus its near debts; no zakat on equipment and premises); real estate bought with the intent
+  to trade (resell for profit) at market value (100%) even before it is offered for sale, every hawl (the majority view
+  in Dar al-Ifta fatwa 6851 (2021): the Hanafis, Shafi'is and Hanbalis levy it yearly on a trader who holds goods
+  waiting for the price to rise, the Malikis only after the sale and for one year, and the fatwa, answering a question
+  on shares bought and held for a rise, chooses the Maliki view; the same body's fatwa 8767 (2025) zakats a share bought
+  to be sold when its price rises as trade goods at market value at the end of the hawl. The zakat item note states both
+  views, 6851's choice and what it answered, 8767's rule, and the rule Mizan keeps with its reason (the majority view,
+  which agrees with 8767), cites both fatwas and tells the user to ask a scholar), personal-use/rental real estate 0%
+  (rent saved is already cash); collectible receivables included; debts due within the year, negative balances
+  (overdraft, card) and unpaid zakat of earlier hawls deducted (setting); zakat is due only if net ≥ nisab on the hawl
+  date; a hawl that ends below the nisab lapses and a new one starts when the wealth reaches the nisab again.
 - Riba interest received is not income: it is tracked separately (`dispose` category) and must be given away to
   public-benefit causes without intending reward; purification of stock income by `purificationPct` (dividends × ratio),
   a simpler method than AAOIFI SS 21 3/4/6/4 (the company's prohibited income per share × the shares held at the end of
@@ -756,9 +756,9 @@ next step. Never show raw ids or English to the user.
   margin-financing contract in fatwa 5075's question and on wrought gold.
 - The 2.5% rate is backed for shares by Dar al-Ifta fatwa 8767 and IIFA 28 ("ربع العشر"). The gold nisab of 85 g of 21K
   is backed by Dar al-Ifta fatwas 8087 and 8848 (above), and the copy names Dar al-Ifta only beside that figure, with
-  its links (`SHARIA_DISCLAIMER` names it with the two fatwa numbers, without links, as it names the AAOIFI standards
-  and IIFA resolutions Mizan rests on); 85 g of 24K is named for no one (the copy says only that scholars differ on the
-  karat), and the 595 g silver nisab has no verified claim and is a Mizan rule.
+  its links (`SHARIA_DISCLAIMER` names it as Mizan's default, with the two fatwa numbers and without links, as it names
+  the AAOIFI standards and IIFA resolutions Mizan rests on); 85 g of 24K is named for no one (the copy says only that
+  scholars differ on the karat), and the 595 g silver nisab has no verified claim and is a Mizan rule.
 
 ## 12. Demo data (for demo.js and tests)
 Today 2026-12-09. Payday 1. Accounts: كاش (3,500), حساب جاري بنك مصر (opening ~35,000), فودافون كاش (1,200),
@@ -1225,14 +1225,15 @@ Hidden when `sample` resolves null or a call rejects `not_granted`/`sampling_dis
     reason for the yearly rule Mizan keeps; Mizan's note on shares cites 8767 and not 6851.
   - The gold nisab: 85 g of 21K gold is Dar al-Ifta's figure (`ZAKAT_NISAB_CLAIMS`, fatwas 8087 and 8848), and the copy
     names Dar al-Ifta only beside it, with its links: the 21K option and its links in settings and onboarding, the zakat
-    screen's nisab line and method line, the learn screen's nisab paragraph (its references line names 8087 and
-    8848), and the 21K note in the assistant's `getZakatDetails` result (`nisab.goldKarats`, whose sources it lists
-    whatever the setting); `SHARIA_DISCLAIMER` names the figure with its two fatwa numbers, without links, as it names
-    the AAOIFI standards and IIFA resolutions. Reading "unworked" as the price without workmanship and pricing the 21K
-    gram from the 24K one are Mizan's: the nisab line and the method line state only the figure, whatever price it is
-    valued from, and the nisab card's first-person note says the 21K gram was priced from the 24K one. 85 g of 24K
-    (pure) gold is offered as an option no verified page states: the copy says only that scholars differ on the karat
-    and names no one.
+    screen's nisab line and method line, the learn screen's nisab paragraph (its references line names 8087 and 8848),
+    and the 21K note in the assistant's `getZakatDetails` result (`nisab.goldKarats`, whose sources it lists whatever
+    the setting); `SHARIA_DISCLAIMER` names the figure as Mizan's default («ويأخذ افتراضيًا»), with its two fatwa
+    numbers and without links, as it names the AAOIFI standards and IIFA resolutions. Reading "unworked" as the price
+    without workmanship and pricing the 21K gram from the 24K one are Mizan's: the nisab line, the method line and the
+    learn screen's nisab paragraph state only the figure, whatever price it is valued from, and a first-person note (the
+    nisab card's, and one under the learn paragraph) says the 21K gram was priced from the 24K one. 85 g of 24K (pure)
+    gold is offered as an option no verified page states: the copy says only that scholars differ on the karat and names
+    no one.
   - Schools of law and the majority (الحنفية، المالكية، الشافعية، الحنابلة، جمهور الفقهاء) are named only in a text that
     cites a verified claim whose quote names them, and only as the quote does: today the personal-jewelry notes and the
     learn screen's jewelry paragraph (fatwa 8848) and the trade real-estate note (fatwa 6851, which also cites 8767).
@@ -1406,12 +1407,15 @@ export function findTip(id) → { section, tip } | null
 | `saudi`: لو فلوسك بالريال | `saudi-options` | ask banks and providers for Sharia-compliant products and check the licence; Sah described only from the Ministry of Finance pages, as dated announcements (the 2024 launch, the February 2025 ijara change), with no rate; the return can change per issue, and the user checks that issues continue | mizan_guidance | `local:cma-deal-only-authorised`, `local:sah-launch-gov-savings-sukuk`, `local:sah-ijara-structure-2025` |
 |  | `saudi-currency` | if you will spend the money in pounds later, the exchange rate is a risk too; Mizan shows both currencies (§13) | mizan_guidance | – |
 
-- **Verified registry** (pass of 2026-12-09; quotes copied from the opened pages, `checkedAt` 2026-12-09; the two
-  fatwas of the 2026-12-10 pass have `checkedAt` 2026-12-10). Claims that no tip or rule cites yet are there for the
-  zakat, settings and learn screens: zakat on shares (`sharia:aaoifi-ss35-zakah-shares-funds`,
+- **Verified registry** (pass of 2026-12-09; quotes copied from the opened pages, `checkedAt` 2026-12-09; the three
+  fatwas of the 2026-12-10 passes (8848, 6851, 8087) have `checkedAt` 2026-12-10). Claims that no tip or rule cites yet
+  are there for the zakat, settings and learn screens: zakat on shares (`sharia:aaoifi-ss35-zakah-shares-funds`,
   `sharia:iifa-28-zakah-shares`, `sharia:iifa-121-zakah-income-shares`, `sharia:ifta-8767-zakah-shares`), personal
   jewelry (`sharia:ifta-8848-jewelry-zakat`: the jewelry option notes and items, the settings choice and the learn
-  screen) and real estate bought for trade (`sharia:ifta-6851-trade-goods-mutarabbis`: its zakat item note; §6.2, §11).
+  screen), real estate bought for trade (`sharia:ifta-6851-trade-goods-mutarabbis`: its zakat item note; §6.2, §11) and
+  the gold nisab (`sharia:ifta-8087-gold-nisab-21`, `sharia:ifta-8848-gold-nisab-21-or-equivalent`, together
+  `ZAKAT_NISAB_CLAIMS`: the karat 21 option, the zakat screen's nisab line and method card, the learn screen and the
+  assistant's zakat details; §11).
 
 | source id | publisher | no., year | claims | tips | advice rules |
 |---|---|---|---|---|---|
@@ -1440,8 +1444,9 @@ export function findTip(id) → { section, tip } | null
 | `ifta-fatwa-5018` | دار الإفتاء المصرية | 5018, 2020 | `sharia:ifta-5018-gold-online` | `sharia-prohibited` | – |
 | `ifta-fatwa-5075` | دار الإفتاء المصرية | 5075, 2019 | `sharia:ifta-5075-margin` | `sharia-prohibited` | – |
 | `ifta-fatwa-8767` | دار الإفتاء المصرية | 8767, 2025 | `sharia:ifta-8767-zakah-shares` | – | – |
-| `ifta-fatwa-8848` | دار الإفتاء المصرية | 8848, 2025 | `sharia:ifta-8848-jewelry-zakat` | – | – |
+| `ifta-fatwa-8848` | دار الإفتاء المصرية | 8848, 2025 | `sharia:ifta-8848-jewelry-zakat`, `sharia:ifta-8848-gold-nisab-21-or-equivalent` | – | – |
 | `ifta-fatwa-6851` | دار الإفتاء المصرية | 6851, 2021 | `sharia:ifta-6851-trade-goods-mutarabbis` | – | – |
+| `ifta-fatwa-8087` | دار الإفتاء المصرية | 8087, 2023 | `sharia:ifta-8087-gold-nisab-21` | – | – |
 | `aaoifi-ss21` | AAOIFI | 21, 2004 | `sharia:aaoifi-ss21-screening-thresholds`, `sharia:aaoifi-ss21-purification`, `sharia:aaoifi-ss21-margin-short-sale-derivatives`, `sharia:aaoifi-ss21-bonds-prohibited` | `sharia-stocks`, `before-zakat-purify`, `sharia-purify`, `sharia-prohibited`, `sharia-no-riba` | `exit-noncompliant` (stocks and equity funds: screening thresholds; sukuk and money-market: bonds prohibited), `review-holdings`, `purify-first`, `screen-stocks`, and the policy `zakat` section (purification) |
 | `aaoifi-ss17` | AAOIFI | 17, 2003 | `sharia:aaoifi-ss17-sukuk-vs-bonds` | `build-expected` | – |
 | `aaoifi-ss35` | AAOIFI | 35, 2008 | `sharia:aaoifi-ss35-zakah-shares-funds` | – | – |

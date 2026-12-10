@@ -176,7 +176,7 @@ function legacyCopy(text) {
 }
 
 const reduceMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-const scrollToEl = (el) => el && el.scrollIntoView({ behavior: reduceMotion() ? 'auto' : 'smooth', block: 'start' });
+const scrollToEl = (el, instant = false) => el && el.scrollIntoView({ behavior: instant || reduceMotion() ? 'auto' : 'smooth', block: 'start' });
 
 function settingsCard(id, props) {
   const el = card({ ...props, cls: ['settings-card', props.cls] });
@@ -1419,7 +1419,9 @@ export const view = {
       const token = `${ctx.params.section}|${typeof location !== 'undefined' ? location.hash : ''}`;
       if (fresh || vs.scrolledTo !== token) {
         vs.scrolledTo = token;
-        setTimeout(() => scrollToEl(document.getElementById(`settings-${ctx.params.section}`)), 80);
+        // a deep link jumps at once: the shell's re-render after an async card update (the linked file's info) calls
+        // scrollTo, which would cancel a smooth scroll still under way and leave the page at the top
+        setTimeout(() => scrollToEl(document.getElementById(`settings-${ctx.params.section}`), true), 80);
       }
     } else vs.scrolledTo = null;
     return page;

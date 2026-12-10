@@ -641,7 +641,7 @@ async function shariaCopy({ openApp, assert, shotsDir }) {
     'أو لو الشركة مش تجارية (خدمية أو إنتاجية أو صناعية) ففي الربح بس، وأسهم الشركة التجارية بقيمتها السوقية (دار الإفتاء المصرية)',
     'النصاب بيتفحص في يوم تمام الحول: لو الصافي أقل منه مفيش زكاة عن الحول ده، والحول بينتهي هنا، وأول ما أموالك توصل للنصاب تاني حدّد بداية حول جديد.',
     // the disclaimer: the gold nisab is Dar al-Ifta's figure (fatwas 8087 and 8848), Mizan's default
-    'ويأخذ في نصاب الذهب برقم دار الإفتاء المصرية (فتوى 8087 و8848)، ويذكر رأيها حين يختلف، وفي باقي المسائل يتبع قواعده المعلنة واختياراتك في الإعدادات.',
+    'ويأخذ افتراضيًا في نصاب الذهب برقم دار الإفتاء المصرية (فتوى 8087 و8848)، ويذكر رأيها حين يختلف، وفي باقي المسائل يتبع قواعده المعلنة واختياراتك في الإعدادات.',
     // the nisab in force (silver here), then the three choices: 85 g of 21K named as Dar al-Ifta's figure and Mizan's
     // default, 85 g of 24K named for no one
     'النصاب دلوقتي: قيمة 595 جرام فضة. والاختيارات في الإعدادات: قيمة 85 جرام ذهب عيار 21 (رقم دار الإفتاء المصرية، وده افتراض ميزان)، أو 85 جرام ذهب عيار 24 (ذهب خالص)، أو 595 جرام فضة. بنحسبه من سعر الجرام اللي سجلته، من غير مصنعية.',
@@ -749,6 +749,16 @@ async function nisabBasisLine({ openApp, assert, shotsDir }) {
   assert.ok(methodNisab.startsWith('النصاب دلوقتي: قيمة 85 جرام ذهب عيار 21. والاختيارات في الإعدادات:'), `method nisab line: ${methodNisab}`);
   assert.ok(!methodNisab.includes('محسوب من سعر عيار 24'), `method nisab line says no arithmetic: ${methodNisab}`);
   await card.screenshot({ path: path.join(shotsDir, 'zakat-nisab-21-from-24.png'), style: NO_CHROME });
+  // the learn screen's nisab paragraph states the same figure, and the arithmetic is only in a first-person note under it
+  await h.goto('learn');
+  await page.locator('#learn-zakat > summary').click();
+  await h.settle(100);
+  const learnZakat = plain(await page.locator('#learn-zakat').innerText());
+  assert.ok(learnZakat.includes('وميزان بيحسب دلوقتي على قيمة 85 جرام ذهب عيار 21 حسب اختيارك في الإعدادات.'), `learn nisab paragraph: ${learnZakat.slice(0, 900)}`);
+  assert.ok(!learnZakat.includes('محسوب من سعر عيار 24'), `learn nisab paragraph says no arithmetic: ${learnZakat.slice(0, 900)}`);
+  assert.ok(learnZakat.includes('سعر عيار 21 مش متسجل، فحسبناه من سعر عيار 24 × 21 ÷ 24.'), `learn first-person note: ${learnZakat.slice(0, 1200)}`);
+  await h.goto('zakat');
+  await h.settle(100);
 
   // no gold price at all: the alert names the 21K price, and the 24K one as the other way
   n = await show({ metalPrices: { gold24: 0 } });

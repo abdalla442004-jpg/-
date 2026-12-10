@@ -293,7 +293,7 @@ test('constants: each condition and prohibited instrument names a body only when
   for (const n of ['8087', '8848']) assert.ok(sourceById(`ifta-fatwa-${n}`), `fatwa ${n}`);
   assert.deepEqual(sourceIdsForClaims(ZAKAT_NISAB_CLAIMS), ['ifta-fatwa-8087', 'ifta-fatwa-8848']);
   assert.ok(SHARIA_DISCLAIMER.includes('(17 و21 و35)') && SHARIA_DISCLAIMER.includes('(28 و63 و84 و121 و178)'));
-  assert.ok(SHARIA_DISCLAIMER.includes('ويأخذ في نصاب الذهب برقم دار الإفتاء المصرية (فتوى 8087 و8848)'));
+  assert.ok(SHARIA_DISCLAIMER.includes('ويأخذ افتراضيًا في نصاب الذهب برقم دار الإفتاء المصرية (فتوى 8087 و8848)'));
   // every number in it is one of those
   assert.deepEqual([...SHARIA_DISCLAIMER.matchAll(/\d+/g)].map((m) => m[0]),
     ['17', '21', '35', '28', '63', '84', '121', '178', '8087', '8848']);
