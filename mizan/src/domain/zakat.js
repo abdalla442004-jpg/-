@@ -153,9 +153,9 @@ const NO_CLAIMS = Object.freeze([]);
  * are in the base currency (`currency`), converted at the rate of `date` (no date: the latest rate). label names the
  * basis («قيمة 85 جرام ذهب عيار 21») and priceName the price it needs («سعر جرام الذهب عيار 21»), in the user's
  * digits: every screen and message that names the nisab takes them from here, except the zakat screen's nisab line
- * with karat 21, which states only Dar al-Ifta's figure beside its sources and leaves the fromGold24 arithmetic to
- * the card's first-person note (SPEC §11). claimIds / sourceIds: the verified claims behind the basis (karat 21: Dar
- * al-Ifta's figure, ZAKAT_NISAB_CLAIMS; none for karat 24 or silver).
+ * and the nisab line of its method card with karat 21, which state only Dar al-Ifta's figure beside its sources and
+ * leave the fromGold24 arithmetic to the card's first-person note (SPEC §11). claimIds / sourceIds: the verified
+ * claims behind the basis (karat 21: Dar al-Ifta's figure, ZAKAT_NISAB_CLAIMS; none for karat 24 or silver).
  */
 export function nisabInfo(settings, date) {
   const basis = settings?.nisabBasis === 'silver' ? 'silver' : 'gold';
@@ -982,7 +982,7 @@ function zakatWarnings(settings, nisab, hawl, aboveNisab, asOf, fx = { estimated
     const or24 = nisab.karat === 21 ? ` (أو سعر عيار ${formatNumber(24, { digits })} ليُحسب منه)` : '';
     warnings.push({
       code: 'missing_price',
-      message: `سعر ${metal} غير مُدخل: لا يمكن معرفة النصاب (${nisab.label}) ولا حساب الزكاة المستحقة. أدخل من الإعدادات ${nisab.priceName}${or24}.`,
+      message: `سعر ${metal} غير مُدخل: لا يمكن معرفة النصاب، وهو ${nisab.label}، ولا حساب الزكاة المستحقة. أدخل من الإعدادات ${nisab.priceName}${or24}.`,
     });
   } else {
     const updated = String(settings.metalPricesUpdatedAt || '').slice(0, 10);

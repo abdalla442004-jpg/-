@@ -67,8 +67,12 @@ function methodLines(settings, nisab) {
   // on this line whatever the setting; 85 g of pure gold (24K) is an option no verified page states, named for no one
   const nisabSources = sourceLinks(sourcesFor(NISAB_GOLD_KARAT_OPTIONS[21].sourceIds), { compact: true });
   const choices = digitize(`والاختيارات في الإعدادات: قيمة ${NISAB_GOLD_GRAMS} جرام ذهب عيار 21 (رقم دار الإفتاء المصرية، وده افتراض ميزان)، أو ${NISAB_GOLD_GRAMS} جرام ذهب عيار 24 (ذهب خالص)، أو ${NISAB_SILVER_GRAMS} جرام فضة.`);
+  // karat 21 states only Dar al-Ifta's figure, as on the nisab line, whatever price it is valued from: this line
+  // credits the figure to Dar al-Ifta and carries its sources, so the fromGold24 arithmetic (Mizan's own) is never
+  // said here but only in the nisab card's first-person note (SPEC §11); karat 24 and silver take nisabInfo's label
+  const now = nisab.karat === 21 ? digitize(`قيمة ${NISAB_GOLD_GRAMS} جرام ذهب عيار 21`) : nisab.label;
   return [
-    [h('span', `النصاب دلوقتي: ${nisab.label}. ${choices} بنحسبه من سعر الجرام اللي سجلته، من غير مصنعية.`), nisabSources],
+    [h('span', `النصاب دلوقتي: ${now}. ${choices} بنحسبه من سعر الجرام اللي سجلته، من غير مصنعية.`), nisabSources],
     `المقدار: ${pct(ZAKAT_RATE_HIJRI, 1)} عن السنة الهجرية، و${pct(ZAKAT_RATE_GREGORIAN, 3)} لو بتحسب بالسنة الميلادية.`,
     'الحول: سنة كاملة من يوم ما أموالك تبلغ النصاب. الزكاة بتتحسب على أموالك في يوم تمام الحول.',
     'بتدخل في الوعاء: كل النقدية في الحسابات، والاستثمارات بقيمتها السوقية مضروبة في نسبة الزكاة، والديون المرجو سدادها لك.',

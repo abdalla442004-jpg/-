@@ -741,6 +741,13 @@ async function nisabBasisLine({ openApp, assert, shotsDir }) {
   assert.deepEqual(n.links, ifta);
   assert.match(n.card, /قيمة النصاب 490,875/, '85 x 6,600 x 21 / 24');
   assert.equal(plain(await card.locator('.zk-nisab-from24').innerText()), 'سعر عيار 21 مش متسجل، فحسبناه من سعر عيار 24 × 21 ÷ 24. سجّل سعر جرام عيار 21 من غير مصنعية عشان النصاب يبقى بسعر السوق.');
+  // the method card's nisab line credits the figure to Dar al-Ifta and carries its sources: it states only the figure
+  // too, and the arithmetic stays in the card's first-person note
+  await page.locator('.zk-method > summary').click();
+  await h.settle(100);
+  const methodNisab = plain(await page.locator('.zk-method-list > li').first().innerText());
+  assert.ok(methodNisab.startsWith('النصاب دلوقتي: قيمة 85 جرام ذهب عيار 21. والاختيارات في الإعدادات:'), `method nisab line: ${methodNisab}`);
+  assert.ok(!methodNisab.includes('محسوب من سعر عيار 24'), `method nisab line says no arithmetic: ${methodNisab}`);
   await card.screenshot({ path: path.join(shotsDir, 'zakat-nisab-21-from-24.png'), style: NO_CHROME });
 
   // no gold price at all: the alert names the 21K price, and the 24K one as the other way

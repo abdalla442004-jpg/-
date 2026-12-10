@@ -711,12 +711,12 @@ next step. Never show raw ids or English to the user.
   says that what is applied in our time is that the nisab is what equals 85 g of unworked 21K gold, and fatwa 8848 puts
   it at 85 g of 21K gold or what equals it in the other karats. Mizan reads "unworked" (غير المشغول) as the gram price
   without workmanship (من غير مصنعية), and, with no 21K price but a 24K one, prices the 21K gram as 24K × 21 / 24 (its
-  own arithmetic, said as such: the zakat screen's nisab line states only Dar al-Ifta's figure, whatever price it is
-  valued from, and the nisab card's first-person note gives the arithmetic). Karat 24 (85 g of pure gold) is offered as
-  an option no verified page states: the copy says only that scholars differ on the karat and names no one. The silver
-  weight has no verified claim and is Mizan's rule. Saved data without the key gets 21 (migrate fills
-  the default; `SCHEMA_VERSION` stays 2); any other value is refused by `settings/update`, reset to 21 by `repairState`
-  and read as 21 by `nisabInfo`. Rate 2.5% per Hijri year (2.577% when the user chooses the Gregorian year); all cash and cash-like holdings are zakatable, except riba interest and impermissible profit waiting
+  own arithmetic, said as such: the zakat screen's nisab line and its method card's nisab line state only Dar al-Ifta's
+  figure, whatever price it is valued from, and the nisab card's first-person note gives the arithmetic). Karat 24 (85 g
+  of pure gold) is offered as an option no verified page states: the copy says only that scholars differ on the karat
+  and names no one. The silver weight has no verified claim and is Mizan's rule. Saved data without the key gets 21
+  (migrate fills the default; `SCHEMA_VERSION` stays 2); any other value is refused by `settings/update`, reset to 21
+  by `repairState` and read as 21 by `nisabInfo`. Rate 2.5% per Hijri year (2.577% when the user chooses the Gregorian year); all cash and cash-like holdings are zakatable, except riba interest and impermissible profit waiting
   to be given away (not owned: deducted from the base, always); trade/investment gold & silver at market value;
   personal jewelry per the user's setting (default: exempt; the two views and who holds each as Dar al-Ifta fatwa 8848
   names them: the majority of jurists (the Malikis, the Shafi'is in their most evident view, the Hanbalis in the
@@ -1229,9 +1229,10 @@ Hidden when `sample` resolves null or a call rejects `not_granted`/`sampling_dis
     8848), and the 21K note in the assistant's `getZakatDetails` result (`nisab.goldKarats`, whose sources it lists
     whatever the setting); `SHARIA_DISCLAIMER` names the figure with its two fatwa numbers, without links, as it names
     the AAOIFI standards and IIFA resolutions. Reading "unworked" as the price without workmanship and pricing the 21K
-    gram from the 24K one are Mizan's: the nisab line states only the figure, whatever price it is valued from, and the
-    nisab card's first-person note says the 21K gram was priced from the 24K one. 85 g of 24K (pure) gold is offered as
-    an option no verified page states: the copy says only that scholars differ on the karat and names no one.
+    gram from the 24K one are Mizan's: the nisab line and the method line state only the figure, whatever price it is
+    valued from, and the nisab card's first-person note says the 21K gram was priced from the 24K one. 85 g of 24K
+    (pure) gold is offered as an option no verified page states: the copy says only that scholars differ on the karat
+    and names no one.
   - Schools of law and the majority (الحنفية، المالكية، الشافعية، الحنابلة، جمهور الفقهاء) are named only in a text that
     cites a verified claim whose quote names them, and only as the quote does: today the personal-jewelry notes and the
     learn screen's jewelry paragraph (fatwa 8848) and the trade real-estate note (fatwa 6851, which also cites 8767).

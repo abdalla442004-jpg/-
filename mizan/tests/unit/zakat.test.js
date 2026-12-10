@@ -487,13 +487,13 @@ test('computeZakat: a missing gold price means the nisab cannot be judged', () =
   assert.equal(z.due, 0);
   assert.equal(z.remainingCurrent, 0);
   assert.deepEqual(codes(z), ['missing_price'], 'no below_nisab or stale warning without a price');
-  assert.equal(z.warnings[0].message, 'سعر الذهب غير مُدخل: لا يمكن معرفة النصاب (قيمة 85 جرام ذهب عيار 21) ولا حساب الزكاة المستحقة. أدخل من الإعدادات سعر جرام الذهب عيار 21 (أو سعر عيار 24 ليُحسب منه).');
+  assert.equal(z.warnings[0].message, 'سعر الذهب غير مُدخل: لا يمكن معرفة النصاب، وهو قيمة 85 جرام ذهب عيار 21، ولا حساب الزكاة المستحقة. أدخل من الإعدادات سعر جرام الذهب عيار 21 (أو سعر عيار 24 ليُحسب منه).');
   // 85 g of 24K needs the 24K price: a 21K price alone does not give it
   f.state.settings.nisabGoldKarat = 24;
   f.state.settings.metalPrices.gold21 = egp(5250);
   const z24 = computeZakat(f.state, f.today);
   assert.equal(z24.nisab.missingPrice, true);
-  assert.equal(z24.warnings[0].message, 'سعر الذهب غير مُدخل: لا يمكن معرفة النصاب (قيمة 85 جرام ذهب عيار 24 (ذهب خالص)) ولا حساب الزكاة المستحقة. أدخل من الإعدادات سعر جرام الذهب عيار 24.');
+  assert.equal(z24.warnings[0].message, 'سعر الذهب غير مُدخل: لا يمكن معرفة النصاب، وهو قيمة 85 جرام ذهب عيار 24 (ذهب خالص)، ولا حساب الزكاة المستحقة. أدخل من الإعدادات سعر جرام الذهب عيار 24.');
 
   f.state.settings.nisabBasis = 'silver';
   f.state.settings.metalPrices.silver = 0;
