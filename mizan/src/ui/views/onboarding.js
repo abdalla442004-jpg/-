@@ -7,14 +7,15 @@ import {
   field, amountInput, quantityInput, dateInput, select, toggle, segmented, chips,
 } from '../components/form.js';
 import { donutChart } from '../components/charts.js';
-import { money, date, hijri, num, digitize, currencySymbol, currencyName } from '../format.js';
+import { money, date, hijri, num, pct, digitize, currencySymbol, currencyName } from '../format.js';
 import { parseAmount, parseQuantity } from '../../core/money.js';
 import {
   ACCOUNT_TYPES, ASSET_CLASSES, RISK_PROFILES, RISK_QUESTIONS, INDICATIVE_METAL_PRICES, APP_NAME,
+  NISAB_GOLD_GRAMS, NISAB_SILVER_GRAMS, ZAKAT_RATE_HIJRI,
 } from '../../core/constants.js';
 import { INDICATIVE_FX, CURRENCIES } from '../../core/currencies.js';
 import { convert } from '../../core/fx.js';
-import { addZakatYear } from '../../core/dates.js';
+import { addZakatYear, isValidISO } from '../../core/dates.js';
 import { scoreRisk } from '../../domain/risk.js';
 import { buildDemoState } from '../../data/demo.js';
 
@@ -82,6 +83,13 @@ const rateValue = (D) => parseQuantity(D.rate);
 const amountOf = (raw) => (String(raw || '').trim() ? parseAmount(raw, { allowZero: true }) : null);
 const accountCur = (D, a) => (usedCurrencies(D).includes(a.currency) ? a.currency : D.base);
 const chosenAccounts = (D) => D.accounts.filter((a) => a.on);
+
+/**
+ * The day the opening balances are dated on. When the user picked a past hawl start, the balances they typed stand for
+ * their wealth since then (the hawl starts when the wealth reaches the nisab), so zakat, reports and history read them
+ * from that day instead of an empty ledger; otherwise today.
+ */
+const openingDateOf = (ctx, D) => (D.hawl === 'date' && isValidISO(D.hawlDate) && D.hawlDate < ctx.today ? D.hawlDate : ctx.today);
 
 function chosenProfile(D) {
   if (D.profile) return D.profile;
@@ -310,29 +318,47 @@ function zakatStep(ctx, D, api) {
     options: [{ value: 'today', label: 'النهارده' }, { value: 'date', label: 'تاريخ معين' }, { value: 'later', label: 'بعدين' }],
     onChange: (v) => { D.hawl = v; api.rerender(); },
   });
-  const dateCtrl = D.hawl === 'date' ? dateInput({ name: 'hawlDate', value: D.hawlDate, max: ctx.today, onChange: (v) => { D.hawlDate = v; } }) : null;
-  const hawlISO = D.hawl === 'today' ? ctx.today : D.hawl === 'date' ? D.hawlDate : '';
+  // Picking a day only repaints the two hints under it (no re-render under the open date picker).
+  const endHint = h('p.onboarding-hint');
+  const balancesHint = h('p.onboarding-hint.is-note');
+  const paintHints = () => {
+    const start = D.hawl === 'today' ? ctx.today
+      : D.hawl === 'date' && isValidISO(D.hawlDate) && D.hawlDate <= ctx.today ? D.hawlDate : '';
+    endHint.replaceChildren(...(start
+      ? [icon('calendar', { size: 16 }), h('span', `الحول بيخلص تقريبًا في ${hijri(addZakatYear(start, 'hijri'))}`)] : []));
+    endHint.hidden = !start;
+    const backdated = chosenAccounts(D).length > 0 && openingDateOf(ctx, D) !== ctx.today;
+    balancesHint.replaceChildren(...(backdated
+      ? [icon('info', { size: 16 }), h('span', 'هنسجّل أرصدة حساباتك من يوم بداية الحول، ولو كانت مختلفة وقتها تقدر تعدّلها بعدين من صفحة الحسابات.')] : []));
+    balancesHint.hidden = !backdated;
+  };
+  const dateCtrl = D.hawl === 'date' ? dateInput({ name: 'hawlDate', value: D.hawlDate, max: ctx.today, onChange: (v) => { D.hawlDate = v; paintHints(); } }) : null;
+  paintHints();
+  const goldGrams = digitize(String(NISAB_GOLD_GRAMS));
+  const silverGrams = digitize(String(NISAB_SILVER_GRAMS));
   const basis = segmented({
     name: 'nisab', value: D.nisab,
-    options: [{ value: 'gold', label: 'الذهب (85 جرام)' }, { value: 'silver', label: 'الفضة (595 جرام)' }],
+    options: [{ value: 'gold', label: `الذهب (${goldGrams} جرام)` }, { value: 'silver', label: `الفضة (${silverGrams} جرام)` }],
     onChange: (v) => { D.nisab = v; D.price = ''; api.rerender(); },
   });
   const gold = D.nisab === 'gold';
   const ind = gold ? INDICATIVE_METAL_PRICES.gold24 : INDICATIVE_METAL_PRICES.silver;
   const price = draftAmount(D, 'price', 'price', { currency: 'EGP', placeholder: String(ind / 100) });
   return h('div.onboarding-step',
-    stepHead('الزكاة', 'الزكاة 2.5% على المال اللي بلغ النصاب ومرّ عليه سنة هجرية كاملة (حول). هنساعدك تتابع الموعد والمبلغ.', 'moon'),
+    stepHead('الزكاة', `الزكاة ${pct(ZAKAT_RATE_HIJRI, 1)} على المال اللي بلغ النصاب ومرّ عليه سنة هجرية كاملة (حول). هنساعدك تتابع الموعد والمبلغ.`, 'moon'),
     h('div.onboarding-fields',
       field({ label: 'بداية الحول', hint: 'الحول بيبدأ من يوم ما فلوسك بلغت النصاب. لو مش فاكر تاريخ معين اختار "بعدين".', control: hawlChips, name: 'hawl' }),
       dateCtrl ? field({ control: dateCtrl, name: 'hawlDate', error: err.hawlDate }) : null,
-      hawlISO ? h('p.onboarding-hint', icon('calendar', { size: 16 }), `الحول بيخلص تقريبًا في ${hijri(addZakatYear(hawlISO, 'hijri'))}`) : null,
+      endHint,
+      balancesHint,
       h('div.onboarding-sep'),
       field({
         label: 'النصاب يتحسب بإيه؟', control: basis, name: 'nisab',
-        hint: gold ? 'نصاب الذهب أعلى، فالزكاة بتجب على عدد أقل من الناس. ده الأقرب للمعتمد عند أغلب الفقهاء.' : 'نصاب الفضة أقل، فبيشمل ناس أكتر وهو الأحوط للفقير. اختار اللي بتتبعه.',
+        // One neutral hint for both choices: the views are not ranked (no verified source does it).
+        hint: `في تقدير نصاب الفلوس خلاف معروف بين العلماء: بالذهب (${goldGrams} جرام عيار ${digitize('24')}) والنصاب أعلى، أو بالفضة (${silverGrams} جرام) والنصاب أقل وأنفع للفقير. اختار اللي بتتبعه، وتقدر تغيّره من الإعدادات.`,
       }),
       field({
-        label: gold ? 'سعر جرام الذهب عيار 24 (اختياري)' : 'سعر جرام الفضة (اختياري)', control: price, name: 'price', error: err.price,
+        label: gold ? `سعر جرام الذهب عيار ${digitize('24')} (اختياري)` : 'سعر جرام الفضة (اختياري)', control: price, name: 'price', error: err.price,
         hint: `بالجنيه المصري. السعر التقريبي حاليًا ${money(ind, { currency: 'EGP' })}. لو سبته فاضي تقدر تضيفه بعدين من صفحة الزكاة.`,
       })));
 }
@@ -349,7 +375,10 @@ function readyStep(ctx, D, api) {
   rows.push(item('wallet', 'العملة الأساسية', `${currencyName(D.base)}${D.hasOther || D.base !== 'EGP' ? ` + ${currencyName(OTHER_CODE[D.base])} (1 ريال = ${num(rateValue(D) || 0, 2)} جنيه)` : ''}`, true));
   rows.push(item('wallet', 'الدخل الشهري', incomeV ? money(incomeV, { currency: D.base }) : 'لسه: تقدر تضبطه من الإعدادات', !!incomeV));
   rows.push(item('wallet', 'المصاريف الشهرية', expV ? money(expV, { currency: D.base }) : 'لسه: هتتحسب من معاملاتك', !!expV));
-  rows.push(item('bank', 'الحسابات', accs.length ? accs.map((a) => `${a.name || 'حساب'} (${money(amountOf(a.balance) || 0, { currency: accountCur(D, a) })})`).join('، ') : 'لسه: ضيف حساباتك من صفحة الحسابات', accs.length > 0));
+  const openingDate = openingDateOf(ctx, D);
+  const accsText = accs.map((a) => `${a.name || 'حساب'} (${money(amountOf(a.balance) || 0, { currency: accountCur(D, a) })})`).join('، ')
+    + (openingDate !== ctx.today ? ` · الأرصدة من ${date(openingDate)}` : '');
+  rows.push(item('bank', 'الحسابات', accs.length ? accsText : 'لسه: ضيف حساباتك من صفحة الحسابات', accs.length > 0));
   rows.push(item('trendingUp', 'ملفك الاستثماري', profile ? RISK_PROFILES[profile].label : 'متوازن (الافتراضي)', !!profile));
   rows.push(item('moon', 'الزكاة', `${D.nisab === 'gold' ? 'نصاب الذهب' : 'نصاب الفضة'}${D.hawl === 'later' ? ' · بداية الحول لسه' : ` · الحول من ${date(D.hawl === 'today' ? ctx.today : D.hawlDate)}`}`, true));
   return h('div.onboarding-step',
@@ -435,6 +464,7 @@ function buildActions(ctx, D) {
   const price = amountOf(D.price);
   if (price) patch.metalPrices = { [D.nisab === 'gold' ? 'gold24' : 'silver']: price };
   list.push({ key: 'settings', action: { type: 'settings/update', patch } });
+  const openingDate = openingDateOf(ctx, D);
   chosenAccounts(D).forEach((a) => {
     list.push({
       key: `acc:${a.key}`,
@@ -442,7 +472,7 @@ function buildActions(ctx, D) {
         type: 'account/add',
         account: {
           name: String(a.name).trim(), type: a.type, currency: accountCur(D, a), openingBalance: amountOf(a.balance) || 0,
-          openingDate: ctx.today, isEmergencyFund: !!a.emergency,
+          openingDate, isEmergencyFund: !!a.emergency,
         },
       },
     });

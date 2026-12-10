@@ -3,9 +3,10 @@ import { h } from '../dom.js';
 import { icon } from '../icons.js';
 import { num, pct, money, date, hijri, digitize } from '../format.js';
 import {
-  pageHeader, card, badge, button, alertBox, details, kv,
+  pageHeader, card, badge, button, alertBox, detailsKey, kv,
 } from '../components/widgets.js';
 import { sourceLinks } from '../components/sourceLinks.js';
+import { openMetalPricesForm } from '../forms/investTxForm.js';
 import {
   ASSET_CLASSES, PROHIBITED_INSTRUMENTS, SHARIA_DISCLAIMER, EGYPT_IFTA_NOTE, RISK_PROFILES,
   NISAB_GOLD_GRAMS, NISAB_SILVER_GRAMS, ZAKAT_RATE_HIJRI, ZAKAT_RATE_GREGORIAN, ZAKAT_JEWELRY_OPTIONS,
@@ -17,7 +18,9 @@ import { sourcesFor } from '../../core/sources.js';
 // The verified sources (src/core/sources.js) that each section's references line names, linked under it. A line names
 // only these (SPEC 15.0); everything else in the section is one of Mizan's Sharia rules and says so.
 const REFS = Object.freeze({
-  invest: ['aaoifi-ss17', 'aaoifi-ss21', 'iifa-63', 'iifa-178', 'ifta-fatwa-3397'],
+  // the asset cards' conditions name all of these (ASSET_CLASSES[c].conditionSourceIds, plus IIFA 178 for sukuk)
+  invest: ['aaoifi-ss17', 'aaoifi-ss21', 'iifa-63', 'iifa-84', 'iifa-178', 'ifta-fatwa-3397', 'ifta-fatwa-5075',
+    'ifta-fatwa-820', 'ifta-fatwa-4001', 'ifta-fatwa-5018'],
   prohibited: ['aaoifi-ss21', 'iifa-63', 'iifa-84', 'iifa-178', 'ifta-fatwa-5075', 'ifta-fatwa-820', 'ifta-fatwa-4001', 'ifta-fatwa-5018'],
   zakat: ['aaoifi-ss35', 'iifa-28', 'iifa-121', 'ifta-fatwa-8767'],
   purify: ['aaoifi-ss21'],

@@ -53,6 +53,9 @@
 .onboarding-sub { margin: var(--space-1) 0 0; color: var(--text-2); line-height: 1.7; font-size: 0.9375rem; }
 .onboarding-hint { display: flex; align-items: center; gap: var(--space-2); margin: 0; font-size: 0.875rem; color: var(--text-2); }
 .onboarding-hint .icon { color: var(--muted); flex: none; }
+/* A hint that may wrap: the icon stays on the first line. */
+.onboarding-hint.is-note { align-items: flex-start; line-height: 1.6; }
+.onboarding-hint.is-note .icon { margin-top: 3px; }
 .onboarding-sep { height: 1px; background: var(--border); margin-block: var(--space-1); }
 .onboarding-fields { display: flex; flex-direction: column; gap: var(--space-4); }
 .onboarding-rate-label { display: inline-flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
