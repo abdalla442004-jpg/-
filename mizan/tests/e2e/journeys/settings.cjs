@@ -1,8 +1,10 @@
 // Settings + reports journey: immediate saves with validation, the digits sample, risk quiz, custom allocation and
 // expected returns (inputs named by their class), zakat hints (no unverified positions), categories (add, edit,
-// delete + undo), recurring rules (add, post, skip, pause, delete + undo), backup export / import (plain, encrypted,
-// broken, too big), reports, the Saudi riyal rate and recurring flow (needs SPEC 13 domain) and the same data card
-// inside fake Claude.
+// delete + undo, the undo refused after a later change), recurring rules (no account yet: add one from the form; add,
+// post, skip, pause, delete + undo; a past start with auto-posting asks first and the next start does what it said),
+// backup export / import (plain, encrypted, broken, too big; the import's undo refused after a later change), backup
+// reason labels, headings and named tab panels, reports, the Saudi riyal rate and recurring flow (needs SPEC 13
+// domain) and the same data card inside fake Claude, with the latest Claude requests and their outcomes.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -16,6 +18,8 @@ const arabDigits = (t) => String(t).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'
 const esm = (rel) => import(pathToFileURL(path.join(ROOT, rel)).href);
 /** Every textbox in an aria snapshot has an accessible name ('- textbox "ذهب": "12"', never '- textbox: "12"'). */
 const assertNamedTextboxes = (assert, snap, where) => assert.ok(snap.includes('- textbox "') && !/- textbox(?! ")/.test(snap), `${where}: a textbox without a name\n${snap}`);
+/** Screenshot style: the fixed chrome (top bar, bottom nav, add button, toasts) is hidden so a card shows whole. */
+const NO_CHROME = '.toast-region, .app-topbar, .bottom-nav, .fab, .skip-link { visibility: hidden !important; }';
 /** Local ISO dates `n` days before the page's today, one per argument. */
 const daysAgo = (page, ...ns) => page.evaluate((list) => {
   const d = new Date();
@@ -193,6 +197,7 @@ async function basics({ page, h, assert, shotsDir }) {
   // recurring: with no account yet the form explains and offers to add one, then opens on the new account
   await h.click('معاملة متكررة جديدة');
   await h.expectText('محتاج حساب الأول عشان تسجّل عليه الفلوس: كاش، حساب بنك، أو محفظة.');
+  await h.settle(400);
   await h.shot('recurring-no-account.png');
   await page.locator('.modal').getByRole('button', { name: 'إضافة حساب' }).click();
   await page.locator('.modal', { hasText: 'حساب جديد' }).waitFor({ timeout: 5000 });
@@ -255,6 +260,7 @@ async function basics({ page, h, assert, shotsDir }) {
   // weekly from 60 days ago: 9 dates, the oldest past the store's 31-day window, so it posts none of them by itself
   assert.match(askText, /فيه 9 مرات جه ميعادها من .+ لحد النهارده/);
   assert.ok(askText.includes('أقدمها فات عليه أكتر من 31 يوم') && askText.includes('هيسألك تسجّلها كلها ولا تبدأ من الجاية'), askText);
+  await h.settle(400);
   await h.shot('recurring-past-start.png');
   await ask.getByRole('button', { name: 'أرجع أعدّل' }).click();
   await ask.waitFor({ state: 'detached', timeout: 5000 });
@@ -278,6 +284,10 @@ async function basics({ page, h, assert, shotsDir }) {
   await h.waitView('settings');
   const posted = (await h.state()).transactions.filter((t) => t.recurringId === club.id).map((t) => t.date).sort();
   assert.deepEqual(posted, (await daysAgo(page, 27, 20, 13, 6)).sort(), 'the next start recorded the 4 dates');
+  // the start-up notice (the store's wording, with its undo) stays until closed: close it, so the undo buttons the
+  // rest of this journey clicks are the ones of its own toasts
+  await page.locator('.toast').filter({ has: page.locator('.toast-action', { hasText: 'تراجع' }) }).first().locator('.toast-close').click();
+  await page.waitForFunction(() => ![...document.querySelectorAll('.toast-action')].some((b) => b.textContent === 'تراجع'), null, { timeout: 5000 });
   const kept = await page.evaluate(async () => {
     for (let i = 0; i < 50; i += 1) {
       const list = (await window.__mizan.store.storage.listBackups()) || [];
@@ -433,7 +443,7 @@ async function demoData({ page, h, assert }) {
   await h.settle(150);
   await h.expectText('منين جه دخلك');
   const incomePanel = await assertTabPanel(page, assert, 'نوع التصنيفات', 'reports categories');
-  assert.ok(incomePanel.tab === 'الدخل' && incomePanel.text.includes('منين جه دخلك'), `the income tab controls its breakdown: ${incomePanel.text.slice(0, 120)}`);
+  assert.ok(incomePanel.tab === 'الدخل' && incomePanel.text.includes('إجمالي الدخل'), `the income tab controls its breakdown: ${incomePanel.text.slice(0, 120)}`);
   await page.getByRole('tab', { name: 'المصروفات', exact: true }).click();
   await h.settle(150);
   await h.expectText('أكبر 5 مصروفات');
@@ -497,7 +507,7 @@ async function saudi({ page, h, assert }) {
   assert.equal((await h.state()).settings.currency, 'SAR');
 }
 
-async function claudeMode({ openApp, assert }) {
+async function claudeMode({ openApp, assert, shotsDir }) {
   const app = await openApp({ claude: true });
   const { page, h } = app;
   await h.finishOnboarding();
@@ -505,6 +515,9 @@ async function claudeMode({ openApp, assert }) {
   await h.goto('settings');
   await h.expectText('ميزان مع Claude');
   await h.expectText('في حسابك على Claude ومتزامنة على أجهزتك');
+  // the latest requests from chats: none yet
+  await h.expectText('آخر طلبات Claude');
+  await h.expectText('مفيش طلبات من Claude لسه');
   await h.expectText('سجّل في ميزان: دفعت 300 ريال إيجار');
   await h.expectText('كام فلوسي المركونة؟');
   assert.equal(await page.locator('[data-testid="link-block"]').count(), 0, 'no linked file inside Claude');
@@ -530,6 +543,46 @@ async function claudeMode({ openApp, assert }) {
   await h.goto('settings');
   await page.waitForSelector('[data-testid="backups"]', { timeout: 8000 });
   await h.settle(300);
+  noJunkText(assert, await h.mainText());
+
+  // requests queued from chats are listed with their outcome: applied ones green, refused ones red with the reason
+  const st = await h.state();
+  const account = st.accounts.find((a) => !a.archived);
+  const victim = st.transactions.find((t) => t.type === 'expense');
+  const [today] = await daysAgo(page, 0);
+  await h.fake('queueInbox', { type: 'tx/add', payload: { tx: { type: 'expense', amount: 30000, accountId: account.id, date: today, note: 'إيجار' } } }, { note: 'دفعت 300 جنيه إيجار' });
+  await h.fake('queueInbox', { type: 'state/reset', payload: {} }, { note: 'امسح كل حاجة' });
+  await h.fake('queueInbox', { type: 'tx/delete', payload: { id: victim.id } }, { note: 'امسح مصروف القهوة' });
+  const requests = page.locator('[data-testid="claude-requests"]');
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="claude-requests"] [data-request-id]').length === 3, null, { timeout: 15000 });
+  assert.equal(await requests.locator('[data-status="applied"]').count(), 2);
+  const added = await requests.locator('[data-status="applied"]', { hasText: 'دفعت 300 جنيه إيجار' }).innerText();
+  assert.ok(added.includes('اتنفّذ') && added.includes('تسجيل معاملة'), added);
+  const refusedRow = requests.locator('[data-status="rejected"]');
+  assert.equal(await refusedRow.count(), 1);
+  const refusedText = await refusedRow.innerText();
+  assert.ok(refusedText.includes('امسح كل حاجة') && refusedText.includes('اترفض'), refusedText);
+  assert.equal(await refusedRow.locator('.settings-request-error').innerText(), 'نوع العملية دي مش مسموح بيه من Claude');
+  assert.equal(await requests.locator('[data-status="applied"] .settings-request-error').count(), 0, 'no reason under an applied request');
+  assert.equal(await requests.locator('.badge-success', { hasText: 'اتنفّذ' }).count(), 2);
+  assert.equal(await requests.locator('.badge-danger', { hasText: 'اترفض' }).count(), 1);
+  // the deletion was the day's first change to recorded data: a backup was taken first, labelled in the list
+  await page.locator('[data-testid="backups"] .badge', { hasText: 'قبل طلبات Claude' }).first().waitFor({ timeout: 8000 });
+  // only the newest 10 are listed, newest first (older handled requests, as another device would leave them)
+  const base = Date.now() - 60 * 60 * 1000;
+  for (let i = 0; i < 12; i += 1) {
+    const at = new Date(base + i * 60000).toISOString();
+    await h.fake('remoteSet', `data/users/${h.claudeUid()}/lists/inbox/older${i}`, {
+      createdAt: at, source: 'claude', note: `طلب قديم ${i}`, status: 'applied', appliedAt: at, action: { type: 'goal/add', payload: {} },
+    });
+  }
+  await page.waitForFunction(() => document.querySelector('[data-testid="claude-requests"] [data-request-id="older11"]'), null, { timeout: 8000 });
+  const shown = await requests.locator('[data-request-id]').evaluateAll((els) => els.map((e) => e.dataset.requestId));
+  assert.equal(shown.length, 10, `10 requests listed: ${shown}`);
+  assert.deepEqual(shown.slice(3), ['older11', 'older10', 'older9', 'older8', 'older7', 'older6', 'older5'], `newest first: ${shown}`);
+  assert.ok((await requests.locator('[data-request-id="older11"]').innerText()).includes('إضافة هدف'), 'the action is named when the request has a note');
+  await page.locator('#settings-claude').scrollIntoViewIfNeeded();
+  await page.locator('#settings-claude').screenshot({ path: path.join(shotsDir, 'settings-claude-requests.png'), style: NO_CHROME });
   noJunkText(assert, await h.mainText());
 }
 function noJunkText(assert, t) { noJunk(assert, t, 'claude settings'); }

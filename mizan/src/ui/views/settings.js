@@ -1241,10 +1241,13 @@ function claudeRequestRow(r) {
   const label = CLAUDE_ACTION_LABELS[r.action] || 'طلب من Claude';
   const when = Number.isFinite(r.at) ? new Date(r.at) : null;
   const whenText = when && !Number.isNaN(when.getTime()) ? `${date(todayISO(when), 'long')} ${clockTime(when)}` : '';
+  // each part of the line is isolated, right to left: a Latin word such as "Claude" next to the date's digits would
+  // otherwise reorder them (a note keeps the screen's direction, so "Uber 45 جنيه" still reads from the right)
+  const sub = [r.note ? label : '', whenText].filter(Boolean).flatMap((t, i) => [i ? ' • ' : null, h('bdi', { dir: 'rtl' }, t)]);
   return h(`div.settings-request.${applied ? 'is-applied' : 'is-rejected'}`, { dataset: { requestId: r.id, status: r.status } },
     h('div.list-main',
       h('div.list-title', h('span', r.note || label), h('span.list-badges', badge(applied ? 'اتنفّذ' : 'اترفض', applied ? 'success' : 'danger'))),
-      h('div.list-sub', [r.note ? label : '', whenText].filter(Boolean).join(' • ')),
+      h('div.list-sub', sub),
       !applied && r.error ? h('p.settings-request-error', r.error) : null));
 }
 

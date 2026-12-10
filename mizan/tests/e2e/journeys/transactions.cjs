@@ -54,6 +54,8 @@ async function normalMode({ page, h, assert, errors }) {
   assert.equal(await txForm.getByRole('radiogroup', { name: 'نوع المعاملة', exact: true }).count(), 1, 'the type switch is named');
   assert.equal(await txForm.getByRole('radiogroup', { name: 'التصنيف', exact: true }).count(), 1, 'the category chips are named');
   assert.equal(await txForm.getByRole('group', { name: 'التصنيف', exact: true }).count(), 0, 'the category name is not doubled');
+  assert.ok(await txForm.getByRole('radiogroup', { name: 'التصنيف', exact: true }).evaluate((g) => (g.getAttribute('aria-describedby') || '')
+    .split(/\s+/).some((id) => id && document.getElementById(id) && document.getElementById(id).classList.contains('field-error'))), 'the field error describes the chips');
   const unnamedGroups = () => txForm.locator('[role="radiogroup"]').evaluateAll((els) => els
     .filter((e) => e.offsetParent && !(e.getAttribute('aria-label') || '').trim() && !(e.getAttribute('aria-labelledby') || '').trim()).length);
   assert.equal(await unnamedGroups(), 0, 'no visible radio group without a name');
@@ -123,6 +125,7 @@ async function normalMode({ page, h, assert, errors }) {
   // ----- save and add another keeps the form open --------------------------------------------------------------
   await openFab(page, h);
   await h.fill('type', 'دخل');
+  assert.equal(await page.locator('.modal').last().getByRole('radiogroup', { name: 'التصنيف', exact: true }).count(), 1, 'the rebuilt chips are named too');
   await h.fill('amount', '3000');
   await pickCategory(page, 'راتب');
   await page.locator('.modal').last().getByRole('button', { name: 'حفظ وإضافة آخر' }).click();
@@ -317,6 +320,17 @@ async function normalMode({ page, h, assert, errors }) {
   await h.settle(80);
   assert.ok((await h.state()).accounts.some((a) => a.name === 'حساب مؤقت'));
   await h.shot('02-accounts.png');
+  // ... and that undo too takes back only the deletion: once another change landed, it refuses and says so
+  await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
+  await card('حساب مؤقت').getByRole('button', { name: 'حذف' }).click();
+  await h.click('احذف');
+  await h.expectToast('اتحذف');
+  await h.dispatch({ type: 'tx/add', tx: { type: 'expense', amount: 1000, accountId: cashId, date: today, categoryId: 'exp_food', note: 'طلب لاحق ٣' } });
+  await page.locator('.toast', { hasText: 'اتحذف' }).last().getByRole('button', { name: 'تراجع' }).click();
+  await h.expectToast('مقدرناش نتراجع');
+  assert.ok(!(await h.state()).accounts.some((a) => a.name === 'حساب مؤقت'), 'the deletion stays');
+  assert.ok((await txs(h)).some((t) => t.note === 'طلب لاحق ٣'), 'the later change is kept');
+  await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
 
   // ----- demo data ---------------------------------------------------------------------------------------------------
   await h.loadDemo();
@@ -401,6 +415,8 @@ async function normalMode({ page, h, assert, errors }) {
     return false;
   }).length);
   assert.equal(readableAmounts, 0, 'no amount under a row stays readable');
+  await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove())); // toasts float over the rows
+  await page.locator('.transactions-row', { hasText: 'وصل' }).first().evaluate((e) => e.scrollIntoView({ block: 'center', behavior: 'instant' }));
   await h.shot('04b-sar-hidden.png');
   await h.dispatch({ type: 'settings/update', patch: { hideAmounts: false } });
 

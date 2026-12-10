@@ -202,9 +202,12 @@ export function openTxForm(ctx, { tx, type, prefill, onSaved } = {}) {
   const otherField = field({ label: 'نوع المعاملة', name: 'otherType', control: otherC });
   const catHost = h('div.transactions-cats');
   const catField = field({ label: 'التصنيف', name: 'categoryId', control: catHost });
-  // field() names the host div, which holds the category radio group and its two tool buttons. The radio group names
-  // itself (buildCats), so the host stays an unnamed group and screen readers do not hear "التصنيف" twice.
+  // field() names the host div (by the field label) and describes it (by the field error); the host holds the category
+  // radio group and its two tool buttons. Screen readers land on the radio group, so it takes the name and the
+  // description over (buildCats): the host stays an unnamed group and "التصنيف" is heard once.
+  const catAria = { labelledby: catHost.getAttribute('aria-labelledby'), describedby: catHost.getAttribute('aria-describedby') };
   catHost.removeAttribute('aria-labelledby');
+  catHost.removeAttribute('aria-describedby');
   const ribaBox = h('div.transactions-riba', { hidden: true }, alertBox({ tone: 'warning', message: RIBA_HINT }));
   const debtHost = h('div.transactions-debt');
   const hawlField = field({
@@ -344,11 +347,12 @@ export function openTxForm(ctx, { tx, type, prefill, onSaved } = {}) {
     catKind = kind;
     const opts = categoryOptions(kind);
     const pick = select !== undefined ? select : (init.categoryId || '');
-    // The radio group carries the field's name itself (the field label names the host div, see catField).
     catControl = chips({
-      name: 'categoryId', value: pick, options: opts, cls: 'transactions-chips', label: 'التصنيف',
+      name: 'categoryId', value: pick, options: opts, cls: 'transactions-chips',
       onChange: () => { paintCatVisibility(opts.length); paintRiba(); },
     });
+    // named by the field label and described by the field error, like the other option groups (see catAria)
+    for (const [k, v] of Object.entries(catAria)) if (v) catControl.setAttribute(`aria-${k}`, v);
     const add = h('button.chips-item.transactions-add-cat', {
       type: 'button',
       onClick: () => {
