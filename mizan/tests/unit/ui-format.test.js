@@ -1,6 +1,10 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import * as f from '../../src/ui/format.js';
+import { amountInputError, MSG_AMOUNT_DECIMALS } from '../../src/ui/components/form.js';
+import { axisLabelPlan } from '../../src/ui/components/charts.js';
+import { timesText, postedText } from '../../src/ui/components/startupNotices.js';
+import { undoAction } from '../../src/ui/components/toast.js';
 
 beforeEach(() => f.setFormatOptions({ digits: 'latn', currency: 'EGP' }));
 
@@ -86,4 +90,67 @@ test('currency option: default currency, per-call override, symbol and name help
   f.setFormatOptions({ currency: 'XXX' }); // unknown codes are ignored
   assert.equal(f.getFormatOptions().currency, 'SAR');
   assert.equal(f.currencySymbol('XXX'), 'ر.س');
+});
+
+// ----- shell kit helpers (pure parts; the DOM parts are covered by tests/e2e/journeys/shell.cjs) -----
+
+test('amountInputError: more than two decimals is refused instead of being rounded silently', () => {
+  assert.equal(amountInputError('10.555'), MSG_AMOUNT_DECIMALS);
+  assert.equal(amountInputError('.555'), MSG_AMOUNT_DECIMALS);
+  assert.equal(amountInputError('١٠٫٥٥٥'), MSG_AMOUNT_DECIMALS, 'Arabic digits and the Arabic decimal sign');
+  assert.equal(amountInputError('1,250.125'), MSG_AMOUNT_DECIMALS);
+  for (const ok of ['', '10', '10.5', '10.55', '10.500', '1,250.50', '١٠٫٥', 'abc']) assert.equal(amountInputError(ok), null, ok);
+  // the thousands suffix multiplies by 1000, so it keeps three more decimals
+  assert.equal(amountInputError('1.255k'), null);
+  assert.equal(amountInputError('1.25555K'), null);
+  assert.equal(amountInputError('1.255555k'), MSG_AMOUNT_DECIMALS);
+});
+
+test('axisLabelPlan: month labels drop the year, skip labels that would overlap, keep the newest month', () => {
+  const months = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+  const tight = axisLabelPlan(months.map((m) => `${m} 2026`), 30);
+  assert.equal(tight.twoLines, true);
+  assert.deepEqual(tight.items.map((it) => it.i), [1, 3, 5, 7, 9, 11], 'every second label, counted from the last');
+  assert.deepEqual(tight.items.map((it) => it.text), ['فبراير', 'أبريل', 'يونيو', 'أغسطس', 'أكتوبر', 'ديسمبر']);
+  assert.deepEqual(tight.items.map((it) => it.sub), ['2026', null, null, null, null, null], 'the year once, under the first label');
+  const roomy = axisLabelPlan(months.map((m) => `${m} 2026`), 60);
+  assert.equal(roomy.items.length, 12);
+  // the year comes back where it changes, also when the label of the first month of the year is skipped
+  const span = axisLabelPlan(['نوفمبر 2025', 'ديسمبر 2025', 'يناير 2026', 'فبراير 2026'], 30);
+  assert.deepEqual(span.items.map((it) => [it.text, it.sub]), [['ديسمبر', '2025'], ['فبراير', '2026']]);
+  assert.deepEqual(axisLabelPlan(['نوفمبر ٢٠٢٥', 'ديسمبر ٢٠٢٥'], 60).items.map((it) => it.sub), ['٢٠٢٥', null], 'Arabic digits');
+  // other labels stay on one line and as they are
+  const plain = axisLabelPlan(['أ', 'ب', 'ج'], 36);
+  assert.equal(plain.twoLines, false);
+  assert.deepEqual(plain.items.map((it) => [it.i, it.text, it.sub]), [[0, 'أ', null], [1, 'ب', null], [2, 'ج', null]]);
+  assert.deepEqual(axisLabelPlan([], 36), { items: [], twoLines: false });
+});
+
+test('timesText / postedText use the Arabic number forms', () => {
+  assert.equal(timesText(1), 'مرة واحدة');
+  assert.equal(timesText(2), 'مرتين');
+  assert.equal(timesText(7), '7 مرات');
+  assert.equal(timesText(12), '12 مرة');
+  assert.equal(postedText(1), 'اتسجّلت معاملة واحدة');
+  assert.equal(postedText(2), 'اتسجّلت معاملتين');
+  assert.equal(postedText(7), 'اتسجّلت 7 معاملات');
+  assert.equal(postedText(11), 'اتسجّلت 11 معاملة');
+  f.setFormatOptions({ digits: 'arab' });
+  assert.equal(timesText(7), '٧ مرات');
+});
+
+test('undoAction undoes the given number of steps while nothing else changed since', () => {
+  let state = { n: 3 };
+  const history = [{ n: 0 }, { n: 1 }, { n: 2 }];
+  const store = {
+    getState: () => state,
+    undo: () => { if (!history.length) return false; state = history.pop(); return true; },
+  };
+  let done = null;
+  const action = undoAction(store, 2, { onDone: (n) => { done = n; } });
+  assert.equal(action.label, 'تراجع');
+  action.onClick();
+  assert.deepEqual(state, { n: 1 });
+  assert.equal(done, 2);
+  assert.equal(undoAction(store, 0).label, 'تراجع', 'a count below 1 still undoes one step');
 });

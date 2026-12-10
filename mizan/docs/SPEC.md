@@ -887,8 +887,14 @@ and Claude itself (in any chat) can read the numbers and queue entries. Outside 
 - `claudeErrorMessage(code)` → Arabic copy for db/sample/dictation/downloads error codes (`not_granted`, `rate_limited`,
   `quota_exceeded`, `resource_exhausted`, `revoked`, `unavailable`, `session_expired`, `refused`, `invalid_json`, …).
 - Boot in Claude mode: render the shell's loading screen at once ("بنفتح بياناتك من حسابك في Claude…"); `db = useCapability('db')`,
-  `user = useCapability('user')`, `uid = await user?.id()`. With `db` and `uid`: `openDbStorage(...)` (§14.2). Otherwise fall back
-  to `openStorage()` (local) and show a persistent banner: "البيانات محفوظة على الجهاز ده بس — سجّل دخولك في Claude عشان تتحفظ في حسابك".
+  `user = useCapability('user')`, `uid = await user?.id()`. With `db` and `uid`: `openDbStorage(...)` (§14.2). Claude mode never
+  falls back to local storage by itself. When opening the account storage fails (the capability times out, is absent, the
+  user is signed out, the setup is invalid, or `openDbStorage` rejects with an error code), `main.js` shows a choice screen
+  (`askStorageChoice`) with the title "مقدرناش نفتح بياناتك من حسابك في Claude", the reason in Arabic (`storageFailureText`:
+  timeout, absent, signed_out, setup, or `claudeErrorMessage(code)`), a note that local data stays in this browser only, and
+  two actions: "جرّب تاني" (shows the loading screen and opens the storage again, in a loop) and "كمّل على الجهاز ده بس".
+  Only the second one calls `openStorage()` (local); the app then shows the persistent banner "البيانات محفوظة على الجهاز
+  ده بس — سجّل دخولك في Claude عشان تتحفظ في حسابك".
   Device id: `localStorage['mizan-device']` best-effort, else a fresh `uid('dev')` per load.
 - Claude mode differences: no service worker; downloads go through the `downloads` capability (`downloads.save({ filename, data })`,
   only on an explicit click; handle rejection with a toast); the router writes plain `#route` hashes (the artifact URL only
@@ -990,8 +996,16 @@ Rules:
   to a 'before-claude' backup; when that backup fails, the request is not applied. Applied/rejected docs older than 30 days
   are deleted (at most 20 per run).
 - `onApplied({ applied, rejected, recovered, dispatched, before, after, undoable, undo() })` is called once per saved batch
-  (there is no toast option): the app shows one toast "سجّلت N عمليات من Claude" with an undo action for the batch
-  (`undo()` works only while the store state is still `after`) and lists the requests in Settings → "ميزان مع Claude".
+  (there is no toast option): `integration.js` shows one toast per batch, worded by the kinds of the applied actions
+  (`appliedMessage`; an action ending in `/add` is an addition, `/delete` a deletion, anything else a change):
+  additions only "سجّلت N عمليات من Claude"; deletions only "Claude مسح N معاملات"; changes only "Claude عدّل N حاجات";
+  a mix "نفّذت N طلب من Claude (ضاف a، عدّل b، مسح c)". A deletion is never reported as "recorded". Requests that were
+  rejected get their own warning toast (`rejectedMessage`). The toast has an undo action for the batch only when the batch
+  is undoable. `undo()` works only while the store state is still `after`: once anything else changed the data (the user,
+  a later batch) it returns false, nothing is undone, and the page shows a warning toast instead, `MSG_UNDO_TOO_LATE`
+  ("مقدرناش نتراجع لأن في تعديل حصل بعد طلبات Claude. امسح اللي مش عايزه من المعاملات.") for an addition-only batch, or
+  `MSG_UNDO_TOO_LATE_CHANGED` for a batch that changed or deleted data (it points the user to the 'before-claude'
+  backup in Settings). The requests are listed in Settings → "ميزان مع Claude".
   `recovered` requests were already in the state (an earlier session, another device, or a batch whose save failed) and
   have no undo entry.
 - `docs/claude-guide.md` explains to Claude (and the user) how to find the artifact, get the uid (`db_whoami`), read `P/summary`
@@ -1041,7 +1055,8 @@ Hidden when `sample` resolves null or a call rejects `not_granted`/`sampling_dis
   `defaultsUsed` (keys of `INVEST_DEFAULTS`) and
   `settingsUsed` (keys of `settings`). Meaning, and the UI chip text (`PROVENANCE_LABELS`, 15.2):
   - `source`: backed by verified claims whose quotes support all of it, shown with the source name and a link (advice
-    items get their claims from `ADVICE_CLAIMS` in `src/core/adviceSources.js`, which maps every advice rule).
+    items get their claims from `ADVICE_CLAIMS` in `src/core/adviceSources.js`, which maps every advice rule except
+    `exit-noncompliant`; that rule cites per asset class from `EXIT_CLAIMS_BY_CLASS`, see 15.3.4).
   - `data`: a number calculated from the user's records. Chip "محسوبة من بياناتك".
   - `mizan_default`: a threshold or limit Mizan picked (`INVEST_DEFAULTS`, `HORIZONS`, model portfolios, or a setting's
     default value). Chip "افتراض من ميزان".
@@ -1069,12 +1084,14 @@ Hidden when `sample` resolves null or a call rejects `not_granted`/`sampling_dis
   - Bare "صح" is deliberately not listed, because it is part of common words (صحيح, صحة). Write "الجهة الرقابية في
     بلدك", not "الرقابة المالية". A test may skip an entry only when it matches the `publisher` or `name` of a source in
     `SOURCES`. Names the user typed (holdings, goals) are data and are not checked.
-  - These were checked against `constants.js`, and they flag fields that already hold unverified citations:
-    `ASSET_CLASSES[c].desc`, `examples` and `conditions` (EGX33, البورصة المصرية, أيوفي, الرقابة المالية), and
-    `PROHIBITED_INSTRUMENTS[i].reason` and `alternative` (مجمع الفقه with a resolution number, أيوفي, EGX33). So §15 text
-    uses only `ASSET_CLASSES[c].label` and `short`, `PROHIBITED_INSTRUMENTS[i].name`, and `RISK_PROFILES[p].label` and
-    `desc`, all of which pass. It never copies the flagged fields into advice, policy, guide or summary text. Fixing
-    those fields is out of scope (15.7).
+  - `constants.js` used to hold unverified citations in `ASSET_CLASSES[c].desc`, `examples` and `conditions` and in
+    `PROHIBITED_INSTRUMENTS[i].reason` and `alternative`. Those fields, `SHARIA_DISCLAIMER` and `EGYPT_IFTA_NOTE` were
+    rewritten in the second round: a body, standard, resolution or fatwa number is named there only where a verified claim
+    backs it, and each such condition or instrument links its claims (`conditionClaimIds` and `conditionSourceIds`,
+    aligned with `conditions`, and `claimIds` and `sourceIds` on each prohibited instrument; see "Constants citations"
+    in 15.2). A test checks that a field names only bodies it cites and cites only where it names a body. Even so, §15
+    advice, policy, guide and summary text keeps to `ASSET_CLASSES[c].label` and `short`,
+    `PROHIBITED_INSTRUMENTS[i].name`, and `RISK_PROFILES[p].label` and `desc`, and never copies the longer fields.
 
   Rules from the checks (the 2026-12-09 pass verified some of them; its caveats stay binding):
   - Stock screen: AAOIFI SS 21 (claim `sharia:aaoifi-ss21-screening-thresholds`) exempts a company whose interest-based
@@ -1193,8 +1210,8 @@ export function validateRegistry(sources = SOURCES, claims = CLAIMS) → string[
   `sourceIds` always equal `sourceIdsForClaims(claimIds)`), and switches its `provenance` to `'source'` only if the
   quotes support the whole tip. A claim's caveats stay binding after verification (15.0).
 - **Re-verifying.** Compare each quote fragment (split at " … ") with the page text after NFC, collapsed whitespace
-  and plain quote marks and dashes. aaoifi.com PDFs have answered 404 to a plain client: retry with a browser
-  User-Agent. The Vanguard PDFs are two-column: read the non-layout `pdftotext` output, because some quoted sentences
+  and plain quote marks and dashes. aaoifi.com PDFs have answered 404 to a plain client: treat such a page
+  as unreachable and say so; never change the User-Agent or otherwise get around a refusal. The Vanguard PDFs are two-column: read the non-layout `pdftotext` output, because some quoted sentences
   are contiguous only there. Build Arabic quotes from the page text itself, never by retyping, because the order of
   diacritics must match. A summary or tip that leans on a footnote or a later clause gets that text into the quote
   too.
@@ -1280,7 +1297,7 @@ export function findTip(id) → { section, tip } | null
 | `finra-asset-allocation` | FINRA | – | `portfolio:finra-allocation-horizon`, `portfolio:finra-diversification-definition`, `portfolio:finra-rebalancing-annual-and-methods` | `before-risk-profile`, `build-profile`, `build-diversify`, `manage-band`, `manage-new-money`, `manage-review` | `risk-profile`, `rebalance`, `all-good` |
 | `finra-risk-tolerance` | FINRA | 2024 | `portfolio:finra-risk-tolerance-definition`, `portfolio:finra-horizon-more-risk` | `before-risk-profile`, `before-soon-money` | `risk-profile`, `soon-money` |
 | `finra-concentration-risk` | FINRA | 2022 | `portfolio:finra-concentration-risk-definition` | `build-diversify`, `manage-concentration` | `concentration` |
-| `finra-company-stock` | FINRA | 2023 | `portfolio:finra-single-stock-10pct` | `manage-concentration` | – |
+| `finra-company-stock` | FINRA | 2023 | `portfolio:finra-single-stock-10pct` | `manage-concentration` | `concentration` (an item about one stock only, `SINGLE_STOCK_CLAIMS`) |
 | `finra-financial-hardship` | FINRA | 2024 | `portfolio:finra-emergency-fund-months`, `portfolio:finra-emergency-fund-liquid` | `before-emergency` | `emergency-first`, `soon-money` |
 | `finra-financial-foundations` | FINRA | – | `portfolio:finra-high-cost-debt-first` | `before-interest-debt` | `interest-debt`, `confirm-debt-kind` |
 | `finra-fees` | FINRA | – | `portfolio:finra-fees-compound` | `build-costs` | – |
@@ -1297,21 +1314,36 @@ export function findTip(id) → { section, tip } | null
 | `fra-warning-2026` | الهيئة العامة للرقابة المالية | 2026 | `local:fra-verify-licence-negative-list`, `local:fra-fraud-pattern-small-profits` | `build-licensed`, `egypt-options`, `protect-guaranteed` | – |
 | `fra-warning-2025` | الهيئة العامة للرقابة المالية | 2025 | `local:fra-negative-list-licensed-registry-2025` | `build-licensed` | – |
 | `ifta-fatwa-820` | دار الإفتاء المصرية | 820, 2007 | `local:dar-alifta-gold-fatwa-820` | `sharia-prohibited` | – |
-| `ifta-fatwa-3397` | دار الإفتاء المصرية | 3397, 2008 | `sharia:ifta-3397-bourse-shares` | `sharia-stocks` | – |
+| `ifta-fatwa-3397` | دار الإفتاء المصرية | 3397, 2008 | `sharia:ifta-3397-bourse-shares` | `sharia-stocks` | screen results (context only, no ratios) |
 | `ifta-fatwa-4001` | دار الإفتاء المصرية | 4001, 2017 | `sharia:ifta-4001-gold-installments` | `sharia-prohibited` | – |
 | `ifta-fatwa-5018` | دار الإفتاء المصرية | 5018, 2020 | `sharia:ifta-5018-gold-online` | `sharia-prohibited` | – |
 | `ifta-fatwa-5075` | دار الإفتاء المصرية | 5075, 2019 | `sharia:ifta-5075-margin` | `sharia-prohibited` | – |
 | `ifta-fatwa-8767` | دار الإفتاء المصرية | 8767, 2025 | `sharia:ifta-8767-zakah-shares` | – | – |
-| `aaoifi-ss21` | AAOIFI | 21, 2004 | `sharia:aaoifi-ss21-screening-thresholds`, `sharia:aaoifi-ss21-purification`, `sharia:aaoifi-ss21-margin-short-sale-derivatives`, `sharia:aaoifi-ss21-bonds-prohibited` | `sharia-stocks`, `before-zakat-purify`, `sharia-purify`, `sharia-prohibited`, `sharia-no-riba` | `exit-noncompliant`, `review-holdings`, `purify-first`, `screen-stocks` |
+| `aaoifi-ss21` | AAOIFI | 21, 2004 | `sharia:aaoifi-ss21-screening-thresholds`, `sharia:aaoifi-ss21-purification`, `sharia:aaoifi-ss21-margin-short-sale-derivatives`, `sharia:aaoifi-ss21-bonds-prohibited` | `sharia-stocks`, `before-zakat-purify`, `sharia-purify`, `sharia-prohibited`, `sharia-no-riba` | `exit-noncompliant` (stocks and equity funds: screening thresholds; sukuk and money-market: bonds prohibited), `review-holdings`, `purify-first`, `screen-stocks`, and the policy `zakat` section (purification) |
 | `aaoifi-ss17` | AAOIFI | 17, 2003 | `sharia:aaoifi-ss17-sukuk-vs-bonds` | `build-expected` | – |
 | `aaoifi-ss35` | AAOIFI | 35, 2008 | `sharia:aaoifi-ss35-zakah-shares-funds` | – | – |
-| `iifa-63` | مجمع الفقه الإسلامي الدولي | 63 (7/1), 1992 | `sharia:iifa-63-default-prohibition-and-trading-bans` | `sharia-prohibited`, `sharia-stocks` | – |
+| `iifa-63` | مجمع الفقه الإسلامي الدولي | 63 (7/1), 1992 | `sharia:iifa-63-default-prohibition-and-trading-bans` | `sharia-prohibited`, `sharia-stocks` | screen results (context only, no ratios) |
 | `iifa-28` | مجمع الفقه الإسلامي الدولي | 28 (4/3), 1988 | `sharia:iifa-28-zakah-shares` | – | – |
 | `iifa-121` | مجمع الفقه الإسلامي الدولي | 121 (13/3), 2001 | `sharia:iifa-121-zakah-income-shares` | – | – |
-| `iifa-84` | مجمع الفقه الإسلامي الدولي | 84 (9/1), 1995 | `sharia:iifa-84-gold-possession` | `sharia-prohibited` | – |
-| `iifa-178` | مجمع الفقه الإسلامي الدولي | 178 (19/4), 2009 | `sharia:iifa-178-sukuk` | `build-expected`, `sharia-no-riba` | – |
+| `iifa-84` | مجمع الفقه الإسلامي الدولي | 84 (9/1), 1995 | `sharia:iifa-84-gold-possession` | `sharia-prohibited` | `exit-noncompliant` (gold, silver) |
+| `iifa-178` | مجمع الفقه الإسلامي الدولي | 178 (19/4), 2009 | `sharia:iifa-178-sukuk` | `build-expected`, `sharia-no-riba` | `exit-noncompliant` (sukuk) |
 | `msci-islamic-indexes` | MSCI | 2025 | `sharia:msci-islamic-screening-ratios` | `sharia-stocks` | – |
 
+- **Constants citations** (`src/core/constants.js`, imports `sourceIdsForClaims` from `sources.js`; no cycle, because
+  `sources.js` imports only `dates.js`). Each `ASSET_CLASSES[c]` has `conditionClaimIds` and `conditionSourceIds`, arrays
+  aligned with `conditions` (one list per condition, frozen, `[]` when a condition names no body), and each
+  `PROHIBITED_INSTRUMENTS[i]` has `claimIds` and `sourceIds`. Conditions are counted from 1 and instruments from 0 (their
+  index in the array). The links are:
+  - `aaoifi-ss17` (`sharia:aaoifi-ss17-sukuk-vs-bonds`, quote extended with clauses 5/2/13 to 5/2/16): sukuk condition 3.
+  - `aaoifi-ss21`: stock conditions 5 and 6; prohibited [4] and [6].
+  - `iifa-63`: stock conditions 5 and 6; prohibited [4], [6] and [7].
+  - `iifa-84`: gold conditions 1 and 3; prohibited [7].
+  - `ifta-fatwa-3397`: stock condition 5.
+  - `ifta-fatwa-5075`: stock condition 6; prohibited [4].
+  - `ifta-fatwa-820`, `ifta-fatwa-4001` and `ifta-fatwa-5018`: gold condition 1; prohibited [7].
+  The learn screen, the holding form and the plan screen may render them with `sourceLinks`. A test (`sources.test.js`)
+  checks alignment, freezing, that every claim is verified, that a field names only bodies it cites and cites only where
+  it names a body, and that every standard or resolution number in `SHARIA_DISCLAIMER` exists in the registry.
 - **Tone.** Short Egyptian Arabic that is friendly and humble ("الأحسن…", "فكّر…", "ميزان بيقترح…"); never "يجب شرعًا".
   Returns: "متوقع". Each tip is two to four sentences. No emojis in the guide copy.
 - `SOURCES_PENDING_NOTE`: "مش كل النصايح ليها مصدر لسه. اللي عليها «المصدر» مربوطة بنص منقول حرفيًا من صفحة الجهة نفسها، وتقدر تفتح
@@ -1347,16 +1379,21 @@ export function findTip(id) → { section, tip } | null
   Sah rate), the second-check corrections (IIFA 28's footnote naming 120 (13/3) and IIFA 63's footnote and currency
   clause in the quotes, SS 21 3/4/7 and SS 17 5/2/2 quoted, fatwa 5075 scoped to its question, Mizan's additions
   marked, the 60/40 scope of the Vanguard band research, no Sah rate), and `ADVICE_CLAIMS` (known rule ids, verified
-  claim ids, frozen arrays, `adviceCitations`, `start-investing` citing context only).
+  claim ids, frozen arrays, `adviceCitations`, `start-investing` citing context only), `EXIT_CLAIMS_BY_CLASS` (exits per
+  asset class: stock and equity fund, sukuk, gold, money market, and a class that cites nothing), the single-stock
+  concentration citation and the screen context (`screenCitations`).
 
 ### 15.3 Domain
 Five modules: `src/core/investDefaults.js`, `src/domain/screening.js`, `src/domain/rebalance.js`,
 `src/domain/advice.js` and `src/domain/policy.js`. If `advice.js` grows past ~600 lines, move `investReadiness` to
 `src/domain/readiness.js`. Imports (no cycles):
-- `screening.js` imports `investDefaults.js` and `money.js`.
+- `screening.js` imports `investDefaults.js`, `money.js` and `adviceSources.js` (`screenCitations`).
 - `rebalance.js` imports `investDefaults.js` and existing domain modules.
-- `advice.js` imports `investDefaults.js`, `sources.js`, `rebalance.js` and `derive.js`.
-- `policy.js` imports `investDefaults.js`, `rebalance.js` and `derive.js`.
+- `advice.js` imports `constants.js`, `investDefaults.js`, `sources.js`, `adviceSources.js`, `derive.js`, `rebalance.js`,
+  `readiness.js` and `investHelpers.js`.
+- `policy.js` imports `constants.js`, `dates.js`, `fx.js`, `investDefaults.js`, `sources.js`, `derive.js`, `risk.js`,
+  `rebalance.js` and `investHelpers.js`.
+- `core/constants.js` imports `sources.js` (for `sourceIdsForClaims`); `core/adviceSources.js` imports `sources.js`.
 - `investGuide.js` imports `investDefaults.js`, `sources.js`, `constants.js` (`HORIZONS`) and `money.js`.
 - Only the UI and `src/claude/*` import `advice.js` and `policy.js`. `derive.js` must not import any §15 module, and
   there is no `derive` getter for advice.
@@ -1394,12 +1431,21 @@ screenStock(input) → {
             { id: 'income', label: 'الإيراد من نشاط غير مباح', valuePct, limitPct, pass } ],   // pass: true|false|null
   verdict: 'pass'|'fail'|'incomplete', failed: string[], purificationPct: number|null,
   provenance: 'mizan_default', defaultsUsed: ['screen'], sourceIds: [], claimIds: [],
+  // when the ratios used are exactly SS 21's (30/30/5, market capitalization): claimIds / sourceIds name that claim
 }
 // input: { business: 'permissible'|'impermissible'|'unknown', interestDebt, interestDeposits, denominator,
 //          denominatorKind = 'marketCap', impermissibleIncome, totalRevenue, thresholds?: { debtPct?, depositsPct?, impermissiblePct? } }
 purificationCalc({ dividends, pct, capitalGain = 0, includeGains = false }) →
   { ok, errors, base, amount, fromDividends, fromGains, includeGains, provenance: 'mizan_rule' }
 ```
+- **Citations and context** (`screenCitations(result)` in `src/core/adviceSources.js`). `claimIds` and `sourceIds` back
+  the ratios and are filled only when the result used exactly the thresholds and denominator of a claim in
+  `SCREEN_THRESHOLD_CLAIMS` (SS 21: 30, 30, 5 over market capitalization). `screenCitations` also returns the context
+  keys `contextClaimIds`, `contextSourceIds` and `contextNote`: IIFA 63 and Dar al-Ifta fatwa 3397
+  (`SCREEN_CONTEXT_CLAIMS`) are cited for every result as context only. They set no ratios (IIFA 63's footnote points to
+  resolutions 77 and 87, which Mizan has not reviewed), so they never join `claimIds`, and `SCREEN_CONTEXT_NOTE` is shown
+  wherever they are. They are empty, and the note is `''`, if a context claim leaves the registry. The screen tab reads
+  the context keys from the result when it has them and otherwise calls `screenCitations(result)`.
 - **Figures** are the company's own numbers in any one unit (pounds, millions…). They are plain finite numbers ≥ 0,
   decimals allowed, and **not** minor units. A missing value (`undefined`, `null` or `''`) means not given. Anything else
   that is not a finite number ≥ 0 adds the error `{ field, message: 'رقم غير صحيح' }` and is treated as missing.
@@ -1651,7 +1697,7 @@ pickDashboardAdvice(advice, insights) → AdviceItem | null
 
 | id | prio | tone | condition | title / body (draft) | action | provenance | insightId |
 |---|---|---|---|---|---|---|---|
-| `exit-noncompliant:<holdingId>` | 10 | danger | each item of `d.portfolio.noncompliant` | «{name}» مش متوافق / "اخرج منه في أقرب فرصة: رأس مالك (حوالي {capital}) يرجع لخطتك، والربح (حوالي {toPurify}) يتطهّر." | long bucket: advice `{ tab: 'balance' }`; else investments `{ holdingId }` | mizan_rule | `noncompliant:<id>` |
+| `exit-noncompliant:<holdingId>` | 10 | danger | each item of `d.portfolio.noncompliant` | «{name}» مش متوافق / "اخرج منه في أقرب فرصة: رأس مالك (حوالي {capital}) يرجع لخطتك، واللي زيادة عنه (حوالي {toPurify}) ربح، والربح يتطهّر حسب قاعدة ميزان." (the profit clause is dropped when `toPurify` is 0) | long bucket: advice `{ tab: 'balance' }`; else investments `{ holdingId }` | mizan_rule | `noncompliant:<id>` |
 | `purify-first` | 12 | warning | `purification.remaining > 0` | طهّر الأول / "عليك تطهير حوالي {remaining} لسه ماتخرجش. خرّجه قبل ما تستثمر فلوس جديدة." | zakat | mizan_rule | `purification` |
 | `zakat-first` | 13 | danger | `zakatOwed > 0` | الزكاة المستحقة الأول / "عليك زكاة حوالي {zakatOwed}. أخرجها الأول وبعدين استثمر اللي يفضل." | zakat | mizan_rule | `zakat-due` |
 | `liquidity-first` | 14 | danger | `deficit > 0` | غطّي مصاريفك الأول / "سيولتك ناقصة حوالي {deficit} عن مصاريفك لحد القبض الجاي والتزاماتك القريبة." | plan | data | `liquidity-deficit` |
@@ -1665,14 +1711,26 @@ pickDashboardAdvice(advice, insights) → AdviceItem | null
 | `concentration:target:<cls>` | 35 | info | each `cc.targetWarnings` | "توزيعك المخصص حاطط {pct}% في {label}: ده اختيارك، بس سعرها بيتحرك." | settings `{ section: 'investing' }` | mizan_default | null |
 | `review-holdings` | 36 | info | `d.portfolio.review.length > 0` | استثمارات محتاجة مراجعة / names | advice `{ tab: 'screen' }` | mizan_rule | null |
 | `contribution` | 40 | info | `ready` and `ct.suggested.amount >= min` | استثمر مبلغ ثابت كل شهر / savings or target variant | plan `{ mode: 'manual', amount }` | data or mizan_default | null |
-| `idle-money` | 42 | info | `ready` and `liquidity.idle.amount >= min` | عندك فلوس مركونة / "{idle} زيادة عن احتياجك…" | plan | data | `idle-money` |
+| `idle-money` | 42 | info | `ready` and `liquidity.idle.amount >= min` | عندك فلوس مركونة / "{idle} زيادة عن احتياجك وعن صندوق الطوارئ. وأبحاث Vanguard على بيانات عالمية بتقول إن المستثمر بيستفيد لما ما يأخّرش استثمار الفلوس المتاحة، وده بعد ما السيولة والطوارئ يكملوا. وزّعها من صفحة الخطة." (cites the Vanguard claim) | plan | data | `idle-money` |
 | `start-investing` | 44 | info | `ready`, `longTerm.value === 0`, `idle < min`, `ct.suggested.amount > 0` | ابدأ استثمارك | advice `{ tab: 'policy' }` | mizan_guidance | null |
 | `confirm-debt-kind` | 45 | info | readiness `interest_debt` is `check` | الدين ده بفايدة؟ / "لو عليه فايدة الأولوية إنك تسدّه؛ لو من غير فايدة غيّر نوعه." | debts | mizan_rule | null |
-| `screen-stocks` | 46 | info | held stock items (not noncompliant) with `purificationPct === null` | احسب نسبة التطهير لأسهمك | advice `{ tab: 'screen', holdingId }` (the first such holding) | mizan_rule | `purification-pct-missing` |
+| `screen-stocks` | 46 | info | held stock items (not noncompliant) with `purificationPct === null` | احسب نسبة التطهير لأسهمك / "{names}: لسه نسبة التطهير مش محددة. أداة الفحص بتحسبها من القوائم المالية للشركة. ميزان بيحسب التطهير كنسبة من التوزيعات، ودي طريقة أبسط من طريقة المعيار الشرعي لأيوفي رقم 21." (cites `sharia:aaoifi-ss21-purification`) | advice `{ tab: 'screen', holdingId }` (the first such holding) | mizan_rule | `purification-pct-missing` |
 | `all-good` | 90 | success | no item has tone danger or warning | ماشي تمام / "راجعها مرة كل {reviewEveryMonths} شهر مع الزكاة، وكل ما تضيف فلوس." | null | mizan_default | null |
 
-  Items are sorted by priority, then by id. `claimIds` come from `ADVICE_CLAIMS` (every rule is mapped; an item is
-  `provenance: 'source'` only when the quotes support all of it) and `sourceIds` from those claims. `data` holds the
+  Items are sorted by priority, then by id. `claimIds` come from `ADVICE_CLAIMS` in `src/core/adviceSources.js` (an item
+  is `provenance: 'source'` only when the quotes support all of it) and `sourceIds` from those claims. Rules with no
+  verified claim for their principle (`zakat-first`, `liquidity-first`, `estimate-expenses`) have no entry and cite
+  nothing. Two rules depend on what the item is about, so the call is `adviceCitations(id, { assetClass })` (also
+  `claimsForAdvice(id, { assetClass })`); `advice.js` passes the holding's class (or the class key for a class item):
+  - `exit-noncompliant` has no entry in `ADVICE_CLAIMS`. It cites per asset class from `EXIT_CLAIMS_BY_CLASS`: `stock` and
+    `equity_fund` → SS 21 screening thresholds; `sukuk` → SS 21 bonds prohibited and IIFA 178; `money_market` → SS 21
+    bonds prohibited; `gold` and `silver` → IIFA 84. Any other class (Islamic savings and deposits, foreign currency, real
+    estate, business, other) cites nothing and the item stays `mizan_rule`: no verified page states a position on bank
+    deposits or certificates, and no asset class stands for margin trading, short sales or derivatives. "The profit is
+    purified" is Mizan's rule, not the source's.
+  - `concentration:holding:<id>` for a stock adds `SINGLE_STOCK_CLAIMS` (`portfolio:finra-single-stock-10pct`) to the
+    definition claim. Business holdings, class items and target items cite only the definition. The 10% limit stays a
+    Mizan default. `data` holds the
   numbers used. `insightId` names the insight in `d.insights` that says the same thing, so the dashboard can skip
   duplicates.
 - **Tests** (`tests/unit/advice.test.js`). Fixture F (15.3.3), varying the savings opening balance:
@@ -1691,7 +1749,14 @@ pickDashboardAdvice(advice, insights) → AdviceItem | null
   - `riskAnswers` with every question answered → risk_profile ok. `customAllocation` set → ok.
   - Fixture R + F → `rebalance` with insightId `rebalance`, whose body includes "ذهب" (`ASSET_CLASSES.gold.short`) and
     "40".
-  - A stock with `shariaStatus: 'noncompliant'` → `exit-noncompliant:<id>`, priority 10, first in the list.
+  - A stock with `shariaStatus: 'noncompliant'` → `exit-noncompliant:<id>`, priority 10, first in the list, and its body
+    ends with "والربح يتطهّر حسب قاعدة ميزان.".
+  - Exit citations by class: a stock fund cites SS 21 screening; a sukuk SS 21 bonds and IIFA 178; gold IIFA 84; a
+    money-market fund SS 21 bonds; an Islamic deposit and an `other` holding cite nothing.
+  - Concentration: an item about one stock cites FINRA's single-stock claim next to the definition; a business holding
+    cites only the definition.
+  - `idle-money` has the exact wording of the table and cites the Vanguard claim. `screen-stocks` has the "أبسط" sentence
+    and cites SS 21 purification.
   - `pickDashboardAdvice(getAdvice(s, asOf), getDerived(s, asOf).insights)` for fixture R + F:
     - with `riskAnswers: null`, it returns `risk-profile`, because no insight covers it;
     - with every question answered, it returns `contribution`, never `rebalance`, because the `rebalance` insight is
@@ -1704,6 +1769,9 @@ pickDashboardAdvice(advice, insights) → AdviceItem | null
     - every `action.route` is a known route;
     - for every readiness and advice title and body, `findUnverifiedTerms` is `[]` and `hasUnnegatedGuarantee` is
       `false` (15.0);
+    - the term check is strict per item: `findUnverifiedTerms(text, sourcesFor(item.sourceIds))` is `[]`, so an item
+      names only the bodies it cites, and no body (FINRA, Vanguard) is named for a Mizan default;
+    - no title or body says "رأيين" or "العلماء ليهم" (no scholars' positions are stated without a verified page);
     - `getAdvice` returns the same object for the same `(state, asOf)` and a new one for a new state;
     - the state is not mutated.
 
@@ -1728,8 +1796,13 @@ Sections, in order (lines are short Arabic sentences built from the data, format
 - `contributions` الاستثمار الشهري: the suggested amount and its source (or "سجّل دخلك ومصاريفك علشان نقترح مبلغ").
 - `limits` حدود التركيز: {singleHoldingMaxPct}% for one company, {volatileClassMaxPct}% for one volatile class (Mizan
   defaults).
-- `zakat` الزكاة والتطهير: next hawl date or "الحول مش محدد", the capital-gains purification choice
-  (`purifyCapitalGains`), and the screen thresholds "نسب شائعة الاستخدام، افتراض من ميزان".
+- `zakat` الزكاة والتطهير: next hawl date or "الحول مش محدد"; the capital-gains purification choice (`purifyCapitalGains`),
+  one of these two lines, verbatim: on "بنطهّر التوزيعات والأرباح الرأسمالية بنسبة التطهير (تطهير الأرباح الرأسمالية
+  اختيارك)", off "بنطهّر التوزيعات بنسبة التطهير، والأرباح الرأسمالية لأ (وتقدر تغيّر اختيارك من الإعدادات)"; the "أبسط"
+  line "التطهير بنسبة من التوزيعات طريقة أبسط من طريقة المعيار الشرعي لأيوفي رقم 21، اللي بيحسب نصيب السهم من الدخل
+  المحرم للشركة ويضربه في عدد أسهمك في نهاية الفترة المالية، وزّعت الشركة أرباح أو لأ" (SS 21 3/4/6, cited with the
+  section's `claimIds: ['sharia:aaoifi-ss21-purification']`, so its `sourceIds` is `['aaoifi-ss21']`); and the screen
+  thresholds "نسب شائعة الاستخدام، افتراض من ميزان" (labelled Mizan's, never credited to SS 21).
 - `review` المراجعة: "كل {reviewEveryMonths} شهر (مع موعد الزكاة لو محدد) وكل ما تضيف فلوس جديدة".
 
 `text` = "سياسة الاستثمار — ميزان ({asOf})", then for each section a blank line, its title, and its lines prefixed "- ".
@@ -1741,9 +1814,13 @@ The disclaimer is not included; the UI and summary append `ADVICE_DISCLAIMER`.
 - the `rebalancing` text includes "5";
 - `digits: 'arab'` turns digits into Arabic-Indic;
 - a fixture with one goal lists it;
-- `findUnverifiedTerms(text)` is `[]`;
-- `hasUnnegatedGuarantee` is `false` for every line outside the `instruments` section. That section is exempt because
-  the first `PROHIBITED_INSTRUMENTS` name says "بعائد ثابت مضمون";
+- each section's lines name only the bodies the section cites: for every section and line,
+  `findUnverifiedTerms(line, sourcesFor(section.sourceIds))` is `[]` (no section is exempt, and FINRA and Vanguard are
+  never named);
+- `hasUnnegatedGuarantee` is `false` for every line, the `instruments` section included: the first
+  `PROHIBITED_INSTRUMENTS` name has «مضمون» inside «…», which the helper ignores;
+- no line says "رأيين";
+- the `zakat` section has the on/off lines verbatim and the "أبسط" line, and cites `sharia:aaoifi-ss21-purification`;
 - the function is pure.
 
 ### 15.4 UI (UI agent)
@@ -1865,16 +1942,17 @@ The disclaimer is not included; the UI and summary append `ADVICE_DISCLAIMER`.
   - The route is written as `#advice`. Tab and holding params stay in the router's memory.
   - Never build hashes by hand, never use `href="#…"` inside the app (use buttons with `ctx.navigate`), and never use
     the reserved hashes. Settings links go through `ctx.navigate('settings', …)` (the router writes `#preferences`).
-  - The only `<a href>` elements are the source links, which are absolute `https://` URLs with `target="_blank"`. This
-    release has none.
+  - The only `<a href>` elements are the source links, which are absolute `https://` URLs with `target="_blank"`. Source
+    links are rendered with `sourceLinks()` on the advice screen and in the learn guide.
   - Copying uses the clipboard when available, else it shows the text in a modal to copy by hand.
   - Saving uses `ctx.claude.saveFile`.
 - **E2E** `tests/e2e/journeys/advice.cjs` (`name: 'advice'`). Steps:
   1. `finishOnboarding`. Dispatch `account/add` for a bank account (`openingBalance: 5000000`) and a savings account
      (`10000000`), `settings/update { patch: { estimatedMonthlyExpenses: 1000000 } }`, and R's four holdings with
      `holding/add` (the same fields as the unit fixture, in minor units).
-  2. `goto('advice')`. Expect the text "عن مصادر النصايح", "قبل ما تستثمر" and "وازن محفظتك". Assert that
-     `main a[href^="http"]` has count 0 (no sources yet).
+  2. `goto('advice')`. Expect the text "جنب كل نصيحة مكتوب هي جاية منين", "اعرف مصدر كل نصيحة", "قبل ما تستثمر" and
+     "وازن محفظتك". Assert that `main a[href]` finds source links, each with an absolute `https://` URL,
+     `target="_blank"` and `rel` containing `noopener`.
   3. The tabs carry `cls: 'advice-tabs'`, and the journey clicks them by position (`.advice-tabs .tab:nth-child(n)`,
      1 to 5), never by text. Open tab 2 and expect "ذهب" and "40".
      - `fill('newMoney', '20000')` and expect "الخطة دي بتقرّبك" (unit case A: `partial`).
@@ -1971,11 +2049,8 @@ this release, for after §13 merges:
   - `findUnverifiedTerms`, run over the text of every file §15 creates, finds nothing. The exceptions are
     `tests/unit/_investTerms.js` itself and any `sources.js` entries that a verification pass added.
   - `SOURCES` and `CLAIMS` are empty unless a verification pass with quotes has been done.
-- **Out of scope.** Older text already names bodies that were not verified in this run:
-  - `constants.js`: `SHARIA_DISCLAIMER`, `EGYPT_IFTA_NOTE`, and the fields listed in 15.0;
-  - the source lines in `learn.js`;
-  - `ASSISTANT_RULES`;
-  - §1, §11, §13 and §14 of this SPEC (for example the IIFA resolution numbers in §11).
-
-  §15 does not change them, because other agents own those files. They are reported to the orchestrator for a separate
-  decision.
+- **Out of scope (done).** The first review round found older text that named bodies not verified in this run. The
+  second round fixed it: the `constants.js` fields (15.0 and "Constants citations" in 15.2), `SHARIA_DISCLAIMER`,
+  `EGYPT_IFTA_NOTE`, the source lines of the learn screen and `ASSISTANT_RULES`. §1, §11, §13 and §14 of this SPEC may
+  still name IIFA resolution numbers (for example in §11) that were not verified in this run; the registry claims are the
+  authority for any number shown in the app.
