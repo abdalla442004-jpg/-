@@ -214,7 +214,7 @@ function incomeCard(ctx) {
         amountField(ctx, { key: 'estimatedMonthlyIncome', label: 'دخلك الشهري التقريبي', hint: 'لو سبته صفر هنحسب من معاملاتك.' }),
         amountField(ctx, { key: 'estimatedMonthlyExpenses', label: 'مصروفك الشهري التقريبي', hint: 'بنستخدمه لحد ما يتجمّع لك تاريخ كفاية.' })),
       field({ label: 'متوسط المصروفات بنحسبه من', name: 'avgMonthsWindow', control: window, hint: 'كل ما زادت المدة كل ما كان المتوسط أهدى.' }),
-      numField(ctx, { key: 'payday', label: 'يوم نزول الراتب', unit: 'يوم', hint: 'من 1 لـ 31. اكتب 0 لو مفيش يوم ثابت.' })),
+      numField(ctx, { key: 'payday', label: 'يوم نزول الراتب', unit: 'يوم', hint: `من ${digitize('1')} لـ ${digitize('31')}. اكتب ${digitize('0')} لو مفيش يوم ثابت.` })),
   });
 }
 
@@ -226,7 +226,7 @@ function liquidityCard(ctx) {
         numField(ctx, { key: 'operatingBufferPct', label: 'هامش سيولة التشغيل', unit: '%', hint: 'زيادة فوق مصاريف الدورة الحالية للأمان.' }),
         numField(ctx, { key: 'minOperatingPct', label: 'أقل سيولة تشغيل', unit: '%', hint: 'نسبة من مصروف الشهر مبنزلش تحتها أبدًا.' })),
       h('div.form-row',
-        numField(ctx, { key: 'emergencyMonths', label: 'صندوق الطوارئ', unit: 'شهر', hint: 'عدد شهور المصاريف اللي تحتفظ بيها (0 إلى 24).' }),
+        numField(ctx, { key: 'emergencyMonths', label: 'صندوق الطوارئ', unit: 'شهر', hint: `عدد شهور المصاريف اللي تحتفظ بيها (${digitize('0')} إلى ${digitize('24')}).` }),
         numField(ctx, { key: 'savingsTargetPct', label: 'هدف الادخار', unit: '%', hint: 'نسبة من دخلك تحب تدخرها كل شهر.' }))),
   });
 }
@@ -278,7 +278,7 @@ function riskBlock(ctx) {
       onChange: (v) => save(ctx, { riskProfile: v }),
     }),
     h('div.row',
-      button(sc && sc.complete ? 'أعد التقييم (5 أسئلة)' : 'قيّم مستواي (5 أسئلة)', { variant: 'soft', size: 'sm', icon: 'target', onClick: () => openRiskQuiz(ctx) }),
+      button(`${sc && sc.complete ? 'أعد التقييم' : 'قيّم مستواي'} (${digitize(String(RISK_QUESTIONS.length))} أسئلة)`, { variant: 'soft', size: 'sm', icon: 'target', onClick: () => openRiskQuiz(ctx) }),
       sc && sc.complete ? h('span.muted.small', `آخر تقييم: ${digitize(String(sc.score))} من ${digitize(String(sc.maxScore))} نقطة`) : null));
 }
 

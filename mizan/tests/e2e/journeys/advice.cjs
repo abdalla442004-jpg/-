@@ -48,7 +48,31 @@ async function sources({ page, h, assert }) {
   const items = await page.locator('.advice-sources-details .source-item').evaluateAll((els) => els.map((li) => {
     const a = li.querySelector('a.source-link');
     const meta = li.querySelector('.source-meta');
-    return { link: a.textContent, meta: meta ? meta.textContent : '', described: !!meta && a.getAttribute('aria-describedby') === meta.id };
+    // Reading order of the meta line, from the rendered word boxes: its parts ("FINRA الأمريكية", the year, the number)
+    // run right to left, and inside a part with an Arabic letter the first word sits right of the last one.
+    const order = [];
+    if (meta) {
+      const parts = [[]];
+      const walker = document.createTreeWalker(meta, NodeFilter.SHOW_TEXT);
+      for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+        for (const m of t.data.matchAll(/\S+/g)) {
+          if (m[0] === '·') { parts.push([]); continue; }
+          const r = document.createRange();
+          r.setStart(t, m.index);
+          r.setEnd(t, m.index + m[0].length);
+          parts[parts.length - 1].push({ text: m[0], box: r.getBoundingClientRect() });
+        }
+      }
+      const oneLine = (ws) => ws.every((w) => Math.abs(w.box.top - ws[0].box.top) < 4);
+      parts.forEach((ws, i) => {
+        const text = ws.map((w) => w.text).join(' ');
+        if (ws.length > 1 && /[؀-ۿ]/.test(text) && oneLine(ws) && ws[0].box.right <= ws[ws.length - 1].box.right) order.push(`"${text}" reads backwards`);
+        const next = parts[i + 1] || [];
+        if (ws.length && next.length && oneLine([...ws, ...next])
+          && Math.max(...next.map((w) => w.box.right)) > Math.min(...ws.map((w) => w.box.left)) + 1) order.push(`"${text}" runs into the part after it`);
+      });
+    }
+    return { link: a.textContent, meta: meta ? meta.textContent : '', described: !!meta && a.getAttribute('aria-describedby') === meta.id, order };
   }));
   const count = await page.locator('.advice-source-count').innerText();
   assert.ok(items.length > 0 && count.includes(String(items.length)), `listed ${items.length}, heading "${count}"`);
@@ -57,6 +81,7 @@ async function sources({ page, h, assert }) {
     assert.ok(publisher.length > 1, `a publisher is shown for "${it.link}"`);
     assert.ok(!it.link.includes(publisher) && !it.link.includes(': '), `the link text does not repeat the publisher: "${it.link}" / "${it.meta}"`);
     assert.ok(it.described, `the meta line describes the link "${it.link}"`);
+    assert.ok(!it.order.length, `the meta line of "${it.link}" reads right to left: ${it.order.join('; ')}`);
   }
   await h.shot('advice-sources.png', { fullPage: true });
   await h.click('اعرف مصدر كل نصيحة');

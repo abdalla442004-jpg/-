@@ -48,8 +48,11 @@ function sourceItem(s) {
     .filter(Boolean);
   // The publisher left the link text: tie the meta line to the link so it is still announced with it.
   const metaId = parts.length ? domId('source-meta') : null;
-  // Each part is isolated, so a Latin name next to the year ("أبحاث Vanguard · 2023") keeps its reading order.
-  const meta = parts.flatMap((p, i) => (i ? [' · ', h('bdi', null, p)] : [h('bdi', null, p)]));
+  // Each part is isolated, so a Latin name next to the year ("أبحاث Vanguard · 2023") keeps its reading order. The
+  // isolate stays right-to-left: left to "auto", a part that starts with a Latin word ("FINRA الأمريكية") would be laid
+  // out left-to-right and read backwards.
+  const part = (p) => h('bdi', { dir: 'rtl' }, p);
+  const meta = parts.flatMap((p, i) => (i ? [' · ', part(p)] : [part(p)]));
   return h('li.source-item', null,
     h('a.source-link', { href: s.url, target: '_blank', rel: 'noopener noreferrer', attrs: { 'aria-describedby': metaId } }, title),
     parts.length ? h('span.source-meta', { id: metaId }, meta) : null);
