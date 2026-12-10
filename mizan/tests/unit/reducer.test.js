@@ -34,8 +34,8 @@ test('unknown action throws a plain Error; all spec actions are registered', () 
   const { run, state } = base();
   assert.throws(() => run(state, { type: 'nope' }), (e) => !(e instanceof ValidationError) && e instanceof Error);
   assert.throws(() => run(state, null), Error);
-  assert.equal(ACTION_TYPES.length, 36);
-  for (const type of ['settings/setBaseCurrency', 'fx/setRate', 'fx/deleteRate']) assert.ok(ACTION_TYPES.includes(type), type);
+  assert.equal(ACTION_TYPES.length, 37);
+  for (const type of ['settings/setBaseCurrency', 'fx/setRate', 'fx/deleteRate', 'budget/setMany']) assert.ok(ACTION_TYPES.includes(type), type);
 });
 
 test('every action leaves the (deep-frozen) input untouched and sets meta.updatedAt', () => {
@@ -167,6 +167,25 @@ test('budget/set and budget/copy', () => {
   bad(() => run(s, { type: 'budget/copy', from: '2026-10', to: '2026-12' }), 'from');
   bad(() => run(s, { type: 'budget/copy', from: '2026-11', to: '2026-11' }), 'to');
   bad(() => run(s, { type: 'budget/copy', from: 'x', to: '2026-11' }), 'from');
+});
+
+test('budget/setMany sets several budgets of a month in one change; one bad entry refuses them all', () => {
+  const { run, state } = base();
+  let s = run(state, { type: 'budget/set', month: 'default', categoryId: 'exp_gifts', amount: egp(100) });
+  s = run(s, { type: 'budget/setMany', month: 'default', amounts: { exp_food: egp(2000), exp_transport: egp(500), exp_gifts: null } });
+  assert.deepEqual(s.budgets.default, { exp_food: 200000, exp_transport: 50000 });
+  assert.equal(s.meta.updatedAt, NOW);
+  const m = run(s, { type: 'budget/setMany', month: '2026-12', amounts: { exp_food: egp(1500) } });
+  assert.deepEqual(m.budgets['2026-12'], { exp_food: 150000 });
+  assert.equal(m.budgets.default, s.budgets.default, 'other months keep their identity');
+  // validated like budget/set, all or nothing
+  bad(() => run(s, { type: 'budget/setMany', month: 'default', amounts: { exp_food: egp(1), nope: egp(1) } }), 'categoryId');
+  bad(() => run(s, { type: 'budget/setMany', month: 'default', amounts: { exp_food: egp(1), exp_transport: -5 } }), 'amount');
+  bad(() => run(s, { type: 'budget/setMany', month: 'default', amounts: { exp_food: 1e14 } }), 'amount');
+  bad(() => run(s, { type: 'budget/setMany', month: '2026-13', amounts: { exp_food: egp(1) } }), 'month');
+  bad(() => run(s, { type: 'budget/setMany', month: 'default', amounts: {} }), 'amounts');
+  bad(() => run(s, { type: 'budget/setMany', month: 'default', amounts: [egp(1)] }), 'amounts');
+  bad(() => run(s, { type: 'budget/setMany', month: 'default' }), 'amounts');
 });
 
 // ---------------- transactions ----------------

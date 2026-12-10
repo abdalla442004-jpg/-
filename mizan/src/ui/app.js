@@ -123,8 +123,9 @@ const VIEW_SETTINGS = new Set(['hideAmounts', 'theme', 'digits']);
 
 /**
  * Actions a read-only store still takes from the screens: an explicit import or reset (they take the storage slot
- * over and end the read-only mode, SPEC 7.2) and view-only settings. Anything else would show its success message
- * and then be lost when the page closes.
+ * over and end the read-only mode, SPEC 7.2; the store itself refuses them while the saved data was never read,
+ * status().loadFailed) and view-only settings. Anything else would show its success message and then be lost when
+ * the page closes.
  */
 function allowedWhileReadOnly(action) {
   if (!action || typeof action !== 'object') return false;
@@ -429,7 +430,8 @@ export function startApp({ store, root, claude: claudeOpt } = {}) {
   function currentRouteInfo() {
     const { id, params, hasQuery } = parseHash(location.hash);
     // A store that could not read the saved data is read-only with an empty fallback state: onboarding would only
-    // collect entries that cannot be saved, so the screens stay reachable (settings has the backups and the import).
+    // collect entries that cannot be saved, so the screens stay reachable (settings has the backups and the import for
+    // damaged data; when the data could not be read at all, they wait for the retry in the banner).
     const onboarded = !!store.getState().meta.onboarded || readOnlyNow();
     let routeId = id;
     if (!onboarded) routeId = 'onboarding';

@@ -4,7 +4,8 @@
 // post, skip, pause, delete + undo; a past start with auto-posting asks first and the next start does what it said),
 // backup export / import (plain, encrypted, broken, too big; the import's undo refused after a later change), backup
 // reason labels, headings and named tab panels, reports, the Saudi riyal rate and recurring flow (needs SPEC 13
-// domain) and the same data card inside fake Claude, with the latest Claude requests and their outcomes.
+// domain) and the same data card inside fake Claude, with the latest Claude requests and their outcomes. A CSV export is
+// not recorded as a backup; after a load that could not read the saved data, the data card writes nothing over it.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -410,10 +411,28 @@ async function demoData({ page, h, assert }) {
   assert.equal(await page.locator('.toast', { hasText: 'اتم الاستيراد' }).count(), 0, 'the import toast says تم الاستيراد');
   assert.equal((await h.state()).transactions.length, txCount);
 
-  // CSV of everything
+  // CSV of everything. It holds the transactions only and the import refuses it, so it is not a backup (D2): the last
+  // backup date, its warning and the backup reminder stay as they were (here a backup 40 days old)
+  const { computeInsights } = await esm('src/domain/insights.js');
+  const [old, today] = await daysAgo(page, 40, 0);
+  const oldBackup = `${old}T10:00:00.000Z`;
+  await h.dispatch({ type: 'settings/update', patch: { lastBackupAt: oldBackup } });
+  const reminded = async () => computeInsights(await h.state(), today).some((i) => i.id === 'backup');
+  assert.ok(await reminded(), 'a 40-day-old backup is reminded');
   const csv = await download(page, () => page.locator('button:has-text("تصدير المعاملات (CSV)")').click());
   assert.match(csv.name, /\.csv$/);
   assert.ok(fs.readFileSync(csv.file, 'utf8').includes('التاريخ'));
+  await h.expectToast('اتصدّرت المعاملات. الملف ده للجداول بس ومينفعش يرجّع بياناتك، فخد نسخة احتياطية كمان.');
+  assert.equal((await h.state()).settings.lastBackupAt, oldBackup, 'a CSV export is not recorded as a backup');
+  assert.ok(await reminded(), 'the backup reminder stays after a CSV export');
+  const lastBackupText = await page.locator('#settings-data .settings-block', { hasText: 'آخر نسخة احتياطية' }).innerText();
+  assert.ok(lastBackupText.includes('منذ 40 يومًا') && lastBackupText.includes('عدّى وقت على آخر نسخة') && !lastBackupText.includes('(اليوم)'),
+    `the last backup is still the old one:\n${lastBackupText}`);
+  const refusedBefore = await page.locator('.toast', { hasText: 'الملف ليس ملف نسخة احتياطية صالحًا' }).count();
+  await page.locator('input[name="importFile"]').setInputFiles(csv.file);
+  await page.waitForFunction(([t, n]) => [...document.querySelectorAll('.toast')].filter((e) => e.textContent.includes(t)).length > n,
+    ['الملف ليس ملف نسخة احتياطية صالحًا', refusedBefore], { timeout: 8000 });
+  assert.equal(await page.locator('.modal-backdrop.is-open').count(), 0, 'the CSV cannot be imported back');
 
   // automatic backups are listed and can be restored
   await h.goto('settings');
@@ -529,11 +548,14 @@ async function claudeMode({ openApp, assert, shotsDir }) {
   let files = await h.fake('downloads');
   assert.equal(files.length, 1);
   assert.match(files[0].filename, /^mizan-backup-.*\.json$/);
+  const backedUpAt = (await h.state()).settings.lastBackupAt;
+  assert.ok(backedUpAt, 'the JSON backup is recorded');
+  await page.waitForTimeout(20); // a CSV export that set lastBackupAt would now give a later time
   await page.locator('button:has-text("تصدير المعاملات (CSV)")').first().click();
   await h.expectToast('اتصدّرت المعاملات');
   files = await h.fake('downloads');
   assert.match(files[1].filename, /\.csv$/);
-  assert.ok((await h.state()).settings.lastBackupAt);
+  assert.equal((await h.state()).settings.lastBackupAt, backedUpAt, 'the CSV export is not recorded as a backup');
 
   await h.goto('reports');
   await page.locator('button:has-text("تصدير المعاملات CSV")').click();
@@ -587,12 +609,94 @@ async function claudeMode({ openApp, assert, shotsDir }) {
 }
 function noJunkText(assert, t) { noJunk(assert, t, 'claude settings'); }
 
+// D1: the saved data cannot be read (in Claude, listing its data docs fails while its profile reads): the store keeps an
+// empty stand-in page, read-only, and nothing in the data card may write over the unread data (demo, reset, import,
+// restore, which the store refuses too) or export the empty page; «إعادة المحاولة» in the banner brings the data back.
+async function unreadData({ openApp, assert, shotsDir }) {
+  const app = await openApp({ claude: true });
+  const { page, context, h } = app;
+  await h.loadDemo();
+  await h.dispatch({ type: 'account/add', account: { name: 'حسابي الحقيقي', type: 'bank', openingBalance: 123456700 } });
+  assert.equal(await page.evaluate(() => window.__mizan.store.flush()), true);
+  /** The stored profile's savedAt, the accounts it points to and the number of backup docs. */
+  const stored = () => page.evaluate((p) => {
+    const d = window.__fakeClaude.data;
+    const prof = d[`${p}/profile`];
+    const names = [];
+    for (const [part, id] of Object.entries((prof && prof.docs) || {})) {
+      if (part.startsWith('accounts')) for (const a of ((d[`${p}/lists/data/${id}`] || {}).items || [])) names.push(a.name);
+    }
+    return { savedAt: prof && prof.savedAt, names, backups: Object.keys(d).filter((k) => k.startsWith(`${p}/lists/backups/`)).length };
+  }, `data/users/${h.claudeUid()}`);
+  const before = await stored();
+  assert.ok(before.names.includes('حسابي الحقيقي'), JSON.stringify(before));
+  // from the next page load on, listing the data docs fails ('unavailable') until the page clears the flag
+  await context.addInitScript(() => {
+    window.__failDataDocs = true;
+    const use = window.claude.use.bind(window.claude);
+    window.claude.use = async (name) => {
+      const cap = await use(name);
+      if (name !== 'db') return cap;
+      return {
+        ...cap,
+        collection(p) {
+          const c = cap.collection(p);
+          if (!String(p).endsWith('/lists/data')) return c;
+          return { ...c, get: () => (window.__failDataDocs ? Promise.reject({ code: 'unavailable', message: 'unavailable' }) : c.get()) };
+        },
+      };
+    };
+  });
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForSelector('html[data-ready]', { state: 'attached', timeout: 30000 });
+  await page.waitForFunction(() => window.__mizan && window.__mizan.store.status().kind !== 'loading', null, { timeout: 30000 });
+  const st = await page.evaluate(() => window.__mizan.store.status());
+  assert.ok(st.readOnly && st.loadFailed, `read-only after the failed load: ${JSON.stringify(st)}`);
+  const banner = page.locator('.app-banner[data-banner="readonly"]');
+  assert.ok((await banner.innerText()).includes('البيانات مفتوحة للقراءة بس'));
+
+  await h.goto('settings', { section: 'data' });
+  await h.expectText('الحفظ متوقف لأن بياناتك المحفوظة متقرتش. دوس «إعادة المحاولة» اللي فوق الصفحة الأول.');
+  const card = page.locator('#settings-data');
+  for (const label of ['تنزيل نسخة احتياطية', 'استيراد نسخة', 'تصدير المعاملات (CSV)', 'حمّل بيانات تجريبية', 'مسح كل البيانات']) {
+    assert.ok(await card.locator('button', { hasText: label }).first().isDisabled(), `«${label}» waits until the data is read`);
+  }
+  // the empty stand-in's settings do not say when the last backup was, nor ask for one that cannot be taken now
+  const whereText = await card.locator('.settings-block', { hasText: 'مكان البيانات' }).innerText();
+  assert.ok(whereText.includes('مش معروف لسه') && !whereText.includes('لسه مفيش') && !whereText.includes('خد نسخة احتياطية'), whereText);
+  await page.waitForSelector('[data-testid="backups"] [data-backup-id]', { timeout: 8000 });
+  const restores = await page.evaluate(() => [...document.querySelectorAll('[data-testid="backups"] [data-backup-id] button')]
+    .filter((b) => b.textContent.includes('استرجاع')).map((b) => b.disabled));
+  assert.ok(restores.length >= 1 && restores.every(Boolean), `every «استرجاع» waits until the data is read: ${restores}`);
+  // the store refuses by itself too (the path of the demo button, the import, the restore and the reset)
+  const refused = await page.evaluate(() => { try { window.__mizan.loadDemo(); return null; } catch (e) { return e.message; } });
+  assert.equal(refused, 'بياناتك المحفوظة لسه متقرتش، فمش هنكتب فوقها. دوس «إعادة المحاولة» اللي فوق الصفحة الأول.');
+  await page.waitForTimeout(600);
+  assert.deepEqual(await stored(), before, 'nothing was written: no new profile, no backup of the empty page');
+  await card.scrollIntoViewIfNeeded();
+  await card.screenshot({ path: path.join(shotsDir, 'settings-data-unread.png'), style: NO_CHROME });
+
+  // the data docs read again: «إعادة المحاولة» brings the data back and the card works again
+  await page.evaluate(() => { window.__failDataDocs = false; });
+  await banner.locator('button', { hasText: 'إعادة المحاولة' }).click();
+  await h.expectToast('اتحمّلت بياناتك');
+  const after = await page.evaluate(() => window.__mizan.store.status());
+  assert.ok(!after.readOnly && !after.loadFailed, JSON.stringify(after));
+  assert.ok((await h.state()).accounts.some((a) => a.name === 'حسابي الحقيقي'));
+  await h.settle(200);
+  assert.equal(await page.locator('#settings-data', { hasText: 'متقرتش' }).count(), 0, 'the notice is gone');
+  for (const label of ['حمّل بيانات تجريبية', 'استيراد نسخة', 'مسح كل البيانات']) {
+    assert.ok(!(await card.locator('button', { hasText: label }).first().isDisabled()), `«${label}» works again`);
+  }
+}
+
 module.exports = {
   name: 'settings',
   async run(c) {
     await basics(c);
     await demoData(c);
     await claudeMode(c);
+    await unreadData(c);
     await c.h.dispatch({ type: 'state/reset' });
     await c.h.finishOnboarding();
     // needs SPEC 13 domain: runs for real once fx/setRate and account currency exist in the reducer.

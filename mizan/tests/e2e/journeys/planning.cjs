@@ -433,6 +433,34 @@ async function onDemo({ page, h, assert }) {
   await expectLateUndoRefused(page, h, 'الميزانية اتضبطت');
   st = await h.state();
   assert.deepEqual(st.budgets.default, { ...suggested.default, exp_gifts: 50000 }, 'a late undo keeps the suggestion and the later change');
+  // More categories than the undo stack keeps (30 changes): the suggestion is one change, so its «تراجع» still takes
+  // every category back (one change per category used to leave the first ones at the suggestion).
+  await page.evaluate(() => {
+    const { store } = window.__mizan;
+    const st0 = store.getState();
+    const base = st0.settings.currency || 'EGP';
+    const account = st0.accounts.find((a) => !a.archived && (a.currency || base) === base);
+    const d = new Date();
+    const prev = new Date(d.getFullYear(), d.getMonth() - 1, 15); // in the last full month, which the suggestion averages
+    const date = `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}-15`;
+    for (let i = 1; i <= 32; i += 1) {
+      store.dispatch({ type: 'category/add', category: { name: `بند ${i}`, kind: 'expense', icon: '🧾' } });
+      const categoryId = store.getState().categories.at(-1).id;
+      store.dispatch({ type: 'tx/add', tx: { type: 'expense', amount: 30000, accountId: account.id, categoryId, date } });
+    }
+  });
+  await h.settle(100);
+  const beforeMany = (await h.state()).budgets;
+  await h.click('اقترح ميزانية');
+  await h.expectText('اقتراح ميزانية');
+  const rows = await page.locator('.modal .budget-sug-row:not(.budget-sug-head)').count();
+  assert.ok(rows > 30, `the suggestion covers more categories than the undo stack keeps (${rows})`);
+  await h.click('طبّق الميزانية');
+  await h.expectToast('الميزانية اتضبطت');
+  const many = (await h.state()).budgets.default;
+  assert.equal(Object.keys(many).filter((id) => many[id] !== beforeMany.default[id]).length > 30, true, 'more than 30 budgets changed');
+  await undoFromToast(page, h, 'الميزانية اتضبطت');
+  assert.deepEqual((await h.state()).budgets, beforeMany, 'one undo takes every suggested budget back, however many');
 
   await h.goto('goals');
   await noBadText(page, assert, 'demo goals');

@@ -426,7 +426,8 @@ estimate only; hawl not set; missing/stale metal prices (for a hawl that ended o
 opportunity, give away the impermissible returns and keep the capital); purification remaining > 0;
 a holding with profits and no purification percentage (`purification-pct-missing`, info, action route investments with
 `{ holdingId }`); debts overdue/due ≤ 7 days; recurring pending;
-backup reminder (lastBackupAt older than backupReminderDays, or never with ≥ 20 transactions); Ramadan
+backup reminder (lastBackupAt older than backupReminderDays, or never with ≥ 20 transactions; lastBackupAt is set only by
+a JSON backup export or a linked-file write, never by a CSV export, which cannot restore anything); Ramadan
 (Hijri month 9) zakat al-fitr reminder (for yourself and everyone you support, before the Eid prayer); no transactions
 in the last 3 days (gentle nudge); positive "all good" when nothing else.
 Settings actions carry the section to open: `{ section: 'metals' }` (metal prices), `'data'` (backup), `'fx'`,
@@ -467,6 +468,7 @@ Actions (`{ type, ...payload }`):
 | `holding/add` / `holding/update` / `holding/delete` | | delete refused if referenced by txs (suggest archive) |
 | `holding/setPrice` | `{ id, price, date }` | 0 < price ≤ MAX_MINOR; sets price/priceDate; upserts prices[] by date (newest `MAX_PRICE_HISTORY` = 120 kept) |
 | `budget/set` | `{ month: 'default'|'YYYY-MM', categoryId, amount: minor|null }` | null deletes |
+| `budget/setMany` | `{ month, amounts: { categoryId: minor|null } }` | each entry as `budget/set`; one invalid entry (or no entries) refuses them all; one change, so one undo step takes them all back (the applied budget suggestion) |
 | `budget/copy` | `{ from, to }` | copies a month's overrides |
 | `recurring/add` / `recurring/update` / `recurring/delete` | | template validated like a tx; `interval` an integer 1–120 (`MAX_INTERVAL`) |
 | `recurring/post` | `{ id, date, amount? }` | adds tx from template (recurringId), sets nextDate = nextOccurrence(date) |
@@ -508,8 +510,8 @@ createStore({ storage, env?, saveDelayMs? }) → {
   init(): Promise<state>,       // load → loadableState → (empty state if none); then maintenance: post due recurring rules with
                                 //   autoPost (rules) below, upsert this month's snapshot (in the base currency), daily auto-backup
   getState(), dispatch(action) → state (throws ValidationError), subscribe(fn(state, action)) → unsubscribe,
-  undo() → boolean, canUndo(), flush(): Promise<boolean>, status(): { kind, saving, lastSavedAt, error, readOnly, stale,
-  warning, autoPost }, onStatus(fn) → unsubscribe, storage,
+  undo() → boolean, canUndo(), flush(): Promise<boolean>, status(): { kind, saving, lastSavedAt, error, readOnly, loadFailed,
+  stale, warning, autoPost }, onStatus(fn) → unsubscribe, storage,
 }
 ```
 env defaults: `{ uid, now: () => new Date().toISOString(), today: () => todayISO() }` (functions, called per action).
@@ -535,6 +537,12 @@ Data safety (the store never writes over data it could not read or that changed 
 - A failed initial load (retried `loadRetries` times for non-corrupt errors), corrupt/invalid stored data, or a degraded storage
   (`storage.degraded`) makes the store read-only (`status().readOnly`): edits stay in memory but nothing is written. `dispatch`
   does not release it; only `state/replace` / `state/reset` (explicit import or reset), `startFresh()` or a successful `reload()`.
+  After a failed load (not corrupt data: `status().loadFailed`) nothing was read and no copy of the stored data exists, so
+  `state/replace` / `state/reset` are refused too (ValidationError `MSG_UNREAD` "بياناتك المحفوظة لسه متقرتش، فمش هنكتب
+  فوقها…"): their safety backup would hold the empty fallback page. Only a successful `reload()` or `startFresh()` ends it;
+  meanwhile the settings data card disables the exports, import, restore, the linked file, demo and reset, with the notice
+  "الحفظ متوقف لأن بياناتك المحفوظة متقرتش. دوس «إعادة المحاولة» اللي فوق الصفحة الأول." (the banner has the retry), and
+  its last backup reads "مش معروف لسه" with no reminder.
   Corrupt text is preserved first (`storage.saveRawBackup(text, 'corrupt')`, or `saveBackup(raw, 'corrupt')` for parsed data).
   Stored data must pass `validateState` (ledger-consistency errors tolerated); otherwise it is treated as corrupt, and the
   start-up maintenance is wrapped so the app always boots (`status().warning` on failure). No auto backup while read-only.
@@ -543,7 +551,8 @@ Data safety (the store never writes over data it could not read or that changed 
 - Multi-tab: before each save the store compares `storage.lastSavedAt()` with the value it last loaded/saved; a mismatch (or an
   `onExternalSave` event while there are unsaved local changes) sets `status().stale` and refuses `dispatch`/saves until
   `reload()`. An external save with no local changes is adopted silently (`{ type: 'state/external' }` to subscribers).
-- Extra API: `startFresh() → boolean`, `reload() → Promise<boolean>`, `dispose()`. `status()` also has `readOnly`, `stale`, `warning`.
+- Extra API: `startFresh() → boolean`, `reload() → Promise<boolean>`, `dispose()`. `status()` also has `readOnly`, `loadFailed`,
+  `stale`, `warning`.
 - The daily auto backup compares calendar days in the zone of `today` (the backup meta keeps `day`).
 
 ## 8. Data layer (`src/data/*`)

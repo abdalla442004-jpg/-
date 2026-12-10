@@ -7,7 +7,7 @@ import {
   DB_MESSAGES, PROFILE_FORMAT, GC_GRACE_MS, OWN_GC_GRACE_MS,
 } from '../../src/data/dbstorage.js';
 import { buildDemoState } from '../../src/data/demo.js';
-import { createStore } from '../../src/state/store.js';
+import { createStore, MSG_UNREAD } from '../../src/state/store.js';
 import { validateState, makeDebt, makeTransaction, makeGoal } from '../../src/core/schema.js';
 import { makeSeqUid } from '../../src/core/ids.js';
 
@@ -993,6 +993,43 @@ test('F-12: a server that stops answering: every call rejects (transient) in tim
   store.dispose();
   release();
   await s.whenIdle();
+});
+
+test('D1: when the data docs cannot be read (the profile can), a demo, import or reset never replaces the stored data', async () => {
+  const fake = createFakeDb();
+  await seedViaStore(fake);
+  const before = fake.dump(P);
+  let failing = true;
+  const unhook = fake.hook(({ op, path }) => {
+    if (failing && op === 'query' && path.includes('/lists/data')) throw { code: 'unavailable', message: 'offline' };
+  });
+  fake.clearWrites();
+  const store = createStore({ storage: await open(fake, { deviceId: 'devB' }), env: storeEnv('b'), saveDelayMs: 5, loadRetries: 1, loadRetryDelayMs: 1 });
+  await store.init();
+  assert.equal(store.status().readOnly, true);
+  assert.equal(store.status().loadFailed, true);
+  assert.equal(store.getState().accounts.length, 0);
+  const refused = (e) => e.name === 'ValidationError' && e.message === MSG_UNREAD;
+  assert.throws(() => store.dispatch({ type: 'state/replace', state: buildDemoState({ today: '2026-12-09' }) }), refused);
+  assert.throws(() => store.dispatch({ type: 'state/reset' }), refused);
+  assert.equal(await store.flush(), false);
+  await sleep(30);
+  assert.deepEqual(writtenPaths(fake), [], 'no data doc, profile or backup was written');
+  assert.deepEqual(fake.dump(P), before, 'the stored data is intact');
+  // the data docs can be read again: the retry brings the data back, and an import is backed up with that data first
+  failing = false;
+  assert.equal(await store.reload(), true);
+  assert.equal(store.status().loadFailed, false);
+  assert.equal(store.getState().accounts[0].name, 'كاش');
+  store.dispatch({ type: 'state/replace', state: buildDemoState({ today: '2026-12-09' }) });
+  assert.equal(await store.flush(), true);
+  const storage = store.storage;
+  const [backup] = (await storage.listBackups()).filter((b) => b.reason === 'before-replace');
+  assert.ok(backup, 'a before-replace backup was taken');
+  assert.equal((await storage.loadBackup(backup.id)).accounts[0].name, 'كاش', 'it holds the data that was read');
+  unhook();
+  store.dispose();
+  await storage.whenIdle();
 });
 
 test('quota_exceeded maps to the Arabic quota error; revoked to the read-only error; nothing is half-recorded', async () => {

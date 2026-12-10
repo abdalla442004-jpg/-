@@ -30,6 +30,8 @@ const MSG_SAVE = 'تعذّر حفظ البيانات. تعديلاتك لسه م
 const MSG_REPAIRED = 'لقينا قيم مش منطقية في بياناتك (زي سعر أو ميزانية أكبر من الحد) وشلناها. باقي بياناتك زي ما هي، ونسخة من البيانات الأصلية محفوظة في النسخ الاحتياطية.';
 const MSG_UNVERIFIED = 'تعذّر التأكد من آخر نسخة محفوظة، فمحفظناش دلوقتي عشان منكتبش فوق تعديلات تانية. هنحاول تاني.';
 const MSG_REVOKED = 'صلاحية حفظ بياناتك اتسحبت أو انتهت، فالتطبيق بيشتغل للقراءة بس. تعديلاتك لسه قدامك لحد ما الصلاحية ترجع.';
+/** An import, restore, demo or reset refused because the stored data was never read (a failed load). */
+export const MSG_UNREAD = 'بياناتك المحفوظة لسه متقرتش، فمش هنكتب فوقها. دوس «إعادة المحاولة» اللي فوق الصفحة الأول.';
 
 /** Arabic count: 1 -> one, 2 -> two (stands alone), 3-10 -> "n few", 11+ -> "n many". */
 function countPhrase(n, [one, two, few, many], digits) {
@@ -85,8 +87,13 @@ export function createStore({
   let saveError = null;
   let loadError = null;
   // While set, nothing is ever written to storage (the slot may hold data we could not read).
-  // dispatch() does NOT clear it; only an explicit import/reset, startFresh() or a successful reload() does.
+  // dispatch() does NOT clear it; only an explicit import/reset (refused after a failed load, see loadFailed),
+  // startFresh() or a successful reload() does.
   let readOnlyReason = null;
+  // The load failed (not corrupt data): the slot holds data that was never read and of which no copy was kept, so not
+  // even an import or reset may take it over (their safety backup would hold the empty fallback page). Only a
+  // successful reload() or startFresh() clears it.
+  let loadFailed = false;
   let stale = false; // another tab saved newer data: writing would silently overwrite it
   let maintenanceWarning = null;
   let guards = []; // pending safety backups that must succeed before a destructive result is persisted
@@ -109,7 +116,7 @@ export function createStore({
     else if (savedVersion !== version) kind = 'dirty';
     else kind = 'saved';
     return {
-      kind, saving, lastSavedAt, error, readOnly: readOnlyReason !== null, stale,
+      kind, saving, lastSavedAt, error, readOnly: readOnlyReason !== null, loadFailed, stale,
       warning: maintenanceWarning || notice, autoPost,
     };
   }
@@ -265,8 +272,10 @@ export function createStore({
 
   function dispatch(action) {
     if (stale) throw new ValidationError(MSG_STALE, 'stale');
-    const next = reduce(state, action, snapshotEnv());
     const reason = action && BACKUP_BEFORE[action.type];
+    // never over data that was not read: the safety backup taken first would hold the empty page, not the user's data
+    if (reason && loadFailed) throw new ValidationError(MSG_UNREAD, 'readOnly');
+    const next = reduce(state, action, snapshotEnv());
     if (reason) {
       startGuard(state, reason);
       // an explicit import or reset is the user taking over the storage slot
@@ -332,6 +341,7 @@ export function createStore({
         await preserveCorrupt(e.rawJson, null);
         return holdEmpty(MSG_CORRUPT);
       }
+      loadFailed = true;
       return holdEmpty(MSG_LOAD);
     }
     if (storage.degraded) { // IndexedDB could not be opened: what we see here is not the real data
@@ -505,6 +515,7 @@ export function createStore({
     if (!readOnlyReason) return false;
     readOnlyReason = null;
     loadError = null;
+    loadFailed = false;
     version += 1;
     scheduleSave();
     emitStatus();
@@ -532,6 +543,7 @@ export function createStore({
         if (result.fixes.length) notice = MSG_REPAIRED;
         readOnlyReason = null;
         loadError = null;
+        loadFailed = false;
         state = loaded;
         version += 1;
         savedVersion = version;

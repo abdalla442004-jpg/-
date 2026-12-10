@@ -41,6 +41,11 @@ const MSG_BAD_NUMBER = 'اكتب رقمًا صحيحًا';
 // Replacing or wiping the data keeps a copy of what was there first (the store's 'before-replace' / 'before-reset'
 // backup), so when the undo is refused the message says where that copy is.
 const MSG_UNDO_TOO_LATE_REPLACED = 'مقدرناش نتراجع لأن في تعديل تاني حصل بعدها. بياناتك اللي كانت قبلها اتحفظت في نسخة تلقائية، وتقدر تسترجعها من الإعدادات، «النسخ التلقائية».';
+// The saved data could not be read (the store's status().loadFailed, SPEC 7.2): the page is an empty stand-in, the store
+// refuses an import, restore, demo or reset over the unread data, and there is nothing real to export or to write to a
+// linked file. The data card says so and waits for the retry in the banner.
+const MSG_DATA_UNREAD = 'الحفظ متوقف لأن بياناتك المحفوظة متقرتش. دوس «إعادة المحاولة» اللي فوق الصفحة الأول.';
+const dataUnread = (ctx) => { try { return !!ctx.store.status().loadFailed; } catch { return false; } };
 const COMPLIANT = Object.entries(ASSET_CLASSES).filter(([, c]) => c.status === 'compliant');
 
 const baseOf = (s) => (isCurrencyCode(s.currency) ? s.currency : 'EGP');
@@ -773,13 +778,15 @@ async function exportBackup(ctx, password, pwField) {
   return true;
 }
 
+// A CSV holds the transactions only (no accounts, categories, debts, holdings, goals or settings) and the import refuses
+// it, so it is not a backup: it never sets lastBackupAt (the backup reminder and «آخر نسخة احتياطية» stay as they were),
+// like the CSV exports of the transactions and reports screens.
 async function exportCsvAll(ctx) {
   const state = ctx.store.getState();
   if (!state.transactions.length) { ctx.toast('مفيش معاملات نصدّرها لسه', { type: 'info' }); return; }
   const res = await ctx.claude.saveFile({ filename: `mizan-transactions-${ctx.today}.csv`, data: transactionsToCSV(state), mime: 'text/csv' });
   if (!res.ok) { ctx.toast(res.error || 'مقدرناش نصدّر الملف', { type: 'danger' }); return; }
-  markBackedUp(ctx, nowISO());
-  ctx.toast('اتصدّرت المعاملات', { type: 'success' });
+  ctx.toast('اتصدّرت المعاملات. الملف ده للجداول بس ومينفعش يرجّع بياناتك، فخد نسخة احتياطية كمان.', { type: 'success' });
 }
 
 function askPassword(ctx, text) {
@@ -900,12 +907,13 @@ function storageBlock(ctx) {
   const last = s.lastBackupAt;
   const lastDay = last ? String(last).slice(0, 10) : null;
   const stale = !lastDay || (s.backupReminderDays > 0 && Math.abs(daysBetween(lastDay, ctx.today)) > s.backupReminderDays);
+  const unread = dataUnread(ctx); // the settings shown are the empty stand-in's: the real last backup is not known yet
   return h('div.settings-block',
     h('h3.settings-h4', 'مكان البيانات'),
     kv('التخزين', STORAGE_LABELS[kind] || kind),
     host ? null : kv('تخزين دائم', persistEl),
-    kv('آخر نسخة احتياطية', lastDay ? `${date(lastDay, 'long')} (${relative(lastDay, ctx.today)})` : 'لسه مفيش'),
-    stale ? alertBox({ tone: 'warning', title: lastDay ? 'عدّى وقت على آخر نسخة' : 'خد نسخة احتياطية', message: 'نسخة احتياطية بتحميك لو الجهاز ضاع أو المتصفح اتمسح. بياخدها ثواني.' }) : null);
+    kv('آخر نسخة احتياطية', unread ? 'مش معروف لسه' : lastDay ? `${date(lastDay, 'long')} (${relative(lastDay, ctx.today)})` : 'لسه مفيش'),
+    stale && !unread ? alertBox({ tone: 'warning', title: lastDay ? 'عدّى وقت على آخر نسخة' : 'خد نسخة احتياطية', message: 'نسخة احتياطية بتحميك لو الجهاز ضاع أو المتصفح اتمسح. بياخدها ثواني.' }) : null);
 }
 
 function daysBetween(a, b) {
@@ -915,6 +923,7 @@ function daysBetween(a, b) {
 
 function exportBlock(ctx) {
   const vs = ctx.viewState;
+  const unread = dataUnread(ctx);
   const pw = input({ name: 'backupPassword', type: 'password', autocomplete: 'new-password', value: vs.backupPw || '', placeholder: 'اختياري', dataset: { focusKey: 'backup-password' } });
   pw.setAttribute('data-focus-key', 'backup-password');
   pw.addEventListener('input', () => { vs.backupPw = pw.value; });
@@ -922,7 +931,7 @@ function exportBlock(ctx) {
     label: 'كلمة سر للتشفير (اختياري)', name: 'backupPassword', control: pw,
     hint: `لو كتبت كلمة سر هتتشفّر النسخة (${digitize(String(MIN_PASSWORD_LENGTH))} حروف على الأقل). لو نسيتها مفيش أي طريقة لفتح النسخة.`,
   });
-  const run = button('تنزيل نسخة احتياطية', { variant: 'primary', icon: 'download' });
+  const run = button('تنزيل نسخة احتياطية', { variant: 'primary', icon: 'download', disabled: unread });
   run.addEventListener('click', async () => {
     showFieldError(f, '');
     run.disabled = true;
@@ -938,8 +947,8 @@ function exportBlock(ctx) {
     h('h3.settings-h4', 'النسخ الاحتياطي والاستيراد'),
     f,
     h('div.row', run,
-      button('استيراد نسخة', { variant: 'secondary', icon: 'upload', onClick: () => fileInput.click() }),
-      button('تصدير المعاملات (CSV)', { variant: 'secondary', icon: 'download', onClick: () => exportCsvAll(ctx) })),
+      button('استيراد نسخة', { variant: 'secondary', icon: 'upload', disabled: unread, onClick: () => fileInput.click() }),
+      button('تصدير المعاملات (CSV)', { variant: 'secondary', icon: 'download', disabled: unread, onClick: () => exportCsvAll(ctx) })),
     fileInput);
 }
 
@@ -1001,13 +1010,14 @@ function linkBlock(ctx) {
     await refresh();
     ctx.toast('اتفك الربط', { type: 'success' });
   };
+  const unread = dataUnread(ctx); // writing now would put the empty stand-in page in the file
   return h('div.settings-block', { dataset: { testid: 'link-block' } },
     h('h3.settings-h4', 'ملف بيانات على جهازك'),
     h('p.muted.small', 'اربط ملف (مثلًا في فولدر OneDrive أو Google Drive) وميزان يحدّثه كل ما تعدّل. مفيد كنسخة إضافية على جهازك.'),
     info.linked
       ? [kv('الملف المربوط', info.name || 'ملف'), kv('الصلاحية', info.permission === 'granted' ? 'مسموح بالكتابة' : 'محتاجة موافقتك عند الحفظ'),
-        h('div.row', button('احفظ دلوقتي', { variant: 'soft', size: 'sm', icon: 'check', onClick: writeNow }), button('فك الربط', { variant: 'ghost', size: 'sm', onClick: unlink }))]
-      : button('اربط ملف', { variant: 'soft', size: 'sm', icon: 'upload', onClick: link }));
+        h('div.row', button('احفظ دلوقتي', { variant: 'soft', size: 'sm', icon: 'check', disabled: unread, onClick: writeNow }), button('فك الربط', { variant: 'ghost', size: 'sm', onClick: unlink }))]
+      : button('اربط ملف', { variant: 'soft', size: 'sm', icon: 'upload', disabled: unread, onClick: link }));
 }
 
 /**
@@ -1038,6 +1048,7 @@ export function installLinkedFileSync(store, { delayMs = 2000 } = {}) {
 function backupsBlock(ctx) {
   const vs = ctx.viewState;
   const storage = ctx.store.storage;
+  const unread = dataUnread(ctx);
   const box = h('div.settings-backups', { dataset: { testid: 'backups' } });
   const time = (iso) => clockTime(new Date(iso));
   const draw = (list) => {
@@ -1051,7 +1062,7 @@ function backupsBlock(ctx) {
           h('div.list-title', `${date(day, 'long')} ${time(b.createdAt)}`, h('span.list-badges', badge(BACKUP_REASONS[b.reason] || 'نسخة', b.reason === 'auto' ? 'neutral' : 'info'))),
           h('div.list-sub', `${digitize(num((b.size || 0) / 1024, 0))} كيلوبايت`)),
         h('div.settings-actions',
-          button('استرجاع', { variant: 'soft', size: 'sm', onClick: () => restore(b) }),
+          button('استرجاع', { variant: 'soft', size: 'sm', disabled: unread, onClick: () => restore(b) }),
           iconButton('trash', { label: 'حذف النسخة', variant: 'danger', onClick: () => del(b) })));
     });
     box.appendChild(h('div.list', items));
@@ -1093,8 +1104,9 @@ function backupsBlock(ctx) {
 }
 
 function dataCard(ctx) {
+  const unread = dataUnread(ctx);
   const demoBtn = button('حمّل بيانات تجريبية', {
-    variant: 'secondary', icon: 'sparkles',
+    variant: 'secondary', icon: 'sparkles', disabled: unread,
     onClick: async () => {
       const has = ctx.state.transactions.length || ctx.state.accounts.length;
       if (has) {
@@ -1109,13 +1121,14 @@ function dataCard(ctx) {
   return settingsCard('data', {
     title: 'البيانات', subtitle: 'بياناتك ملكك: نسخ احتياطي واستيراد وتصدير', icon: 'lock',
     children: h('div.form',
+      unread ? alertBox({ tone: 'warning', message: MSG_DATA_UNREAD, cls: 'settings-unread' }) : null,
       storageBlock(ctx),
       exportBlock(ctx),
       !ctx.claude.host && fileLinkSupported() ? linkBlock(ctx) : null,
       backupsBlock(ctx),
       h('div.settings-block.settings-danger-zone',
         h('h3.settings-h4', 'تجربة ومسح'),
-        h('div.row', demoBtn, button('مسح كل البيانات', { variant: 'danger-soft', icon: 'trash', onClick: () => openResetDialog(ctx) })))),
+        h('div.row', demoBtn, button('مسح كل البيانات', { variant: 'danger-soft', icon: 'trash', disabled: unread, onClick: () => openResetDialog(ctx) })))),
   });
 }
 

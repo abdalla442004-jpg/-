@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { egp } from './_helpers.js';
-import { createStore } from '../../src/state/store.js';
+import { createStore, MSG_UNREAD } from '../../src/state/store.js';
 import { ValidationError } from '../../src/state/reducer.js';
 import { createMemoryStorage } from '../../src/data/storage.js';
-import { createEmptyState, makeAccount, makeRecurring } from '../../src/core/schema.js';
+import { createEmptyState, makeAccount, makeCategory, makeRecurring } from '../../src/core/schema.js';
 import { makeSeqUid } from '../../src/core/ids.js';
+import { undoAction } from '../../src/ui/components/toast.js';
 
 const TODAY = '2026-12-09';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -183,6 +184,31 @@ test('undo restores previous states, saves, and the stack is capped at 30', asyn
   assert.equal(events.length, 30);
   await store.flush();
   assert.equal(storage.saves.at(-1).transactions.length, 5);
+});
+
+test('D3: an applied budget suggestion for more categories than the undo stack keeps comes back with one undo', async () => {
+  // 19 default expense categories + 16 more = 35 (one budget/set each would need 35 undo steps; the stack keeps 30)
+  const storage = spyStorage(seeded((s, env) => {
+    for (let i = 1; i <= 16; i += 1) s.categories.push(makeCategory({ id: `exp_extra${i}`, name: `تصنيف ${i}`, kind: 'expense' }, env));
+    s.budgets.default = Object.fromEntries(s.categories.filter((c) => c.kind === 'expense').map((c) => [c.id, 777]));
+    return s;
+  }));
+  const store = await started(storage);
+  await store.flush();
+  const before = store.getState().budgets;
+  const ids = Object.keys(before.default);
+  assert.ok(ids.length > 30, `${ids.length} categories`);
+  addExpense(store); // an earlier change, which the suggestion's undo must leave alone
+  const kept = store.getState();
+  const amounts = Object.fromEntries(ids.map((id, i) => [id, (i + 1) * 5000]));
+  store.dispatch({ type: 'budget/setMany', month: 'default', amounts });
+  assert.deepEqual(store.getState().budgets.default, amounts);
+  // the toast's «تراجع» (one step: the one change the suggestion made)
+  undoAction(store, 1).onClick();
+  assert.equal(store.getState(), kept, 'every suggested budget is taken back, and nothing before them');
+  assert.deepEqual(store.getState().budgets, before);
+  await store.flush();
+  assert.deepEqual(storage.saves.at(-1).budgets, before);
 });
 
 test('start-up auto-posts come back with one undo; the monthly snapshot alone is not undoable', async () => {
@@ -513,8 +539,12 @@ test('F1: a transient load failure is retried and a later success loads the real
   assert.equal(store.status().readOnly, false);
 });
 
+/** The refusal of an import or reset over stored data that was never read. */
+const unreadRefusal = (e) => e instanceof ValidationError && e.message === MSG_UNREAD && /[؀-ۿ]/.test(e.message);
+
 test('F1: a persistent load failure never lets a user action overwrite the stored data', async () => {
   const storage = spyStorage(seeded());
+  const realLoad = storage.load;
   storage.load = async () => { throw new Error('IDB down'); };
   const store = await started(storage, { store: { loadRetryDelayMs: 1 } });
   assert.equal(store.status().readOnly, true);
@@ -529,12 +559,80 @@ test('F1: a persistent load failure never lets a user action overwrite the store
   assert.equal(storage.saves.length, 0, 'undo does not release the hold either');
   // no automatic backup of the empty fallback state
   assert.equal(storage.backups.filter((b) => b.reason === 'auto').length, 0);
-  // an explicit restore (state/replace) takes over the slot
+  // D1: not even an explicit import or reset takes over a slot that was never read (see the D1 test below)
+  assert.throws(() => store.dispatch({ type: 'state/replace', state: seeded() }), unreadRefusal);
+  assert.equal(await store.flush(), false);
+  assert.equal(storage.saves.length, 0);
+  // once the stored data can be read, reload() brings it back, and an explicit restore takes over the slot as usual
+  storage.load = realLoad;
+  assert.equal(await store.reload(), true);
+  assert.equal(store.status().readOnly, false);
   store.dispatch({ type: 'state/replace', state: seeded() });
   await store.flush();
   assert.equal(storage.saves.length, 1);
   assert.equal(store.status().readOnly, false);
   assert.equal(store.status().error, null);
+});
+
+test('D1: after a failed load an import, demo or reset is refused: nothing written, no backup of the empty page', async () => {
+  const storage = spyStorage(seeded());
+  const realLoad = storage.load;
+  // the stored data cannot be read now, but its savedAt can (as when only the data docs of the Claude db fail)
+  storage.load = async () => { throw Object.assign(new Error('unavailable'), { transient: true }); };
+  const store = await started(storage, { store: { loadRetryDelayMs: 1 } });
+  const st = store.status();
+  assert.equal(st.readOnly, true);
+  assert.equal(st.loadFailed, true);
+  const empty = store.getState();
+  assert.equal(empty.accounts.length, 0, 'the fallback page is empty');
+  const demoLike = seeded((s) => { s.accounts[0].name = 'بيانات تجريبية'; return s; });
+  assert.throws(() => store.dispatch({ type: 'state/replace', state: demoLike }), unreadRefusal);
+  assert.throws(() => store.dispatch({ type: 'state/reset' }), unreadRefusal);
+  assert.equal(store.getState(), empty, 'the state did not change');
+  assert.equal(store.canUndo(), false, 'nothing to undo back to an empty page');
+  assert.equal(await store.flush(), false);
+  await sleep(40);
+  assert.equal(storage.saves.length, 0, 'the stored data was not replaced');
+  assert.deepEqual(storage.backups, [], 'no safety backup of the empty page');
+  assert.equal(store.status().readOnly, true);
+  assert.equal(store.status().loadFailed, true);
+  assert.equal((await storage.inner.load()).accounts[0].name, 'كاش', 'the real data is still stored');
+  // a retry that still cannot read keeps the hold
+  assert.equal(await store.reload(), false);
+  assert.equal(store.status().loadFailed, true);
+  assert.throws(() => store.dispatch({ type: 'state/reset' }), unreadRefusal);
+  // a retry that reads the data releases it; the next import is backed up with the data that was read
+  storage.load = realLoad;
+  assert.equal(await store.reload(), true);
+  assert.equal(store.status().loadFailed, false);
+  assert.equal(store.status().readOnly, false);
+  assert.equal(store.getState().accounts[0].name, 'كاش');
+  store.dispatch({ type: 'state/replace', state: demoLike });
+  assert.equal(await store.flush(), true);
+  assert.equal(storage.backups.length, 1);
+  assert.equal(storage.backups[0].reason, 'before-replace');
+  assert.equal(storage.backups[0].state.accounts[0].name, 'كاش', 'the backup holds the user\'s data, not an empty page');
+  assert.equal(storage.saves.at(-1).accounts[0].name, 'بيانات تجريبية');
+
+  // startFresh() (the explicit API) still lets a caller start over
+  const other = spyStorage(seeded());
+  other.load = async () => { throw new Error('IDB down'); };
+  const fresh = await started(other, { store: { loadRetryDelayMs: 1 } });
+  assert.equal(fresh.startFresh(), true);
+  assert.equal(fresh.status().loadFailed, false);
+  assert.doesNotThrow(() => fresh.dispatch({ type: 'state/reset' }));
+
+  // corrupt data was read and kept first (a 'corrupt' backup), so an import may take its place: the recovery the
+  // corrupt-data message points to
+  const bad = spyStorage(seeded());
+  bad.load = async () => { throw Object.assign(new Error('x'), { corrupt: true, rawJson: '{"schemaVersion":1,"acc' }); };
+  const recovering = await started(bad);
+  assert.equal(recovering.status().readOnly, true);
+  assert.equal(recovering.status().loadFailed, false);
+  assert.equal(bad.backups[0].reason, 'corrupt');
+  recovering.dispatch({ type: 'state/replace', state: seeded() });
+  assert.equal(await recovering.flush(), true);
+  assert.equal(recovering.status().readOnly, false);
 });
 
 test('F2: corrupt stored text is preserved verbatim in a backup before anything else happens', async () => {

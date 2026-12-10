@@ -517,6 +517,18 @@ function budgetSet(state, action, env) {
   return withMeta(state, { budgets }, env);
 }
 
+/**
+ * Sets several budgets of one month in one change ({ month, amounts: { categoryId: minor|null } }, each entry validated
+ * as by budget/set; one bad entry refuses them all), so a single undo step takes them all back (the budget suggestion).
+ */
+function budgetSetMany(state, action, env) {
+  const entries = isObj(action.amounts) ? Object.entries(action.amounts) : [];
+  if (!entries.length) fail('مفيش مبالغ ميزانية نسجّلها', 'amounts');
+  let next = state;
+  for (const [categoryId, amount] of entries) next = budgetSet(next, { month: action.month, categoryId, amount }, env);
+  return next;
+}
+
 function budgetCopy(state, action, env) {
   checkBudgetMonth(action.from, 'from');
   checkBudgetMonth(action.to, 'to');
@@ -1056,6 +1068,7 @@ const HANDLERS = {
   'holding/delete': holdingDelete,
   'holding/setPrice': holdingSetPrice,
   'budget/set': budgetSet,
+  'budget/setMany': budgetSetMany,
   'budget/copy': budgetCopy,
   'recurring/add': recurringAdd,
   'recurring/update': recurringUpdate,

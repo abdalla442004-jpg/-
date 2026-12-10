@@ -72,16 +72,15 @@ function openSuggest(ctx) {
       h('div.form-actions',
         button('طبّق الميزانية', {
           variant: 'primary', size: 'lg', onClick: () => {
-            let applied = 0;
-            for (const c of cats) {
-              const res = ctx.dispatch({ type: 'budget/set', month: 'default', categoryId: c.id, amount: suggestion[c.id] });
-              if (!res.ok) { ctx.toast(res.error, { type: 'danger' }); break; }
-              applied += 1;
-            }
-            // Right after the dispatches: takes back these `applied` steps only while nothing else changed since.
-            const undo = applied ? undoAction(ctx.store, applied) : null;
+            // One change for the whole suggestion, so one undo step takes every category back, however many there are
+            // (one dispatch per category could need more steps than the store's undo stack keeps).
+            const amounts = Object.fromEntries(cats.map((c) => [c.id, suggestion[c.id]]));
+            const res = ctx.dispatch({ type: 'budget/setMany', month: 'default', amounts });
+            // Right after the dispatch: takes it back only while nothing else changed since.
+            const undo = res.ok ? undoAction(ctx.store, 1) : null;
             close();
             if (undo) ctx.toast('الميزانية اتضبطت', { type: 'success', action: undo });
+            else ctx.toast(res.error, { type: 'danger' });
           },
         }),
         button('مش دلوقتي', { variant: 'secondary', size: 'lg', onClick: () => close() }))),
