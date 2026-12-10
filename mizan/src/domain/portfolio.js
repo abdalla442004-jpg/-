@@ -66,13 +66,17 @@ export function targetAllocation(settings) {
   return normalizeAllocation(RISK_PROFILES[key].allocation) || {};
 }
 
-/** Expected annual return (%): holding override, else the settings value, else the class default. */
+/**
+ * Expected annual return (%): holding override, else the settings value, else the class default. A class with
+ * fixedReturn (foreign currency: no return of its own) always has its class default; a settings value is ignored
+ * (older copies saved 6 for it, and migrate keeps saved values).
+ */
 export function expectedReturnFor(assetClass, settings, holding) {
   if (holding && isNum(holding.expectedReturnPct)) return holding.expectedReturnPct;
-  const fromSettings = settings?.expectedReturns && own(settings.expectedReturns, assetClass)
+  const cls = own(ASSET_CLASSES, assetClass) ? ASSET_CLASSES[assetClass] : null;
+  const fromSettings = !cls?.fixedReturn && settings?.expectedReturns && own(settings.expectedReturns, assetClass)
     ? settings.expectedReturns[assetClass] : undefined;
   if (isNum(fromSettings)) return fromSettings;
-  const cls = own(ASSET_CLASSES, assetClass) ? ASSET_CLASSES[assetClass] : null;
   return cls && isNum(cls.expectedReturn) ? cls.expectedReturn : 0;
 }
 

@@ -375,7 +375,8 @@ function allocationBlock(ctx) {
 
 function returnsBlock(ctx) {
   const s = ctx.state.settings;
-  const rows = COMPLIANT.map(([key, c]) => {
+  // a class with no return of its own (foreign currency) has nothing to set: its expected return is fixed at 0
+  const rows = COMPLIANT.filter(([, c]) => !c.fixedReturn).map(([key, c]) => {
     const current = s.expectedReturns && Number.isFinite(s.expectedReturns[key]) ? s.expectedReturns[key] : c.expectedReturn;
     const control = quantityInput({ name: `ret_${key}`, value: current, unit: '% سنويًا', allowZero: true });
     const f = field({ name: `ret_${key}`, control });

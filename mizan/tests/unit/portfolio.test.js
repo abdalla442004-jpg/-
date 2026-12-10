@@ -7,6 +7,8 @@ import {
   targetAllocation, expectedReturnFor, xirr, computePortfolio,
 } from '../../src/domain/portfolio.js';
 import { rebalancePlan } from '../../src/domain/rebalance.js';
+import { migrate } from '../../src/core/schema.js';
+import { readFileSync } from 'node:fs';
 
 const near = (actual, expected, eps = 1e-9, msg = '') => {
   assert.ok(actual !== null && Math.abs(actual - expected) <= eps, `${msg} expected ${expected}, got ${actual}`);
@@ -85,6 +87,21 @@ test('expectedReturnFor: holding override, then settings, then the class default
   assert.equal(expectedReturnFor('gold', { expectedReturns: { gold: 'abc' } }), 12, 'non-numeric settings ignored');
   assert.equal(expectedReturnFor('money_market', undefined), 17);
   assert.equal(expectedReturnFor('crypto', {}), 0, 'unknown class');
+});
+
+test('expectedReturnFor: foreign currency has no return of its own, whatever an older copy saved in settings', () => {
+  // the published v1 state saved 6 for foreign currency (the old default); migrate keeps saved values
+  const v1 = JSON.parse(readFileSync(new URL('../fixtures/published-v1/state-v1.json', import.meta.url), 'utf8'));
+  assert.equal(v1.settings.expectedReturns.foreign_currency, 6);
+  const { settings } = migrate(v1);
+  assert.equal(settings.expectedReturns.foreign_currency, 6, 'the saved value is still there');
+  assert.equal(ASSET_CLASSES.foreign_currency.fixedReturn, true);
+  assert.equal(expectedReturnFor('foreign_currency', settings), 0, 'a fixed 0, not the stale 6');
+  assert.equal(expectedReturnFor('foreign_currency', { expectedReturns: { foreign_currency: 9 } }), 0);
+  assert.equal(expectedReturnFor('foreign_currency', settings, { expectedReturnPct: 3 }), 3, 'a holding\'s own value still wins');
+  // every other class keeps the user's setting
+  assert.equal(expectedReturnFor('sukuk', { ...settings, expectedReturns: { ...settings.expectedReturns, sukuk: 12 } }), 12);
+  assert.deepEqual(Object.keys(ASSET_CLASSES).filter((k) => ASSET_CLASSES[k].fixedReturn), ['foreign_currency']);
 });
 
 // ---------------------------------------------------------------------------

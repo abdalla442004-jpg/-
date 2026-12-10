@@ -183,6 +183,8 @@ export const BUCKETS = {
  * CBE deposit rate 20%, urban inflation ~12.7%, Islamic money-market funds ~17%,
  * Islamic certificates ~13.5-18.5%. Profit-sharing returns are expected, never guaranteed.
  * foreign_currency is 0: it earns nothing of its own (its desc says so); a move in the exchange rate is not a return.
+ * fixedReturn: the class has no return of its own, so its expectedReturn is not a setting: expectedReturnFor ignores a
+ *   value saved in settings.expectedReturns (copies before 0 saved the old default, 6) and settings shows no input.
  * zakatablePct: default share of the value subject to zakat.
  * conditionClaimIds / conditionSourceIds: aligned with `conditions`, the verified claims behind each condition and
  * the sources they point to ([] for a condition that names no outside body); filled in for every class below.
@@ -328,7 +330,7 @@ export const ASSET_CLASSES = {
   },
   foreign_currency: {
     label: 'عملة أجنبية', short: 'عملة أجنبية', icon: '💱', color: '#22c55e',
-    risk: 3, liquidity: 'instant', unit: 'usd', expectedReturn: 0, zakatablePct: 100,
+    risk: 3, liquidity: 'instant', unit: 'usd', expectedReturn: 0, fixedReturn: true, zakatablePct: 100,
     contract: 'صرف', status: 'compliant',
     desc: 'الاحتفاظ بالدولار أو غيره للتحوط من انخفاض الجنيه. لا عائد ذاتي لها.',
     conditions: [

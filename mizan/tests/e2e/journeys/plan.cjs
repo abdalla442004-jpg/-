@@ -566,7 +566,11 @@ async function dayCounts({ page, h, assert, shotsDir }) {
     await h.goto('plan');
     const text = await plainText(targetRow);
     assert.ok(text.startsWith(want), `plan payday hint, ${n} days: ${text}`);
-    if (n === 1) await page.locator('.plan-row[data-row="target"]').screenshot({ path: path.join(shotsDir, 'plan-payday-one-day.png') });
+    if (n === 1) {
+      const row = page.locator('.plan-row[data-row="target"]');
+      await row.evaluate((el) => el.scrollIntoView({ block: 'center' })); // clear of the bottom bar
+      await row.screenshot({ path: path.join(shotsDir, 'plan-payday-one-day.png') });
+    }
   }
 }
 

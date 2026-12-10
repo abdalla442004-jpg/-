@@ -140,10 +140,17 @@ async function basics({ page, h, assert, shotsDir }) {
   assert.ok(returnsSnap.includes('textbox "ذهب"'), `the gold return input is named "ذهب"\n${returnsSnap}`);
   await commit(page, h, 'input[name="ret_gold"]', 9);
   assert.equal((await h.state()).settings.expectedReturns.gold, 9);
+  // foreign currency has no return of its own (fixed at 0): nothing to set, whatever an older copy saved for it
+  assert.equal(await page.locator('input[name="ret_foreign_currency"]').count(), 0, 'no expected-return input for foreign currency');
+  assert.ok(!returnsSnap.includes('عملة أجنبية'), `no foreign-currency row\n${returnsSnap}`);
 
   // zakat choices
   await h.click('الفضة (595 جرام)');
   assert.equal((await h.state()).settings.nisabBasis, 'silver');
+  // each basis says what it does, and neither is called better (no verified page ranks them)
+  const basisText = await page.locator('[data-field="nisabBasis"]').innerText();
+  assert.ok(basisText.includes('النصاب أقل، فالزكاة بتجب على ناس أكتر.') && basisText.includes('النصاب أعلى، فالزكاة بتجب على ناس أقل.'), basisText);
+  assert.ok(!/أنفع|أفضل|الأحوط/.test(basisText), `the nisab basis ranks no choice: ${basisText}`);
   await h.click('الحُلي فيه زكاة');
   assert.equal((await h.state()).settings.zakatJewelry, 'zakatable');
   await commit(page, h, '[data-name="hawlStartDate"] input', '2026-01-17');

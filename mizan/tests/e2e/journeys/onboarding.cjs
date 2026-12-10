@@ -312,6 +312,14 @@ async function learnGuideFlow({ page, h, assert }) {
   assert.ok(shares.includes('28 (4/3)') && shares.includes('121 (13/3)'), `zakat on shares: the Academy numbers resolutions 28 (4/3) and 121 (13/3) (${shares})`);
   assert.ok(!/\(3\/4\)|\(3\/13\)|120/.test(shares), `zakat on shares: no mis-numbered resolutions (${shares})`);
   assert.ok(shares.includes('فتوى 8767'), "zakat on shares: Dar al-Ifta's differing view is stated");
+  // with its condition: the profit-only view is for a non-commercial company; a commercial one's shares at market value
+  assert.ok(shares.includes('سهم الشركة غير التجارية (خدمية أو إنتاجية أو صناعية)') && shares.includes('أما سهم الشركة التجارية فبيتزكّى زي عروض التجارة بقيمته السوقية'), `zakat on shares: Dar al-Ifta's view keeps its condition (${shares})`);
+  assert.ok(!shares.includes('السهم غير التجاري'), 'zakat on shares: no "non-commercial share" without the company');
+  // the intro claims no blanket "cautious view" (some of Mizan's defaults are not the cautious choice)
+  const intro = await page.locator('main .learn-layout').evaluate((el) => el.previousElementSibling ? el.previousElementSibling.textContent : '');
+  const guide = await page.locator('main#main').innerText();
+  assert.ok(guide.includes('كل قسم بيذكر المعايير والقرارات والفتاوى اللي اتراجع نصها، مع بيان الخلاف في مواضعه'), `learn intro (${intro.slice(0, 300)})`);
+  assert.ok(!guide.includes('ماشي على الرأي الأحوط') && !guide.includes('يأخذ بالرأي الأحوط'), 'learn: no blanket "cautious view" claim');
   const fitr = await page.evaluate(() => {
     const head = Array.from(document.querySelectorAll('#learn-zakat .learn-h3')).find((x) => x.textContent.trim() === 'زكاة الفطر');
     return head && head.nextElementSibling ? head.nextElementSibling.textContent : '';

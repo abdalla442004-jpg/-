@@ -160,6 +160,9 @@ All functions are pure. Return plain objects. Amounts in minor units. Use the le
 ```js
 targetAllocation(settings) → { [assetClass]: pct }      // customAllocation (if valid, sums>0) else RISK_PROFILES[riskProfile]; normalized to 100
 expectedReturnFor(assetClass, settings, holding?) → pct // holding.expectedReturnPct ?? settings.expectedReturns[cls] ?? ASSET_CLASSES[cls].expectedReturn
+  // a class with fixedReturn (foreign_currency: no return of its own) skips the settings value: always its class default (0);
+  // older copies saved 6 for it and migrate keeps saved values, so the settings screen has no input for it and every
+  // screen that shows a class's return (holding form cards and hint, investments starters, learn) reads expectedReturnFor
 xirr(cashflows: [{date, amount}], guess = 0.1) → number|null  // annual rate as a fraction (0.153 = 15.3%); Newton + bisection fallback; null if no sign change / no convergence
 computePortfolio(state, asOf) → {
   items: [{ holding, position, value, costBasis, unrealizedGain, unrealizedPct, realizedGain, income,

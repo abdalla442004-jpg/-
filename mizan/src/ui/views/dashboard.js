@@ -296,11 +296,10 @@ function idleCard(ctx) {
 // ---------------------------------------------------------------------------------------------
 
 function insightsCard(ctx, showIdle) {
-  // The meter counts a fund short only by currency rounding as complete (emergencyShown): no "still short" hint then.
-  const em = ctx.d.liquidity?.emergency;
-  const roundedOut = !!em && emergencyShown(ctx, em).residue > 0;
+  // A fund short only by currency rounding is complete in the domain (liquidity.emergency), so it has no "still short"
+  // insight to filter out here.
   const list = (ctx.d.insights || [])
-    .filter((i) => (!showIdle || i.id !== 'idle-money') && !(roundedOut && i.id === 'emergency-fund'))
+    .filter((i) => !showIdle || i.id !== 'idle-money')
     .slice(0, MAX_INSIGHTS);
   if (!list.length) return null;
   return card({

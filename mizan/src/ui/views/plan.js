@@ -244,7 +244,7 @@ function liquidityPicture(ctx, liq) {
       eq(obl.items.flatMap((it, i) => [i ? ' + ' : '', sm(it.amountBase ?? it.amount)]), ' = ', sm(obl.total))) : null,
   }));
 
-  // 4. emergency fund (a gap left only by currency rounding counts as complete: see emergencyShown)
+  // 4. emergency fund (a shortfall left only by currency rounding is complete in the domain: see emergencyShown)
   const shown = emergencyShown(ctx, em);
   const emTone = shown.status === 'complete' ? 'success' : shown.status === 'none' ? 'danger' : 'warning';
   const emBadge = shown.status === 'complete' ? badge('مكتمل', 'success') : shown.status === 'none' ? badge('لسه مفيش', 'danger') : badge('بيتبني', 'warning');

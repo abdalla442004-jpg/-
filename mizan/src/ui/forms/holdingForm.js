@@ -15,6 +15,7 @@ import { isCurrencyCode, CURRENCIES } from '../../core/currencies.js';
 import { sourcesFor, sourceIdsForClaims } from '../../core/sources.js';
 import { isValidISO } from '../../core/dates.js';
 import { ZAKAT_SHARES_CLAIMS } from '../../domain/zakat.js';
+import { expectedReturnFor } from '../../domain/portfolio.js';
 import {
   formModal, applyError, setSelectOptions, isMoneyUnit, currencyOf, unitLabel, openMetalPricesForm,
 } from './investTxForm.js';
@@ -30,11 +31,12 @@ const SHORT_RISKY = 2; // emergency money should stay at this risk level or lowe
 
 /**
  * What a class card says about its return (also the investments screen's starters): foreign currency has none of its
- * own, it is a hedge against the base currency falling; a compliant class its expected return; else nothing (null).
+ * own, it is a hedge against the base currency falling; a compliant class the expected return the app uses for it
+ * (the user's setting, else the class default); else nothing (null).
  */
-export function classReturnNote(key, c, base) {
+export function classReturnNote(key, c, base, settings) {
   if (key === 'foreign_currency') return `مفيش عائد: ده تحوّط من نزول ال${(CURRENCIES[base] || CURRENCIES.EGP).short}، مش استثمار`;
-  return c.status === 'compliant' ? `عائد متوقع ~${pct(c.expectedReturn, 0)}` : null;
+  return c.status === 'compliant' ? `عائد متوقع ~${pct(expectedReturnFor(key, settings), 0)}` : null;
 }
 
 /** Compact links to the verified sources of a condition or a prohibited item (null when it names no outside body). */
@@ -61,7 +63,7 @@ export function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
   const cardEls = new Map();
   const picker = h('div.hf-picker', { role: 'radiogroup', attrs: { 'aria-label': 'نوع الاستثمار' } });
   for (const [key, c] of Object.entries(ASSET_CLASSES)) {
-    const ret = classReturnNote(key, c, base);
+    const ret = classReturnNote(key, c, base, state0.settings);
     const el = h('button.hf-class', {
       type: 'button', role: 'radio', dataset: { value: key }, style: { '--hf-color': c.color },
       onClick: () => choose(key),
@@ -259,9 +261,8 @@ export function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
   }
 
   function expectedPlaceholder() {
-    const c = cls();
-    const custom = ctx.store.getState().settings.expectedReturns && ctx.store.getState().settings.expectedReturns[assetClass];
-    const def = Number.isFinite(custom) ? custom : c.expectedReturn;
+    // the default the domain uses when the field is left empty (a fixed 0 for foreign currency, whatever is saved)
+    const def = expectedReturnFor(ASSET_CLASSES[assetClass] ? assetClass : 'other', ctx.store.getState().settings);
     returnCtl.placeholder = `${def}`;
     fReturn.querySelector('.field-hint').textContent = `سيبه فاضي ونستخدم المتوقع الافتراضي (${pct(def, 0)}). العائد دايمًا "متوقع" وغير مضمون.`;
   }

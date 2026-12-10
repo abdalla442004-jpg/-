@@ -3,7 +3,11 @@
 // warnings), purification, a Saudi-riyal case, zakat and purification owed in pounds and riyals (SPEC 13.4), closing
 // without a metal price and below the nisab, the prices' date and currency, the prices of the day the hawl completed
 // (every price that day's zakat uses typed), a sale from the advice plan (what is held, named as on the holding
-// sheet), the drift card, and the same screens in fake-Claude mode.
+// sheet), the drift card, the Sharia copy (each view on shares' zakat with its condition, the nisab line, the
+// disclaimer, the silver nisab note, the zakat al-fitr note in Ramadan), the expected returns every screen shows (foreign
+// currency fixed at 0), and the same screens in fake-Claude mode.
+const path = require('node:path');
+
 const SAR_NOTE = '// needs SPEC 13 domain';
 
 async function sarSupported(h) {
@@ -603,6 +607,96 @@ async function sellAndDrift({ openApp, assert }) {
   await h.shot('investments-drift.png');
 }
 
+// The Sharia copy (SPEC §11, §15.0): the profit-only view on shares' zakat keeps its condition everywhere it is offered
+// (a company with no zakatable assets for AAOIFI and the IIFA; a non-commercial company for Dar al-Ifta, whose
+// commercial-company shares are zakated at market value); the nisab line says the hawl ends below the nisab and a new
+// one starts when the wealth reaches it again; the disclaimer ranks no view; the silver nisab note says what the choice
+// does and calls neither better; in Ramadan the zakat al-fitr note says scholars differ and states no disputed condition.
+async function shariaCopy({ openApp, assert, shotsDir }) {
+  const app = await openApp();
+  const { page, h } = app;
+  await h.finishOnboarding();
+  await h.dispatch({ type: 'settings/update', patch: { nisabBasis: 'silver' } });
+  await h.goto('zakat');
+  await page.locator('.zk-method > summary').click();
+  await h.settle(100);
+  const method = plain(await page.locator('.zk-method').innerText());
+  for (const want of [
+    'وللاقتناء فيها رأيين: بنصيبك من الأصول الزكوية للشركة، ولو ما عندهاش أصول زكوية ففي الربح بس (أيوفي ومجمع الفقه)',
+    'أو لو الشركة مش تجارية (خدمية أو إنتاجية أو صناعية) ففي الربح بس، وأسهم الشركة التجارية بقيمتها السوقية (دار الإفتاء المصرية)',
+    'النصاب بيتفحص في يوم تمام الحول: لو الصافي أقل منه مفيش زكاة عن الحول ده، والحول بينتهي هنا، وأول ما أموالك توصل للنصاب تاني حدّد بداية حول جديد.',
+    'ويذكر رأي دار الإفتاء المصرية حين يختلف، وفي باقي المسائل يتبع قواعده المعلنة واختياراتك في الإعدادات.',
+  ]) assert.ok(method.includes(want), `zakat method: missing "${want}"\n${method}`);
+  for (const bad of ['والحول بينتهي لحد ما', 'الأحوط', 'وللاقتناء في الربح بس']) assert.ok(!method.includes(bad), `zakat method: "${bad}"\n${method}`);
+  await page.locator('.zk-method').screenshot({ path: path.join(shotsDir, 'zakat-method.png') });
+  // the hawl form: the silver basis says what it does, not that it is better
+  await h.click('حدد بداية الحول');
+  const hawlForm = plain(await h.modal().innerText());
+  assert.ok(hawlForm.includes('نصاب الفضة أقل في القيمة، فالزكاة بتجب على ناس أكتر'), hawlForm);
+  assert.ok(!/أنفع|أفضل|الأحوط/.test(hawlForm), `the hawl form ranks no basis: ${hawlForm}`);
+  await h.closeModal();
+  // the holding form: the 0% option of long-term shares keeps its condition
+  await h.goto('investments');
+  await h.click('استثمار جديد');
+  await h.click('.hf-class[data-value="stock"]');
+  const hint = plain(await h.modal().locator('.hf-zakat-hint').innerText());
+  assert.ok(hint.includes('أو في الربح بس لو الشركة مش تجارية أو ما عندهاش أصول زكوية (وساعتها خليها 0%)') && hint.includes('ودي احتياط من ميزان'), `shares zakat hint: ${hint}`);
+  await h.modal().locator('.hf-zakat-hint').screenshot({ path: path.join(shotsDir, 'holding-shares-zakat-hint.png') });
+  await h.closeModal();
+  // Ramadan (20 February 2027 is in Ramadan 1448): the zakat al-fitr note
+  await app.context.clock.install({ time: new Date('2027-02-20T10:00:00+02:00') });
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForSelector('html[data-ready]', { state: 'attached', timeout: 15000 });
+  await h.goto('zakat');
+  const fitrBox = page.locator('.alert', { hasText: 'زكاة الفطر' });
+  const fitr = plain(await fitrBox.innerText());
+  assert.ok(fitr.includes('والعلماء مختلفين في شروط وجوبها وفي إخراجها أكل أو فلوس') && fitr.includes('جهة رسمية أو عالم تثق فيه'), fitr);
+  assert.ok(!/النصاب|ملهاش علاقة/.test(fitr), `the fitr note states no disputed condition: ${fitr}`);
+  await fitrBox.screenshot({ path: path.join(shotsDir, 'zakat-fitr-ramadan.png') });
+  await app.context.close();
+}
+
+// Expected returns: every screen that shows a class's return shows the one the app uses (the user's setting, else the
+// class default): the holding form's cards and hint, the investments starters, the learn cards. Foreign currency has no
+// return of its own, so the 6 an older copy saved for it is never shown (0%), and settings has no input for it.
+async function returnsFromSettings({ openApp, assert, shotsDir }) {
+  const app = await openApp();
+  const { page, h } = app;
+  await h.finishOnboarding();
+  await h.dispatch({ type: 'settings/update', patch: { expectedReturns: { foreign_currency: 6, sukuk: 12 } } });
+  await h.goto('investments');
+  const starter = plain(await page.locator('.inv-starter[data-cls="sukuk"]').innerText());
+  assert.ok(starter.includes('عائد متوقع ~12%') && !starter.includes('17%'), `sukuk starter: ${starter}`);
+  await h.click('استثمار جديد');
+  const sukukCard = plain(await h.modal().locator('.hf-class[data-value="sukuk"]').innerText());
+  assert.ok(sukukCard.includes('عائد متوقع ~12%'), `sukuk card: ${sukukCard}`);
+  const fcCard = plain(await h.modal().locator('.hf-class[data-value="foreign_currency"]').innerText());
+  assert.ok(fcCard.includes('مفيش عائد') && !fcCard.includes('6%'), `foreign currency card: ${fcCard}`);
+  await h.click('.hf-class[data-value="foreign_currency"]');
+  const fcHint = plain(await h.modal().locator('.field[data-field="expectedReturnPct"] .field-hint').innerText());
+  assert.ok(fcHint.includes('(0%)') && !fcHint.includes('6%'), `foreign currency return hint: ${fcHint}`);
+  assert.equal(await h.modal().locator('input[name="expectedReturnPct"]').getAttribute('placeholder'), '0');
+  await h.click('تغيير النوع');
+  await h.click('.hf-class[data-value="sukuk"]');
+  const sukukHint = plain(await h.modal().locator('.field[data-field="expectedReturnPct"] .field-hint').innerText());
+  assert.ok(sukukHint.includes('(12%)'), `sukuk return hint: ${sukukHint}`);
+  await h.closeModal();
+  await h.goto('learn');
+  await page.locator('#learn-invest > summary').click();
+  await h.settle(100);
+  const learnCard = (title) => page.locator('#learn-invest article.learn-asset', { has: page.locator('h3.learn-asset-title', { hasText: title }) });
+  const fcLearn = plain(await learnCard('عملة أجنبية').innerText());
+  assert.ok(fcLearn.includes('عائد متوقع: 0% سنويًا') && !fcLearn.includes('6%'), `foreign currency learn card: ${fcLearn}`);
+  assert.ok(plain(await learnCard('صكوك').innerText()).includes('عائد متوقع: 12% سنويًا'), 'sukuk learn card');
+  await learnCard('عملة أجنبية').screenshot({ path: path.join(shotsDir, 'learn-foreign-currency.png') });
+  await h.goto('settings', { section: 'investing' });
+  await page.locator('#settings-investing details > summary').first().click();
+  await h.settle(100);
+  assert.equal(await page.locator('input[name="ret_foreign_currency"]').count(), 0, 'no expected-return input for foreign currency');
+  assert.equal(await page.locator('input[name="ret_sukuk"]').inputValue(), '12');
+  await app.context.close();
+}
+
 module.exports = {
   name: 'investments',
   async run(ctx) {
@@ -615,6 +709,8 @@ module.exports = {
     await metalPrices(ctx, { sar });
     await pricesOfTheDay(ctx);
     await sellAndDrift(ctx);
+    await shariaCopy(ctx);
+    await returnsFromSettings(ctx);
     // fake-Claude mode: the screens and a form work the same; exports are not used here.
     const app = await ctx.openApp({ claude: true });
     await app.h.finishOnboarding();

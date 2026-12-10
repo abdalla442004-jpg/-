@@ -388,8 +388,9 @@ function emptyPortfolio(ctx) {
   const base = baseCurrency(ctx.state.settings);
   const starters = HALAL_STARTERS.map((key) => {
     const c = ASSET_CLASSES[key];
-    // the same return note as the holding form's class cards (foreign currency: a hedge with no return of its own)
-    const ret = classReturnNote(key, c, base);
+    // the same return note as the holding form's class cards (foreign currency: a hedge with no return of its own),
+    // with the user's own expected returns
+    const ret = classReturnNote(key, c, base, ctx.state.settings);
     return h('button.inv-starter', {
       type: 'button', style: colorTint(c.color), dataset: { cls: key },
       onClick: () => openHoldingForm(ctx, { prefill: { assetClass: key } }),

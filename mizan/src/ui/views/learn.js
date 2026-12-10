@@ -14,6 +14,7 @@ import {
 import { currencyInfo, INDICATIVE_FX } from '../../core/currencies.js';
 import { fxStatus, baseCurrency } from '../../core/fx.js';
 import { sourcesFor } from '../../core/sources.js';
+import { expectedReturnFor } from '../../domain/portfolio.js';
 
 // The verified sources (src/core/sources.js) that each section's references line names, linked under it. A line names
 // only these (SPEC 15.0); everything else in the section is one of Mizan's Sharia rules and says so.
@@ -104,8 +105,8 @@ function howItWorks(ctx) {
 }
 
 function assetCard(ctx, key, a) {
-  const returns = ctx.state.settings?.expectedReturns || {};
-  const ret = Number.isFinite(Number(returns[key])) ? Number(returns[key]) : a.expectedReturn;
+  // the return the rest of the app uses: the user's setting, or the class default (fixed for foreign currency)
+  const ret = expectedReturnFor(key, ctx.state.settings);
   return h('article.learn-asset', { style: { '--asset-color': a.color } },
     h('header.learn-asset-head',
       h('span.learn-asset-icon.emoji', a.icon),
@@ -170,7 +171,7 @@ function zakat(ctx) {
     checklist([
       'النقد في البنك والبيت والمحافظ الإلكترونية، والعملات الأجنبية.',
       'الذهب والفضة المدخرين أو للتجارة، بسعر السوق يوم الحول.',
-      'الأسهم والصناديق: لو للمتاجرة (تبيع قريبًا) فبقيمتها السوقية. ولو للاقتناء طويل الأجل فبما يقابل حصتك من الأصول الزكوية للشركة (النقد والبضاعة والديون المرجوة) حسب قراري مجمع الفقه الإسلامي الدولي 28 (4/3) و121 (13/3) والمعيار الشرعي لأيوفي رقم 35، أو في الريع بس لو الشركة ما عندهاش أصول زكوية. ودار الإفتاء المصرية (فتوى 8767) ترى إن السهم غير التجاري اللي مش مشتري للتجارة مفيش زكاة في أصله، والزكاة في ربحه بس لو بلغ النصاب وحال عليه الحول. ولو الشركة أو الصندوق بيخرج الزكاة عنك فالنسبة 0%.',
+      'الأسهم والصناديق: لو للمتاجرة (تبيع قريبًا) فبقيمتها السوقية. ولو للاقتناء طويل الأجل فبما يقابل حصتك من الأصول الزكوية للشركة (النقد والبضاعة والديون المرجوة) حسب قراري مجمع الفقه الإسلامي الدولي 28 (4/3) و121 (13/3) والمعيار الشرعي لأيوفي رقم 35، أو في الريع بس لو الشركة ما عندهاش أصول زكوية. ودار الإفتاء المصرية (فتوى 8767) ترى إن سهم الشركة غير التجارية (خدمية أو إنتاجية أو صناعية) اللي مش مشتريه للتجارة مفيش زكاة في أصله، والزكاة في ربحه بس لو بلغ النصاب وحال عليه الحول، أما سهم الشركة التجارية فبيتزكّى زي عروض التجارة بقيمته السوقية. ولو الشركة أو الصندوق بيخرج الزكاة عنك فالنسبة 0%.',
       'الديون اللي ليك عند الناس لو مرجو السداد.',
       'العقار اللي اشتريته بنية التجارة (تبيعه وتكسب منه) بقيمته السوقية، حتى لو لسه ما عرضتهوش للبيع.',
     ]),
