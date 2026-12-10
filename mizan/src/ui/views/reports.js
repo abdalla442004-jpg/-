@@ -127,10 +127,6 @@ function categoryCard(ctx, range) {
   const kind = vs.catKind === 'income' ? 'income' : 'expense';
   const rows = categoryBreakdown(ctx.state, range.from, range.to, kind);
   const total = rows.reduce((a, r) => a + r.amount, 0);
-  const head = tabs({
-    items: [{ id: 'expense', label: 'المصروفات' }, { id: 'income', label: 'الدخل' }], active: kind,
-    onChange: (id) => { vs.catKind = id; ctx.rerender(); },
-  });
   let body;
   if (!rows.length) {
     body = emptyState({

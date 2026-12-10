@@ -10,7 +10,8 @@
 
 .settings-block { display: flex; flex-direction: column; gap: var(--space-3); }
 .settings-block + .settings-block, .settings-card .details + .settings-block { padding-block-start: var(--space-4); border-block-start: 1px solid var(--border); }
-.settings-h4 { font-size: 0.9375rem; font-weight: 800; margin: 0; }
+/* A block heading inside a card: an h3 under the card's h2 (the class keeps its old name), sized as before. */
+.settings-h4 { font-size: 0.9375rem; font-weight: 800; line-height: 1.6; margin: 0; }
 .settings-sample { padding: var(--space-3) var(--space-4); border-radius: var(--radius); background: var(--surface-2); font-weight: 800; font-size: 1.125rem; text-align: center; font-variant-numeric: tabular-nums; direction: rtl; }
 .settings-sample-part { white-space: nowrap; }
 .settings-more { display: flex; justify-content: center; padding: var(--space-2); }

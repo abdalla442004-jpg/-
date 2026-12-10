@@ -287,7 +287,7 @@ function riskBlock(ctx) {
   const s = ctx.state.settings;
   const sc = s.riskAnswers ? scoreRisk(s.riskAnswers) : null;
   return h('div.settings-block',
-    h('h4.settings-h4', 'مستوى المخاطرة'),
+    h('h3.settings-h4', 'مستوى المخاطرة'),
     optionCards({
       name: 'riskProfile', value: s.riskProfile,
       options: Object.entries(RISK_PROFILES).map(([value, p]) => ({ value, label: p.label, note: p.desc })),
@@ -341,7 +341,7 @@ function allocationBlock(ctx) {
       if (save(ctx, { customAllocation: out })) { vs.alloc = null; ctx.rerender(); }
     });
     refresh();
-    return h('div.settings-block', h('h4.settings-h4', 'توزيع مخصص'),
+    return h('div.settings-block', h('h3.settings-h4', 'توزيع مخصص'),
       h('p.muted.small', 'وزّع 100% على الأنواع الحلال اللي تحبها. التوزيع ده بيحل محل التوزيع الجاهز لمستواك.'),
       h('div.settings-alloc', { role: 'group', ariaLabel: 'نسبة كل نوع في التوزيع المخصص' }, rows), totalEl,
       h('div.row', saveBtn, button('إلغاء', { variant: 'secondary', size: 'sm', onClick: () => { vs.alloc = null; ctx.rerender(); } })));
@@ -349,7 +349,7 @@ function allocationBlock(ctx) {
 
   const entries = Object.entries(target).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
   return h('div.settings-block',
-    h('div.row.row-between', h('h4.settings-h4', 'التوزيع المستهدف للاستثمار طويل الأجل'),
+    h('div.row.row-between', h('h3.settings-h4', 'التوزيع المستهدف للاستثمار طويل الأجل'),
       badge(custom ? 'توزيع مخصص' : `جاهز: ${RISK_PROFILES[s.riskProfile] ? RISK_PROFILES[s.riskProfile].label : ''}`, custom ? 'gold' : 'primary')),
     h('div.settings-alloc-view', entries.map(([k, v]) => h('div.settings-alloc-line',
       h('span', h('span.emoji', ASSET_CLASSES[k] ? ASSET_CLASSES[k].icon : '•'), ' ', ASSET_CLASSES[k] ? (ASSET_CLASSES[k].short || ASSET_CLASSES[k].label) : k),
@@ -523,7 +523,7 @@ function fxRow(ctx, row) {
   const history = (s.fxRates || []).filter((e) => e.currency === row.code).sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 12);
   return h('div.settings-fx', { dataset: { currency: row.code } },
     h('div.row.row-between',
-      h('h4.settings-h4', `${info.name} (${info.symbol})`),
+      h('h3.settings-h4', `${info.name} (${info.symbol})`),
       row.missing || row.estimated ? badge('سعر تقريبي', 'warning') : row.stale ? badge(`قديم: من ${digitize(String(row.ageDays))} يوم`, 'warning') : badge('محدَّث', 'success')),
     h('div.settings-fx-rates',
       h('div.settings-fx-line', { dataset: { testid: `fx-forward-${row.code}` } }, `${num(1, 0)} ${info.short} = ${fmtRate(row.rate)} ${CURRENCIES.EGP.short}`),
@@ -636,18 +636,20 @@ function categoriesCard(ctx) {
     });
   };
 
+  // The list of the selected kind is the tab panel: tabs() gives it role="tabpanel", labels it with the selected tab
+  // and points that tab's aria-controls at it.
+  const panel = h('div.settings-cat-panel', { dataset: { kind } },
+    list.length ? h('div.list.settings-list', paged(ctx, `cat-${kind}`, list, row))
+      : emptyState({ icon: 'layers', title: 'مفيش تصنيفات هنا', message: 'ضيف تصنيف جديد وابدأ استخدمه في معاملاتك.', action: { label: 'تصنيف جديد', icon: 'plus', onClick: () => openCategoryForm(ctx, { kind }) } }));
   const tabsEl = tabs({
     items: [{ id: 'expense', label: 'المصروفات' }, { id: 'income', label: 'الدخل' }], active: kind,
+    label: 'نوع التصنيفات', panel,
     onChange: (id) => { vs.setCatKind = id; ctx.rerender(); },
   });
   return settingsCard('categories', {
     title: 'التصنيفات', subtitle: 'رتّب معاملاتك بالطريقة اللي تريّحك', icon: 'layers',
     actions: button('تصنيف جديد', { variant: 'soft', size: 'sm', icon: 'plus', onClick: () => openCategoryForm(ctx, { kind }) }),
-    children: [
-      tabsEl,
-      list.length ? h('div.list.settings-list', paged(ctx, `cat-${kind}`, list, row))
-        : emptyState({ icon: 'layers', title: 'مفيش تصنيفات هنا', message: 'ضيف تصنيف جديد وابدأ استخدمه في معاملاتك.', action: { label: 'تصنيف جديد', icon: 'plus', onClick: () => openCategoryForm(ctx, { kind }) } }),
-    ],
+    children: [tabsEl, panel],
   });
 }
 
@@ -893,7 +895,7 @@ function storageBlock(ctx) {
   const lastDay = last ? String(last).slice(0, 10) : null;
   const stale = !lastDay || (s.backupReminderDays > 0 && Math.abs(daysBetween(lastDay, ctx.today)) > s.backupReminderDays);
   return h('div.settings-block',
-    h('h4.settings-h4', 'مكان البيانات'),
+    h('h3.settings-h4', 'مكان البيانات'),
     kv('التخزين', STORAGE_LABELS[kind] || kind),
     host ? null : kv('تخزين دائم', persistEl),
     kv('آخر نسخة احتياطية', lastDay ? `${date(lastDay, 'long')} (${relative(lastDay, ctx.today)})` : 'لسه مفيش'),
@@ -927,7 +929,7 @@ function exportBlock(ctx) {
     if (file) await importFile(ctx, file);
   });
   return h('div.settings-block',
-    h('h4.settings-h4', 'النسخ الاحتياطي والاستيراد'),
+    h('h3.settings-h4', 'النسخ الاحتياطي والاستيراد'),
     f,
     h('div.row', run,
       button('استيراد نسخة', { variant: 'secondary', icon: 'upload', onClick: () => fileInput.click() }),
@@ -994,7 +996,7 @@ function linkBlock(ctx) {
     ctx.toast('اتفك الربط', { type: 'success' });
   };
   return h('div.settings-block', { dataset: { testid: 'link-block' } },
-    h('h4.settings-h4', 'ملف بيانات على جهازك'),
+    h('h3.settings-h4', 'ملف بيانات على جهازك'),
     h('p.muted.small', 'اربط ملف (مثلًا في فولدر OneDrive أو Google Drive) وميزان يحدّثه كل ما تعدّل. مفيد كنسخة إضافية على جهازك.'),
     info.linked
       ? [kv('الملف المربوط', info.name || 'ملف'), kv('الصلاحية', info.permission === 'granted' ? 'مسموح بالكتابة' : 'محتاجة موافقتك عند الحفظ'),
@@ -1084,7 +1086,7 @@ function backupsBlock(ctx) {
   if (!storage || typeof storage.listBackups !== 'function') return null;
   if (vs.backups) draw(vs.backups); else box.appendChild(h('p.muted', '…'));
   load();
-  return h('div.settings-block', h('h4.settings-h4', 'النسخ التلقائية'),
+  return h('div.settings-block', h('h3.settings-h4', 'النسخ التلقائية'),
     h('p.muted.small', 'ميزان بيحتفظ بنسخ تلقائية من بياناتك على نفس الجهاز، وبياخد نسخة قبل أي استبدال أو مسح.'), box);
 }
 
@@ -1110,7 +1112,7 @@ function dataCard(ctx) {
       !ctx.claude.host && fileLinkSupported() ? linkBlock(ctx) : null,
       backupsBlock(ctx),
       h('div.settings-block.settings-danger-zone',
-        h('h4.settings-h4', 'تجربة ومسح'),
+        h('h3.settings-h4', 'تجربة ومسح'),
         h('div.row', demoBtn, button('مسح كل البيانات', { variant: 'danger-soft', icon: 'trash', onClick: () => openResetDialog(ctx) })))),
   });
 }
@@ -1130,7 +1132,7 @@ function claudeCard(ctx) {
         ? alertBox({ tone: 'warning', title: 'بياناتك على الجهاز ده بس', message: 'سجّل دخولك في Claude عشان بياناتك تتحفظ في حسابك وتتزامن على أجهزتك، ومن غيرها خد نسخة احتياطية بشكل منتظم.' })
         : alertBox({ tone: 'success', title: 'بياناتك في أمان', message: 'في حسابك على Claude ومتزامنة على أجهزتك.' }),
       h('div.settings-block',
-        h('h4.settings-h4', 'جرّب تقول في أي محادثة مع Claude'),
+        h('h3.settings-h4', 'جرّب تقول في أي محادثة مع Claude'),
         h('div.settings-examples', CLAUDE_EXAMPLES.map((t) => h('div.settings-example',
           h('span.settings-example-text', t),
           iconButton('list', {
