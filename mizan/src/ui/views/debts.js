@@ -163,7 +163,7 @@ function upcomingCard(ctx, upcoming) {
   const itemOf = (id) => (ctx.d.debts.items || []).find((x) => x.debt.id === id);
   const shown = upcoming.slice(0, 8);
   return card({
-    title: 'مواعيد الـ٣٠ يوم الجاية', icon: 'clock', cls: 'debts-upcoming',
+    title: `مواعيد الـ${digitize('30')} يوم الجاية`, icon: 'clock', cls: 'debts-upcoming',
     children: h('ul.debts-up-list', shown.map((u) => {
       const cur = curOf(ctx, u.debt);
       const collecting = u.debt.direction === 'owed_to_me';
@@ -180,7 +180,7 @@ function upcomingCard(ctx, upcoming) {
 function note() {
   return alertBox({
     tone: 'info', title: 'عن الديون بالشرع',
-    message: 'اكتب الدين ووثّقه (البقرة ٢٨٢). القرض الحسن بيرجع بنفس مبلغه من غير أي زيادة. والمرابحة أو التقسيط بسعر ثابت متفق عليه من الأول، ومفيش غرامة تأخير ولا فايدة.',
+    message: `اكتب الدين ووثّقه (البقرة ${digitize('282')}). القرض الحسن بيرجع بنفس مبلغه من غير أي زيادة. والمرابحة أو التقسيط بسعر ثابت متفق عليه من الأول، ومفيش غرامة تأخير ولا فايدة.`,
   });
 }
 

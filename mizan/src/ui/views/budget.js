@@ -6,6 +6,7 @@ import {
 } from '../components/widgets.js';
 import { amountInput, segmented, select, field, readForm, setErrors } from '../components/form.js';
 import { openModal } from '../components/modal.js';
+import { icon } from '../icons.js';
 import { computeBudget, suggestBudget, rule503020 } from '../../domain/budget.js';
 import { monthlySummary } from '../../domain/ledger.js';
 import { addMonthKey, monthKey } from '../../core/dates.js';
@@ -42,15 +43,19 @@ function openSuggest(ctx) {
     return h('li.budget-sug-row',
       h('span.emoji', c.icon),
       h('span.budget-sug-name', c.name),
-      current ? h('span.budget-sug-old', amountText(current, { tone: 'neutral', cls: 'muted' })) : null,
+      h('span.budget-sug-old', current ? amountText(current, { tone: 'neutral', cls: 'muted' }) : h('span.muted', '—')),
+      icon('chevronLeft', { size: 16, cls: 'budget-sug-arrow' }), // RTL: the arrow points from the current budget (start) to the suggested one
       h('span.budget-sug-new', amountText(suggestion[c.id], { tone: 'neutral' })));
   });
+  const head = h('li.budget-sug-row.budget-sug-head', { ariaHidden: 'true' },
+    h('span.emoji'), h('span.budget-sug-name'),
+    h('span.budget-sug-old', 'الحالية'), h('span.budget-sug-arrow'), h('span.budget-sug-new', 'المقترحة'));
   openModal({
     title: 'اقتراح ميزانية',
     size: 'md',
     body: (close) => h('div.stack.budget-sug',
-      h('p.muted', 'ده متوسط مصاريفك في آخر ٣ شهور كاملة لكل تصنيف، مقرّب لأقرب ٥٠ جنيه. هتتطبق كميزانية افتراضية لكل الشهور، وتقدر تعدّل أي رقم بعدها.'),
-      h('ul.budget-sug-list', rows),
+      h('p.muted', `ده متوسط مصاريفك في آخر ${digitize('3')} شهور كاملة لكل تصنيف، مقرّب لأقرب ${digitize('50')} جنيه. هتتطبق كميزانية افتراضية لكل الشهور، وتقدر تعدّل أي رقم بعدها.`),
+      h('ul.budget-sug-list', head, rows),
       h('div.budget-sug-total', h('span', 'الإجمالي المقترح شهريًا'), amountText(total, { tone: 'neutral' })),
       h('div.form-actions',
         button('طبّق الميزانية', {
@@ -228,8 +233,8 @@ function guideCard(ctx, month, summary) {
   const income = summary.income > 0 ? summary.income : est;
   if (!(income > 0)) {
     return card({
-      title: 'قاعدة ٥٠/٣٠/٢٠', icon: 'scale',
-      children: h('p.muted', 'القاعدة دي دليل بسيط: ٥٠٪ من دخلك للضروريات، ٣٠٪ للرغبات، ٢٠٪ للادخار. سجّل دخلك للشهر ده (أو اكتب دخلك التقديري في الإعدادات) وهنحسبها لك.'),
+      title: `قاعدة ${digitize('50/30/20')}`, icon: 'scale',
+      children: h('p.muted', `القاعدة دي دليل بسيط: ${digitize('50')}٪ من دخلك للضروريات، ${digitize('30')}٪ للرغبات، ${digitize('20')}٪ للادخار. سجّل دخلك للشهر ده (أو اكتب دخلك التقديري في الإعدادات) وهنحسبها لك.`),
     });
   }
   const g = rule503020(income);
@@ -243,7 +248,7 @@ function guideCard(ctx, month, summary) {
     h('div.budget-guide-goal', amountText(goal, { tone: 'neutral' })),
     h('div.small', { class: tone }, 'الفعلي: ', amountText(actual, { tone: 'neutral' })));
   return card({
-    title: 'قاعدة ٥٠/٣٠/٢٠ كدليل', icon: 'scale',
+    title: `قاعدة ${digitize('50/30/20')} كدليل`, icon: 'scale',
     subtitle: summary.income > 0 ? `على دخل ${monthLabel(month)}` : 'على دخلك التقديري من الإعدادات',
     children: [
       h('div.budget-guide', col('ضروريات', 50, g.needs, needs, needs > g.needs ? 'budget-over' : 'muted'),

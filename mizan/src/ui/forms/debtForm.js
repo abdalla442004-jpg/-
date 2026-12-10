@@ -1,6 +1,6 @@
 // Debt forms: create / edit a debt (with an optional installment plan and cash movement), and repay / collect.
 import { h } from '../dom.js';
-import { money, currencySymbol, date as fmtDate } from '../format.js';
+import { money, currencySymbol, date as fmtDate, digitize } from '../format.js';
 import { button, iconButton, alertBox } from '../components/widgets.js';
 import {
   field, input, textarea, amountInput, currencySelect, dateInput, segmented, select, toggle, readForm, setErrors, formActions,
@@ -179,7 +179,7 @@ export function openDebtForm(ctx, { debt, direction } = {}) {
     collectibleField,
     editing ? null : h('div.debt-cash', cashToggle, accountSlot),
     field({ label: 'ملاحظات', name: 'notes', control: notesEl }),
-    h('p.small.muted.debt-doc-note', 'اتوثيق الدين بالكتابة سنّة: ﴿إِذَا تَدَايَنتُم بِدَيْنٍ إِلَىٰ أَجَلٍ مُّسَمًّى فَاكْتُبُوهُ﴾ (البقرة ٢٨٢).'),
+    h('p.small.muted.debt-doc-note', `اتوثيق الدين بالكتابة سنّة: ﴿إِذَا تَدَايَنتُم بِدَيْنٍ إِلَىٰ أَجَلٍ مُّسَمًّى فَاكْتُبُوهُ﴾ (البقرة ${digitize('282')}).`),
     formActions({ submitLabel: editing ? 'حفظ التعديل' : 'إضافة الدين', onCancel: () => modal.close() }));
 
   function submit() {

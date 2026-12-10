@@ -193,7 +193,8 @@ export function openModal({
 
 /**
  * confirmDialog({ title, message, confirmLabel, cancelLabel, danger }) -> Promise<boolean>.
- * The message describes the dialog (aria-describedby); a danger confirmation is an alertdialog.
+ * The message describes the dialog (aria-describedby). A danger confirmation is an alertdialog that starts on the
+ * cancel button, so an Enter pressed out of habit never deletes or discards anything.
  */
 export function confirmDialog({ title = 'تأكيد', message = '', confirmLabel = 'تأكيد', cancelLabel = 'إلغاء', danger = false } = {}) {
   return new Promise((resolve) => {
@@ -212,10 +213,10 @@ export function confirmDialog({ title = 'تأكيد', message = '', confirmLabel
         h('p.confirm-message', { id: msgId }, message)),
       footer: (close) => [
         h('button.btn.btn-md', {
-          type: 'button', class: danger ? 'btn-danger' : 'btn-primary', autofocus: true,
+          type: 'button', class: danger ? 'btn-danger' : 'btn-primary', autofocus: !danger,
           onClick: () => { answer = true; close(); },
         }, confirmLabel),
-        h('button.btn.btn-secondary.btn-md', { type: 'button', onClick: () => close() }, cancelLabel),
+        h('button.btn.btn-secondary.btn-md', { type: 'button', autofocus: danger, onClick: () => close() }, cancelLabel),
       ],
     });
   });

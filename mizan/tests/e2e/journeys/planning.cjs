@@ -249,7 +249,8 @@ async function saudi({ page, h, assert }) {
   await h.expectToast('اتضاف الدين');
   await h.expectText('ر.س');
   await h.expectText('≈');
-  await page.locator('.debts-card .btn', { hasText: 'تحصيل' }).first().click();
+  // The debts tab picked earlier in the journey (عليا للناس) is remembered, so this debt is one I owe: the action is سداد.
+  await page.locator('.debts-card .btn', { hasText: 'سداد' }).first().click();
   await h.settle(80);
   const options = await page.locator('.modal select[name="accountId"] option').allInnerTexts();
   assert.ok(options.length >= 1 && options.every((o) => o.includes('ر.س')), `repay accounts are riyal only: ${options.join('|')}`);

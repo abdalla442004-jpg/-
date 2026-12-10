@@ -154,6 +154,8 @@ async function normalMode({ page, h, assert, errors }) {
   await ask.waitFor({ timeout: 5000 });
   assert.match(await ask.innerText(), /تتجاهل اللي كتبته؟[\s\S]*المعلومات اللي دخلتها مش هتتحفظ/);
   assert.ok(await ask.getAttribute('aria-describedby'), 'the question is described by its message');
+  await h.settle(60);
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), 'كمّل', 'the safe answer has the focus');
   await h.click('كمّل');
   await ask.waitFor({ state: 'detached', timeout: 5000 });
   assert.equal(await page.locator('.modal').count(), 1, 'the form stays open');
