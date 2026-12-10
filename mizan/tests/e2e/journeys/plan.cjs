@@ -422,6 +422,9 @@ async function zakatDueToday({ page, h, assert, shotsDir }) {
   assert.equal(await row.getAttribute('data-hawl'), day);
   const shown = Number((await row.locator('.amount-num').innerText()).replace(/[^\d.]/g, ''));
   assert.ok(Math.abs(Math.round(shown * 100) - rec.due) <= 1, `the row shows that hawl's zakat: ${shown} / ${rec.due}`);
+  // toasts still up from earlier steps would cover the card in the picture
+  for (const close of await page.locator('.toast .toast-close').all()) await close.click({ timeout: 2000 }).catch(() => {});
+  await h.settle(300);
   await page.locator('.dashboard-zakat').screenshot({ path: path.join(shotsDir, 'dashboard-zakat-due-today.png') });
   // an earlier hawl, ended a year before, still unpaid too (closing it moves the hawl start: put it back)
   await h.dispatch({
