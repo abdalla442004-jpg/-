@@ -12,6 +12,7 @@ import {
   field, input, select, toggle, segmented, chips, quantityInput, amountInput, dateInput, currencySelect, formActions, setErrors,
 } from '../components/form.js';
 import { openModal } from '../components/modal.js';
+import { undoAction } from '../components/toast.js';
 import { openCategoryForm } from '../forms/categoryForm.js';
 import { openRecurringForm } from '../forms/recurringForm.js';
 import { openMetalPricesForm } from '../forms/investTxForm.js';
@@ -33,9 +34,13 @@ import { buildDemoState } from '../../data/demo.js';
 import {
   fileLinkSupported, linkDataFile, confirmLinkDataFile, cancelPendingLink, unlinkDataFile, linkedFileInfo, ensurePermission, writeLinkedFile,
 } from '../../data/filelink.js';
+import { useCapability } from '../../claude/runtime.js';
 
 const MSG_SAVED = 'اتحفظ';
 const MSG_BAD_NUMBER = 'اكتب رقمًا صحيحًا';
+// Replacing or wiping the data keeps a copy of what was there first (the store's 'before-replace' / 'before-reset'
+// backup), so when the undo is refused the message says where that copy is.
+const MSG_UNDO_TOO_LATE_REPLACED = 'مقدرناش نتراجع لأن في تعديل تاني حصل بعدها. بياناتك اللي كانت قبلها اتحفظت في نسخة تلقائية، وتقدر تسترجعها من الإعدادات، «النسخ التلقائية».';
 const COMPLIANT = Object.entries(ASSET_CLASSES).filter(([, c]) => c.status === 'compliant');
 
 const baseOf = (s) => (isCurrencyCode(s.currency) ? s.currency : 'EGP');
@@ -44,6 +49,17 @@ const nowISO = () => new Date().toISOString();
 // ---------------------------------------------------------------------------
 // Small helpers
 // ---------------------------------------------------------------------------
+
+/**
+ * A count with the Arabic noun form it takes: 1 and 2 stand alone (forms[0], forms[1]), 3-10 take the plural
+ * (forms[2]) and 0 or 11+ the singular (forms[3]), e.g. ['معاملة واحدة', 'معاملتين', 'معاملات', 'معاملة'].
+ */
+function countText(n, [one, two, few, many]) {
+  if (n === 1) return one;
+  if (n === 2) return two;
+  return `${digitize(String(n))} ${n >= 3 && n <= 10 ? few : many}`;
+}
+const TX_FORMS = ['معاملة واحدة', 'معاملتين', 'معاملات', 'معاملة'];
 
 function showFieldError(f, msg) {
   const e = f.querySelector('.field-error');
@@ -393,7 +409,9 @@ function zakatCard(ctx) {
   const s = ctx.state.settings;
   const hawl = hawlInfo(ctx.state, ctx.today);
   const hawlControl = dateInput({ name: 'hawlStartDate', value: s.hawlStartDate || '' });
-  const hawlField = field({ label: 'بداية الحول', name: 'hawlStartDate', control: hawlControl, hint: 'التاريخ اللي بلغت فيه فلوسك النصاب لأول مرة (أو آخر مرة دفعت فيها زكاة).' });
+  // Mizan's rule (zakat/closeHawl in the reducer): the next hawl starts on the day the previous one completed, never
+  // on the day its zakat was paid.
+  const hawlField = field({ label: 'بداية الحول', name: 'hawlStartDate', control: hawlControl, hint: 'التاريخ اللي بلغت فيه فلوسك النصاب لأول مرة، أو تاريخ تمام آخر حول زكّيت عنه (مش اليوم اللي دفعت فيه).' });
   hawlControl.input.name = 'hawlStartDate';
   hawlControl.input.setAttribute('data-focus-key', 'set-hawlStartDate');
   hawlControl.input.addEventListener('change', () => {
@@ -462,7 +480,7 @@ function metalsCard(ctx) {
       any ? h('div.settings-metals', rows.map(([k, label]) => kv(label, prices[k] > 0 ? money(prices[k], { currency: cur }) : 'مش محدد')))
         : h('p.muted', 'لسه مدخلتش أسعار الذهب والفضة. محتاجها عشان نحسب النصاب وقيمة مدخراتك من الذهب.'),
       s.metalPricesUpdatedAt ? h('p.muted.small', `آخر تحديث: ${date(s.metalPricesUpdatedAt, 'long')} (${relative(s.metalPricesUpdatedAt, ctx.today)})`) : null,
-      button(`تحديث الأسعار (${currencyName(cur)})`, { variant: 'soft', icon: 'edit', onClick: () => openMetalPricesForm(ctx) }),
+      button(`تحديث أسعار الذهب والفضة (${currencyName(cur)})`, { variant: 'soft', icon: 'edit', onClick: () => openMetalPricesForm(ctx) }),
     ],
   });
 }
@@ -525,7 +543,7 @@ function fxRow(ctx, row) {
           onClick: () => {
             const res = ctx.dispatch({ type: 'fx/deleteRate', currency: row.code, date: e.date });
             if (!res.ok) { ctx.toast(res.error, { type: 'danger' }); return; }
-            ctx.toast('اتحذف السعر', { action: { label: 'تراجع', onClick: () => ctx.store.undo() } });
+            ctx.toast('اتحذف السعر', { action: undoAction(ctx.store) }); // right after the dispatch it undoes
           },
         })))),
     }) : null);
@@ -553,7 +571,7 @@ function currenciesCard(ctx) {
       if (!ok) { baseSelect.value = base; return; }
       const res = ctx.dispatch({ type: 'settings/setBaseCurrency', currency: code });
       if (!res.ok) { baseSelect.value = base; ctx.toast(res.error, { type: 'danger' }); return; }
-      ctx.toast(`العملة الأساسية بقت ${currencyName(code)}`, { type: 'success', action: { label: 'تراجع', onClick: () => ctx.store.undo() } });
+      ctx.toast(`العملة الأساسية بقت ${currencyName(code)}`, { type: 'success', action: undoAction(ctx.store) });
     },
   });
   return settingsCard('fx', {
@@ -590,7 +608,7 @@ function categoriesCard(ctx) {
     if (!ok) return;
     const res = ctx.dispatch({ type: 'category/delete', id: c.id });
     if (!res.ok) { ctx.toast(res.error, { type: 'danger' }); return; }
-    ctx.toast('اتحذف', { action: { label: 'تراجع', onClick: () => ctx.store.undo() } });
+    ctx.toast('اتحذف', { action: undoAction(ctx.store) });
   };
 
   const row = (c) => {
@@ -603,7 +621,7 @@ function categoriesCard(ctx) {
     return listItem({
       icon: c.icon, iconBg: `color-mix(in srgb, ${c.color} 18%, transparent)`,
       title: c.name, badges, cls: c.archived ? 'is-archived' : '',
-      subtitle: used ? `${digitize(String(used))} ${used === 1 ? 'معاملة' : 'معاملات'}` : 'مفيش معاملات',
+      subtitle: used ? countText(used, TX_FORMS) : 'مفيش معاملات',
       trailing: h('div.settings-actions',
         iconButton('edit', { label: `تعديل ${c.name}`, onClick: () => openCategoryForm(ctx, { category: c }) }),
         iconButton(c.archived ? 'refresh' : 'layers', {
@@ -657,12 +675,12 @@ function recurringCard(ctx) {
     const when = rule.nextDate <= today ? rule.nextDate : today;
     const res = ctx.dispatch({ type: 'recurring/post', id: rule.id, date: when });
     if (!res.ok) { ctx.toast(res.error, { type: 'danger', duration: 6000 }); return; }
-    ctx.toast('اتسجّلت المعاملة', { type: 'success', action: { label: 'تراجع', onClick: () => ctx.store.undo() } });
+    ctx.toast('اتسجّلت المعاملة', { type: 'success', action: undoAction(ctx.store) });
   };
   const skip = (rule) => {
     const res = ctx.dispatch({ type: 'recurring/skip', id: rule.id });
     if (!res.ok) { ctx.toast(res.error, { type: 'danger' }); return; }
-    ctx.toast('اتخطّينا الميعاد ده', { action: { label: 'تراجع', onClick: () => ctx.store.undo() } });
+    ctx.toast('اتخطّينا الميعاد ده', { action: undoAction(ctx.store) });
   };
   const toggleActive = (rule) => {
     const res = ctx.dispatch({ type: 'recurring/update', id: rule.id, patch: { active: rule.active === false } });
@@ -674,7 +692,7 @@ function recurringCard(ctx) {
     if (!ok) return;
     const res = ctx.dispatch({ type: 'recurring/delete', id: rule.id });
     if (!res.ok) { ctx.toast(res.error, { type: 'danger' }); return; }
-    ctx.toast('اتحذفت', { action: { label: 'تراجع', onClick: () => ctx.store.undo() } });
+    ctx.toast('اتحذفت', { action: undoAction(ctx.store) });
   };
 
   const row = (rule) => {
@@ -721,10 +739,12 @@ function recurringCard(ctx) {
 // ---------------------------------------------------------------------------
 
 const STORAGE_LABELS = {
-  indexeddb: 'قاعدة بيانات المتصفح (IndexedDB)', localstorage: 'تخزين المتصفح المحدود', memory: 'ذاكرة مؤقتة (بتضيع لما تقفل الصفحة)', claude: 'حسابك على Claude',
+  indexeddb: 'قاعدة بيانات المتصفح', localstorage: 'تخزين المتصفح المحدود', memory: 'ذاكرة مؤقتة (بتضيع لما تقفل الصفحة)', claude: 'حسابك على Claude',
 };
+/** Every reason a backup is taken with (store, chat inbox, missed recurring entries): never shown as a raw key. */
 const BACKUP_REASONS = {
   auto: 'تلقائية', 'before-replace': 'قبل استبدال البيانات', 'before-reset': 'قبل مسح البيانات', corrupt: 'من بيانات تالفة',
+  'before-claude': 'قبل طلبات Claude', 'before-autopost': 'قبل التسجيل التلقائي',
 };
 
 function markBackedUp(ctx, at) {
@@ -801,7 +821,7 @@ function confirmImport(ctx, parsed, fileName) {
       parsed.warnings && parsed.warnings.length ? alertBox({ tone: 'warning', title: 'ملاحظات', message: parsed.warnings.slice(0, 3).join('، ') }) : null,
       alertBox({
         tone: 'warning', title: 'هيستبدل بياناتك الحالية',
-        message: `بياناتك دلوقتي (${digitize(String(cur.transactions.length))} معاملة) هتتحوّل لبيانات الملف. بناخد نسخة احتياطية تلقائية قبل الاستبدال وتقدر تتراجع.`,
+        message: `بياناتك دلوقتي${cur.transactions.length ? ` (${countText(cur.transactions.length, TX_FORMS)})` : ''} هتتحوّل لبيانات الملف. بناخد نسخة احتياطية تلقائية قبل الاستبدال وتقدر تتراجع.`,
       }));
     const footer = [
       button('استبدل بياناتي', { variant: 'danger', onClick: () => { done = true; modal.close(); resolve(true); } }),
@@ -833,7 +853,7 @@ async function importFile(ctx, file) {
   if (!(await confirmImport(ctx, parsed, file.name))) return;
   const res = ctx.dispatch({ type: 'state/replace', state: parsed.state });
   if (!res.ok) { ctx.toast(res.error, { type: 'danger', duration: 7000 }); return; }
-  ctx.toast('اتم الاستيراد', { type: 'success', action: { label: 'تراجع', onClick: () => ctx.store.undo() } });
+  ctx.toast('تم الاستيراد', { type: 'success', action: undoAction(ctx.store, 1, { tooLate: MSG_UNDO_TOO_LATE_REPLACED }) });
 }
 
 function openResetDialog(ctx) {
@@ -844,8 +864,9 @@ function openResetDialog(ctx) {
     if (box.value.trim() !== 'امسح') return;
     const res = ctx.dispatch({ type: 'state/reset' });
     if (!res.ok) { ctx.toast(res.error, { type: 'danger' }); return; }
+    const undo = undoAction(ctx.store, 1, { tooLate: MSG_UNDO_TOO_LATE_REPLACED }); // before anything else can change the data
     modal.close();
-    ctx.toast('اتمسحت كل البيانات', { action: { label: 'تراجع', onClick: () => ctx.store.undo() } });
+    ctx.toast('اتمسحت كل البيانات', { action: undo });
   };
   go.addEventListener('click', run);
   const form = h('form.form', { noValidate: true, onSubmit: (e) => { e.preventDefault(); run(); } },
@@ -1051,7 +1072,7 @@ function backupsBlock(ctx) {
     if (!st) { ctx.toast('النسخة دي مش قابلة للاسترجاع', { type: 'danger' }); return; }
     const res = ctx.dispatch({ type: 'state/replace', state: st });
     if (!res.ok) { ctx.toast(res.error, { type: 'danger', duration: 7000 }); return; }
-    ctx.toast('اتسترجعت النسخة', { type: 'success', action: { label: 'تراجع', onClick: () => ctx.store.undo() } });
+    ctx.toast('اتسترجعت النسخة', { type: 'success', action: undoAction(ctx.store, 1, { tooLate: MSG_UNDO_TOO_LATE_REPLACED }) });
   };
   const del = async (b) => {
     const ok = await ctx.confirm({ title: 'حذف النسخة', message: 'هنحذف النسخة دي نهائيًا.', danger: true, confirmLabel: 'احذف' });
@@ -1078,7 +1099,7 @@ function dataCard(ctx) {
       }
       const res = ctx.dispatch({ type: 'state/replace', state: buildDemoState({ today: ctx.today }) });
       if (!res.ok) { ctx.toast(res.error, { type: 'danger' }); return; }
-      ctx.toast('اتحمّلت البيانات التجريبية', { type: 'success', action: { label: 'تراجع', onClick: () => ctx.store.undo() } });
+      ctx.toast('اتحمّلت البيانات التجريبية', { type: 'success', action: undoAction(ctx.store, 1, { tooLate: MSG_UNDO_TOO_LATE_REPLACED }) });
     },
   });
   return settingsCard('data', {
