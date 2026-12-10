@@ -4,7 +4,9 @@
 //  assistantTools         page functions Claude may call (read-only, plus draftTransaction which never writes)
 //  askAssistant           one chat round: instructions + last 20 turns + tools
 import { isValidISO, monthKey, monthStart } from '../core/dates.js';
-import { ASSET_CLASSES, TX_TYPES, ZAKAT_JEWELRY_OPTIONS, ZAKAT_JEWELRY_CLAIMS } from '../core/constants.js';
+import {
+  ASSET_CLASSES, TX_TYPES, ZAKAT_JEWELRY_OPTIONS, ZAKAT_JEWELRY_CLAIMS, NISAB_GOLD_KARATS, NISAB_GOLD_KARAT_OPTIONS,
+} from '../core/constants.js';
 import { isCurrencyCode } from '../core/currencies.js';
 import { baseCurrency, toBase } from '../core/fx.js';
 import { filterTransactions, monthlySummary } from '../domain/ledger.js';
@@ -333,7 +335,7 @@ export function assistantTools({ getState, getDerived, today, onDraft } = {}) {
     },
     {
       name: 'getZakatDetails',
-      description: 'Zakat position: nisab, hawl dates, the current hawl\'s amount due, paid and remaining in the base currency (minor units) and per currency it is owed in (dueByCurrency, currentByCurrency: native minor units of each currency, remainingBase in the base currency; a riyal balance owes riyals), saved hawls with zakat still owed (unpaidRecords, unpaidRecordsTotal), the zakatable items (value in the item\'s own currency, valueBase and zakatable in the base currency) and the warnings. nisab gives its value, the basis (gold or silver), the gold karat (21 or 24: 85 g of that karat; null on silver), fromGold24 (the 21K gram price was worked out from the 24K price x 21 / 24) and sourceIds (the sources behind the 21K figure, listed in sources). jewelry gives the user\'s personal-jewelry setting and the two views: each note names who holds its view as the source listed in sources does (give its url when you name it).',
+      description: 'Zakat position: nisab, hawl dates, the current hawl\'s amount due, paid and remaining in the base currency (minor units) and per currency it is owed in (dueByCurrency, currentByCurrency: native minor units of each currency, remainingBase in the base currency; a riyal balance owes riyals), saved hawls with zakat still owed (unpaidRecords, unpaidRecordsTotal), the zakatable items (value in the item\'s own currency, valueBase and zakatable in the base currency) and the warnings. nisab: value, basis (gold|silver), the gold karat (21 or 24: 85 g of that karat; null on silver), fromGold24 (the 21K gram priced as 24K x 21/24), sourceIds (sources of the karat in force) and goldKarats (both choices; name a holder only as a note does, with the url of its source). jewelry gives the user\'s personal-jewelry setting and the two views: each note names who holds its view as the source listed in sources does (give its url when you name it).',
       inputSchema: { type: 'object', properties: {} },
       execute() {
         const z = derived().zakat || {};
@@ -343,12 +345,19 @@ export function assistantTools({ getState, getDerived, today, onDraft } = {}) {
           setting: state().settings.zakatJewelry || 'exempt',
           views: Object.entries(ZAKAT_JEWELRY_OPTIONS).map(([key, o]) => ({ key, label: o.label, note: o.note, sourceIds: [...o.sourceIds] })),
         };
+        // the two gold figures the user can choose (settings.nisabGoldKarat), as the settings show them: the 21K note names
+        // Dar al-Ifta and cites its fatwas (ZAKAT_NISAB_CLAIMS), the 24K note names no one; their sources are listed
+        // whatever the setting, so the assistant can cite the 21K figure under 24K or silver too (SPEC §15.0)
+        const goldKarats = NISAB_GOLD_KARATS.map((karat) => {
+          const o = NISAB_GOLD_KARAT_OPTIONS[karat];
+          return { karat, label: o.label, note: o.note, sourceIds: [...o.sourceIds] };
+        });
         return fitResult({
           currency: base(), aboveNisab: !!z.aboveNisab,
-          // the gold nisab's karat and the sources behind the 21K figure (ZAKAT_NISAB_CLAIMS; none for 24K or silver)
+          // the gold nisab's karat in force and its sources (karat 21: ZAKAT_NISAB_CLAIMS; none for 24K or silver)
           nisab: z.nisab ? {
             value: int(z.nisab.value), basis: z.nisab.basis, karat: z.nisab.karat ?? null, grams: z.nisab.grams,
-            fromGold24: !!z.nisab.fromGold24, sourceIds: [...(z.nisab.sourceIds || [])],
+            fromGold24: !!z.nisab.fromGold24, sourceIds: [...(z.nisab.sourceIds || [])], goldKarats,
           } : null,
           ratePct: z.rate, due: int(z.due), paid: int(z.paidCurrent), remaining: int(z.remainingCurrent),
           ...zakatByCurrency(z),
@@ -361,7 +370,7 @@ export function assistantTools({ getState, getDerived, today, onDraft } = {}) {
           // long enough for the running-hawl below-nisab message, which ends with the view Mizan applies
           warnings: (z.warnings || []).slice(0, 5).map((w) => String(w.message || w).slice(0, 450)),
           jewelry,
-          sources: sourcesFor([...((z.nisab && z.nisab.sourceIds) || []), ...sourceIdsForClaims(ZAKAT_JEWELRY_CLAIMS)]).map(sourceRow),
+          sources: sourcesFor([...goldKarats.flatMap((k) => k.sourceIds), ...sourceIdsForClaims(ZAKAT_JEWELRY_CLAIMS)]).map(sourceRow),
         });
       },
     },

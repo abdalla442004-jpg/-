@@ -1102,10 +1102,11 @@ Hidden when `sample` resolves null or a call rejects `not_granted`/`sampling_dis
   (compact text built from the summary data, ≤ 12,000 chars). Tools (`assistantTools(ctx)`, small JSON results ≤ 32 KB):
   `getTransactions({ from, to, type?, categoryId?, accountId?, limit ≤ 50 })`, `getMonthSummary({ month })`,
   `getCategoryBreakdown({ from, to })`, `getHolding({ id })`, `getZakatDetails()` (its warnings whole, up to 450
-  characters each; `nisab: { value, basis, karat, grams, fromGold24, sourceIds }` with the karat of the gold nisab and,
-  for 21K, the sources of `ZAKAT_NISAB_CLAIMS`; `jewelry: { setting, views: [{ key, label, note, sourceIds }] }` with the
-  notes of `ZAKAT_JEWELRY_OPTIONS`, and `sources`: the nisab's sources then those of `ZAKAT_JEWELRY_CLAIMS`),
-  `getLiquidityPlan()`,
+  characters each; `nisab: { value, basis, karat, grams, fromGold24, sourceIds, goldKarats: [{ karat, label, note,
+  sourceIds }] }` with the karat of the gold nisab in force and, for 21K, the sources of `ZAKAT_NISAB_CLAIMS`, and both
+  gold choices with the notes of `NISAB_GOLD_KARAT_OPTIONS` (the 21K note names Dar al-Ifta, the 24K note no one);
+  `jewelry: { setting, views: [{ key, label, note, sourceIds }] }` with the notes of `ZAKAT_JEWELRY_OPTIONS`, and
+  `sources`: the 21K figure's sources (whatever the setting) then those of `ZAKAT_JEWELRY_CLAIMS`), `getLiquidityPlan()`,
   `draftTransaction({...})` (returns a draft that the UI shows as a confirm card; it never writes). `cache: false`,
   `modelTier: 'default'`, Stop button, "Thinking…" until text streams, errors mapped with `claudeErrorMessage`. The page keeps
   the last 20 turns (drops the oldest, never the instructions turn).
@@ -1220,9 +1221,10 @@ Hidden when `sample` resolves null or a call rejects `not_granted`/`sampling_dis
     reason for the yearly rule Mizan keeps; Mizan's note on shares cites 8767 and not 6851.
   - The gold nisab: 85 g of 21K gold is Dar al-Ifta's figure (`ZAKAT_NISAB_CLAIMS`, fatwas 8087 and 8848), and the copy
     names Dar al-Ifta only beside it, with its links: the 21K option and its links in settings and onboarding, the zakat
-    screen's nisab line and method line, and the learn screen's nisab paragraph (its references line names 8087 and
-    8848). Reading "unworked" as the price without workmanship and pricing the 21K gram from the 24K one are Mizan's.
-    85 g of 24K (pure) gold is offered as the other known figure and attributed to no one.
+    screen's nisab line and method line, the learn screen's nisab paragraph (its references line names 8087 and
+    8848), and the 21K note in the assistant's `getZakatDetails` result (`nisab.goldKarats`, whose sources it lists
+    whatever the setting). Reading "unworked" as the price without workmanship and pricing the 21K gram from the 24K
+    one are Mizan's. 85 g of 24K (pure) gold is offered as the other known figure and attributed to no one.
   - Schools of law and the majority (الحنفية، المالكية، الشافعية، الحنابلة، جمهور الفقهاء) are named only in a text that
     cites a verified claim whose quote names them, and only as the quote does: today the personal-jewelry notes and the
     learn screen's jewelry paragraph (fatwa 8848) and the trade real-estate note (fatwa 6851, which also cites 8767).

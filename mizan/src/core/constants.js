@@ -40,7 +40,7 @@ export const NISAB_GOLD_KARAT_OPTIONS = Object.freeze({
     karat: 21,
     metal: 'gold21',
     label: 'عيار 21',
-    note: 'رقم دار الإفتاء المصرية: النصاب قيمة 85 جرام ذهب عيار 21 غير مشغول، يعني بسعر الجرام من غير مصنعية.',
+    note: 'رقم دار الإفتاء المصرية: النصاب قيمة 85 جرام ذهب عيار 21 غير مشغول، وميزان بيحسبه بسعر الجرام من غير مصنعية.',
     claimIds: ZAKAT_NISAB_CLAIMS,
     sourceIds: Object.freeze(sourceIdsForClaims(ZAKAT_NISAB_CLAIMS)),
   }),

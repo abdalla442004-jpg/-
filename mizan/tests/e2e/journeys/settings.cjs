@@ -157,7 +157,7 @@ async function basics({ page, h, assert, shotsDir }) {
   assert.equal((await h.state()).settings.nisabGoldKarat, 21, 'karat 21 by default');
   assert.deepEqual(await karatState(), ['21:true', '24:false'], 'the karat field shows 21 chosen');
   const karatText = await karatField.innerText();
-  assert.ok(karatText.includes('85 جرام عيار 21') && karatText.includes('رقم دار الإفتاء المصرية: النصاب قيمة 85 جرام ذهب عيار 21 غير مشغول، يعني بسعر الجرام من غير مصنعية.'), `karat 21 option:\n${karatText}`);
+  assert.ok(karatText.includes('85 جرام عيار 21') && karatText.includes('رقم دار الإفتاء المصرية: النصاب قيمة 85 جرام ذهب عيار 21 غير مشغول، وميزان بيحسبه بسعر الجرام من غير مصنعية.'), `karat 21 option:\n${karatText}`);
   assert.ok(karatText.includes('85 جرام عيار 24 (ذهب خالص)') && karatText.includes('الرقم المعروف التاني: قيمة 85 جرام ذهب خالص.'), `karat 24 option:\n${karatText}`);
   assert.ok(karatText.includes('النصاب قيمة 85 جرام ذهب من العيار اللي تختاره، بسعر الجرام من غير مصنعية.'), `karat hint:\n${karatText}`);
   assert.deepEqual(findUnverifiedTerms(karatText, sourcesFor(['ifta-fatwa-8087', 'ifta-fatwa-8848'])).map(String), [], 'the karat field names only the fatwas it links');
@@ -180,6 +180,10 @@ async function basics({ page, h, assert, shotsDir }) {
   await h.click('سجّل سعر عيار 21');
   await page.waitForSelector('.modal');
   assert.ok((await h.modal().innerText()).includes('أسعار الذهب والفضة'), 'the hint opens the metal prices form');
+  // the form names the price the nisab is valued from, without workmanship, and the 24K price as the fallback
+  const metalHint = (k) => h.modal().locator(`.field[data-field="${k}"] .field-hint`).innerText();
+  assert.equal(await metalHint('gold21'), 'النصاب (85 جرام عيار 21) بيتحسب من السعر ده. اكتب سعر الجرام من غير مصنعية.');
+  assert.equal(await metalHint('gold24'), 'لو سعر عيار 21 فاضي، النصاب بيتحسب من السعر ده × 21 ÷ 24.');
   await h.closeModal();
   // a 24K price alone: the 21K gram is worked out from it (x 21 / 24), and the hint says so
   await h.dispatch({ type: 'settings/update', patch: { metalPrices: { gold24: 660000 } } });
@@ -193,6 +197,13 @@ async function basics({ page, h, assert, shotsDir }) {
   await h.click('الفضة (595 جرام)');
   assert.equal((await h.state()).settings.nisabBasis, 'silver');
   assert.equal(await karatField.count(), 0, 'no karat on the silver basis');
+  // on the silver basis the metal prices form still says which gold price the gold nisab would be valued from
+  await h.click('تحديث أسعار الذهب والفضة (جنيه مصري)');
+  await page.waitForSelector('.modal');
+  assert.equal(await metalHint('gold21'), 'لو اخترت نصاب الذهب، النصاب (85 جرام عيار 21) بيتحسب من السعر ده. اكتب سعر الجرام من غير مصنعية.');
+  assert.equal(await metalHint('gold24'), 'لو سعر عيار 21 فاضي، نصاب الذهب بيتحسب من السعر ده × 21 ÷ 24.');
+  assert.match(await metalHint('silver'), /لو بتحسب النصاب بالفضة \(595 جرام\) اكتب سعر الجرام النقي/);
+  await h.closeModal();
   // each basis says what it does, and neither is called better (no verified page ranks them)
   const basisText = await page.locator('[data-field="nisabBasis"]').innerText();
   assert.ok(basisText.includes('النصاب أقل، فالزكاة بتجب على ناس أكتر.') && basisText.includes('النصاب أعلى، فالزكاة بتجب على ناس أقل.'), basisText);

@@ -14,6 +14,8 @@ const ROOT = path.resolve(__dirname, '../../..');
 /** ESM modules of the repo (read only): the verified sources registry. */
 const esm = (rel) => import(pathToFileURL(path.join(ROOT, rel)).href);
 const SAR_NOTE = '// needs SPEC 13 domain';
+/** Screenshot style: the fixed chrome (top bar, bottom nav, add button, toasts) is hidden so a card shows whole. */
+const NO_CHROME = '.toast-region, .app-topbar, .bottom-nav, .fab, .skip-link { visibility: hidden !important; }';
 
 async function sarSupported(h) {
   await h.dispatch({ type: 'account/add', account: { name: 'اختبار العملة', type: 'bank', openingBalance: 100, currency: 'SAR' } });
@@ -639,11 +641,18 @@ async function shariaCopy({ openApp, assert, shotsDir }) {
     'أو لو الشركة مش تجارية (خدمية أو إنتاجية أو صناعية) ففي الربح بس، وأسهم الشركة التجارية بقيمتها السوقية (دار الإفتاء المصرية)',
     'النصاب بيتفحص في يوم تمام الحول: لو الصافي أقل منه مفيش زكاة عن الحول ده، والحول بينتهي هنا، وأول ما أموالك توصل للنصاب تاني حدّد بداية حول جديد.',
     'ويذكر رأي دار الإفتاء المصرية حين يختلف، وفي باقي المسائل يتبع قواعده المعلنة واختياراتك في الإعدادات.',
+    // the nisab in force (silver here), then the three choices: 85 g of 21K named as Dar al-Ifta's figure and Mizan's
+    // default, 85 g of 24K named for no one
+    'النصاب دلوقتي: قيمة 595 جرام فضة. والاختيارات في الإعدادات: قيمة 85 جرام ذهب عيار 21 (رقم دار الإفتاء المصرية، وده افتراض ميزان)، أو 85 جرام ذهب عيار 24 (ذهب خالص)، أو 595 جرام فضة. بنحسبه من سعر الجرام اللي سجلته، من غير مصنعية.',
   ]) assert.ok(method.includes(want), `zakat method: missing "${want}"\n${method}`);
+  // the nisab method line links fatwas 8087 and 8848 (the 21K figure it names), whatever the basis in force
+  const { sourcesFor } = await esm('src/core/sources.js');
+  const nisabMethodLinks = await page.locator('.zk-method-list > li').first().locator('a.source-link').evaluateAll((els) => els.map((a) => a.getAttribute('href')));
+  assert.deepEqual(nisabMethodLinks, sourcesFor(['ifta-fatwa-8087', 'ifta-fatwa-8848']).map((x) => x.url), 'the nisab method line links fatwas 8087 and 8848');
   for (const bad of ['والحول بينتهي لحد ما', 'الأحوط', 'وللاقتناء في الربح بس']) assert.ok(!method.includes(bad), `zakat method: "${bad}"\n${method}`);
   // zakat every hawl on real estate bought for trade is disputed (fatwa 6851): Mizan's rule, labelled, no one named
   assert.ok(method.includes('بقيمته السوقية كل حول حتى لو لسه ما عرضتهوش للبيع، ودي قاعدة ميزان، والعلماء مختلفين في زكاته قبل ما يتباع.'), `zakat method: trade real estate\n${method}`);
-  await page.locator('.zk-method').screenshot({ path: path.join(shotsDir, 'zakat-method.png') });
+  await page.locator('.zk-method').screenshot({ path: path.join(shotsDir, 'zakat-method.png'), style: NO_CHROME });
   // the hawl form: the silver basis says what it does, not that it is better
   await h.click('حدد بداية الحول');
   const hawlForm = plain(await h.modal().innerText());
@@ -708,7 +717,7 @@ async function nisabBasisLine({ openApp, assert, shotsDir }) {
   assert.match(n.card, /قيمة النصاب 490,875/, '85 x 5,775');
   assert.equal(await card.locator('.zk-nisab-from24').count(), 0, 'a 21K price saved: nothing worked out from 24K');
   await card.scrollIntoViewIfNeeded();
-  await card.screenshot({ path: path.join(shotsDir, 'zakat-nisab-21.png') });
+  await card.screenshot({ path: path.join(shotsDir, 'zakat-nisab-21.png'), style: NO_CHROME });
 
   n = await show({ nisabGoldKarat: 24 });
   assert.equal(n.karat, '24');
@@ -716,7 +725,7 @@ async function nisabBasisLine({ openApp, assert, shotsDir }) {
   assert.deepEqual(n.links, [], 'karat 24 names no one and links nothing');
   assert.ok(n.card.includes('محسوب على الذهب عيار 24') && n.card.includes('الأساس الذهب عيار 24'), n.card);
   assert.match(n.card, /قيمة النصاب 561,000/, '85 x 6,600');
-  await card.screenshot({ path: path.join(shotsDir, 'zakat-nisab-24.png') });
+  await card.screenshot({ path: path.join(shotsDir, 'zakat-nisab-24.png'), style: NO_CHROME });
 
   n = await show({ nisabBasis: 'silver' });
   assert.equal(n.karat, '');
@@ -730,7 +739,7 @@ async function nisabBasisLine({ openApp, assert, shotsDir }) {
   assert.deepEqual(n.links, ifta);
   assert.match(n.card, /قيمة النصاب 490,875/, '85 x 6,600 x 21 / 24');
   assert.equal(plain(await card.locator('.zk-nisab-from24').innerText()), 'سعر عيار 21 مش متسجل، فحسبناه من سعر عيار 24. سجّل سعر جرام عيار 21 من غير مصنعية عشان النصاب يبقى بسعر السوق.');
-  await card.screenshot({ path: path.join(shotsDir, 'zakat-nisab-21-from-24.png') });
+  await card.screenshot({ path: path.join(shotsDir, 'zakat-nisab-21-from-24.png'), style: NO_CHROME });
 
   // no gold price at all: the alert names the 21K price, and the 24K one as the other way
   n = await show({ metalPrices: { gold24: 0 } });

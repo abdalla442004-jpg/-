@@ -16,7 +16,7 @@ import { roundMinor, percentOf } from '../../core/money.js';
 import { diffDays, isValidISO } from '../../core/dates.js';
 import { getDerived } from '../../domain/derive.js';
 import { holdingPositions } from '../../domain/ledger.js';
-import { nisabInfo } from '../../domain/zakat.js';
+import { nisabInfo, nisabGoldKarat } from '../../domain/zakat.js';
 import { openAccountForm } from './accountForm.js';
 
 const STALE_METAL_DAYS = 7;
@@ -490,13 +490,15 @@ export function openMetalPricesForm(ctx, { date } = {}) {
   const fillBox = h('div.inv-fill-box', { hidden: true },
     h('p.field-hint', digitize('سعر عيار 21 = سعر 24 × 21 ÷ 24، وعيار 18 = سعر 24 × 18 ÷ 24. تقدر تعدّلهم بعدها لو سعر السوق مختلف.')), fillBtn);
 
-  // the gold price the nisab is valued from (nisabInfo: settings.nisabGoldKarat) says so, and that it is the gram price
-  // without workmanship (fatwa 8087 values the nisab in unworked gold); with karat 21 the 24K price serves when the 21K
-  // one is empty. The silver basis has its own hint on the silver field.
-  const karat = nisabInfo(settings).karat;
+  // the gold price the nisab is valued from (settings.nisabGoldKarat, as nisabInfo reads it) says so, and that it is the
+  // gram price without workmanship (fatwa 8087 values the nisab in unworked gold); with karat 21 the 24K price serves
+  // when the 21K one is empty. On the silver basis (its own hint is on the silver field) the gold hints say they apply
+  // to the gold nisab.
+  const karat = nisabGoldKarat(settings);
+  const gold = nisabInfo(settings).basis === 'gold';
   const nisabHint = (key) => {
-    if (key === `gold${karat}`) return digitize(`النصاب (${NISAB_GOLD_GRAMS} جرام عيار ${karat}) بيتحسب من السعر ده. اكتب سعر الجرام من غير مصنعية.`);
-    if (key === 'gold24' && karat === 21) return digitize('لو سعر عيار 21 فاضي، النصاب بيتحسب من السعر ده × 21 ÷ 24.');
+    if (key === `gold${karat}`) return digitize(`${gold ? '' : 'لو اخترت نصاب الذهب، '}النصاب (${NISAB_GOLD_GRAMS} جرام عيار ${karat}) بيتحسب من السعر ده. اكتب سعر الجرام من غير مصنعية.`);
+    if (key === 'gold24' && karat === 21) return digitize(`لو سعر عيار 21 فاضي، ${gold ? 'النصاب' : 'نصاب الذهب'} بيتحسب من السعر ده × 21 ÷ 24.`);
     return undefined;
   };
   const age = isValidISO(updated) ? diffDays(updated, ctx.today) : null;

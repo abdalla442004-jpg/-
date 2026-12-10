@@ -65,6 +65,10 @@ test('claude guide: the zakat summary fields include the per-currency ones', () 
   // the nisab, its basis and the gold karat (settings.nisabGoldKarat) that summary.js writes
   for (const key of ['nisab', 'nisabBasis', 'nisabGoldKarat']) assert.ok(summary.includes(key), `zakat.${key}`);
   assert.match(summary, /`nisabGoldKarat` \(21 or\s+24\) is the karat of the 85 grams of gold the nisab is worth/);
+  // a metal price sent from a chat: per gram without workmanship, and the 21K one is what the default nisab is valued from
+  const inbox = section('## 4. Queue an action in the inbox');
+  assert.match(inbox, /Metal prices are per gram without workmanship \(من غير مصنعية\)/);
+  assert.match(inbox, /With `nisabGoldKarat` 21 \(the default\) the gold nisab is\s+valued from `gold21` \(with no `gold21`, from `gold24` × 21 \/ 24\)/);
   assert.match(summary, new RegExp(`at most ${ZAKAT_RECORDS_MAX}`));
   assert.match(summary, /remaining \+ unpaidRecordsTotal/);
 });

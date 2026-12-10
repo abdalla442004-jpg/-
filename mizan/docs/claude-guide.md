@@ -274,6 +274,8 @@ budget/set      payload { month: 'default'|'YYYY-MM', categoryId, amount (base-c
 fx/setRate      payload { currency: 'SAR', rate: 14.33, date: '2026-12-09' }        // rate = EGP per 1 riyal; 0 < rate < 1,000,000
 settings/update payload { patch: { metalPrices: { gold24, gold21, gold18, silver }, metalPricesUpdatedAt: 'YYYY-MM-DD' } }  // minor units per gram, in EGP
 ```
+Metal prices are per gram without workmanship (من غير مصنعية). With `nisabGoldKarat` 21 (the default) the gold nisab is
+valued from `gold21` (with no `gold21`, from `gold24` × 21 / 24), so send the 21K price when the user gives one.
 `fx/setRate` and the `currency` fields exist only in versions of Mizan that support two currencies: if a request comes back
 rejected, tell the user to update the app.
 

@@ -125,7 +125,7 @@ async function freshEgpFlow({ page, h, assert, shotsDir }) {
   const karatLinks = () => karatField.locator('a.source-link').evaluateAll((els) => els.map((a) => a.getAttribute('href')));
   const priceLabel = () => page.locator('.onboarding .field[data-field="price"] .field-label').first().innerText();
   assert.deepEqual(await karatState(), ['21:true:عيار 21', '24:false:عيار 24 (ذهب خالص)'], 'the karat field: 21 by default, 24 offered');
-  assert.equal(await karatField.locator('.field-hint').innerText(), 'رقم دار الإفتاء المصرية: النصاب قيمة 85 جرام ذهب عيار 21 غير مشغول، يعني بسعر الجرام من غير مصنعية.');
+  assert.equal(await karatField.locator('.field-hint').innerText(), 'رقم دار الإفتاء المصرية: النصاب قيمة 85 جرام ذهب عيار 21 غير مشغول، وميزان بيحسبه بسعر الجرام من غير مصنعية.');
   assert.deepEqual(await karatLinks(), sourcesFor(['ifta-fatwa-8087', 'ifta-fatwa-8848']).map((s) => s.url), 'karat 21 links fatwas 8087 and 8848');
   assert.ok((await priceLabel()).includes('سعر جرام الذهب عيار 21'), 'the 21K price is asked');
   assert.ok((await page.locator('.onboarding .field[data-field="price"] .field-hint').innerText()).includes('من غير مصنعية'), 'the price without workmanship');

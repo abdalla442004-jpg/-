@@ -258,22 +258,31 @@ test('getZakatDetails: the jewelry views with the source their notes cite, and w
   assert.equal(z.jewelry.setting, 'zakatable');
   assert.deepEqual(z.jewelry.views, Object.entries(ZAKAT_JEWELRY_OPTIONS)
     .map(([key, o]) => ({ key, label: o.label, note: o.note, sourceIds: [...o.sourceIds] })));
-  // the nisab (85 g of 21K gold by default) with the sources behind the 21K figure, listed before the jewelry fatwa
+  // the nisab (85 g of 21K gold by default) with the sources behind the 21K figure, listed before the jewelry fatwa,
+  // and both gold figures the user can choose, with their notes as the settings show them
   const karat21 = [...NISAB_GOLD_KARAT_OPTIONS[21].sourceIds];
   assert.deepEqual(karat21, ['ifta-fatwa-8087', 'ifta-fatwa-8848']);
-  assert.deepEqual(z.nisab, { value: 85 * egp(5250), basis: 'gold', karat: 21, grams: 85, fromGold24: false, sourceIds: karat21 });
+  const goldKarats = [21, 24].map((karat) => ({
+    karat, label: NISAB_GOLD_KARAT_OPTIONS[karat].label, note: NISAB_GOLD_KARAT_OPTIONS[karat].note,
+    sourceIds: [...NISAB_GOLD_KARAT_OPTIONS[karat].sourceIds],
+  }));
+  assert.deepEqual(goldKarats.map((k) => k.sourceIds), [karat21, []], 'only the 21K figure cites a source');
+  assert.deepEqual(z.nisab, { value: 85 * egp(5250), basis: 'gold', karat: 21, grams: 85, fromGold24: false, sourceIds: karat21, goldKarats });
   assert.deepEqual(z.sources.map((s) => s.id), [...new Set([...karat21, ...sourceIdsForClaims(ZAKAT_JEWELRY_CLAIMS)])]);
   for (const s of z.sources) assert.deepEqual(Object.keys(s), ['id', 'name', 'publisher', 'title', 'url']);
   const listed = new Set(z.sources.map((s) => s.id));
   for (const v of z.jewelry.views) for (const id of v.sourceIds) assert.ok(listed.has(id), `${v.key}: ${id} is listed`);
   for (const id of z.nisab.sourceIds) assert.ok(listed.has(id), `nisab: ${id} is listed`);
   assert.match(tools.getZakatDetails.description, /the gold karat \(21 or 24/);
-  // 85 g of 24K gold cites no source: only the jewelry fatwa is listed
+  assert.match(tools.getZakatDetails.description, /goldKarats \(both choices; name a holder only as a note does/);
+  // 85 g of 24K gold cites no source (nisab.sourceIds is empty), yet the 21K figure's fatwas stay listed with its note,
+  // so the assistant can still cite Dar al-Ifta's figure beside the user's choice
   const s24 = { ...f.state, settings: { ...f.state.settings, nisabGoldKarat: 24 } };
   const d24 = getDerived(s24, TODAY);
   const z24 = assistantTools({ getState: () => s24, getDerived: () => d24, today: TODAY }).find((t) => t.name === 'getZakatDetails').execute({}, {});
   assert.deepEqual([z24.nisab.karat, z24.nisab.value, z24.nisab.sourceIds], [24, 85 * egp(6000), []]);
-  assert.deepEqual(z24.sources.map((s) => s.id), sourceIdsForClaims(ZAKAT_JEWELRY_CLAIMS));
+  assert.deepEqual(z24.nisab.goldKarats, goldKarats);
+  assert.deepEqual(z24.sources.map((s) => s.id), z.sources.map((s) => s.id));
   // the default setting when none is saved
   const demo = setup().tools.getZakatDetails.execute({}, {});
   assert.ok(['exempt', 'zakatable'].includes(demo.jewelry.setting));
