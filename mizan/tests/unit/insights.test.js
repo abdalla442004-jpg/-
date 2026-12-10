@@ -602,8 +602,7 @@ test('counts read as Arabic: one, the dual alone, 3 to 10 plural, 11 and up sing
   assert.match(byId(run(f), 'recurring-pending').message, /فيه عملية واحدة جه معادها/);
   rule('كهربا');
   assert.match(byId(run(f), 'recurring-pending').message, /فيه عمليتين جه معادها/);
-  const none = healthy({ estimatedMonthlyExpenses: egp(10000) });
-  none.emergency; // a full fund: no emergency insight; an empty one names the months target
+  // an empty emergency fund names its target in months
   const empty = fixture({ today: TODAY, settings: { estimatedMonthlyExpenses: egp(10000), emergencyMonths: 2 } });
   empty.account({ type: 'bank', name: 'بنك', openingBalance: egp(12000), openingDate: '2026-01-01' });
   const em = run(empty).find((i) => i.id.startsWith('emergency'));
