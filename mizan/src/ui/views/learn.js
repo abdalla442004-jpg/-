@@ -18,7 +18,8 @@ import { sourcesFor } from '../../core/sources.js';
 // The verified sources (src/core/sources.js) that each section's references line names, linked under it. A line names
 // only these (SPEC 15.0); everything else in the section is one of Mizan's Sharia rules and says so.
 const REFS = Object.freeze({
-  // the asset cards' conditions name all of these (ASSET_CLASSES[c].conditionSourceIds, plus IIFA 178 for sukuk)
+  // the asset cards cite all of these: their conditions (ASSET_CLASSES[c].conditionSourceIds), and IIFA 178 behind the
+  // sukuk description
   invest: ['aaoifi-ss17', 'aaoifi-ss21', 'iifa-63', 'iifa-84', 'iifa-178', 'ifta-fatwa-3397', 'ifta-fatwa-5075',
     'ifta-fatwa-820', 'ifta-fatwa-4001', 'ifta-fatwa-5018'],
   prohibited: ['aaoifi-ss21', 'iifa-63', 'iifa-84', 'iifa-178', 'ifta-fatwa-5075', 'ifta-fatwa-820', 'ifta-fatwa-4001', 'ifta-fatwa-5018'],
@@ -124,7 +125,7 @@ function halalInvesting(ctx) {
     p('دي الأصناف اللي بيقترحها ميزان. كل صنف ليه عقد شرعي معروف وشروط لازم تتأكد منها قبل ما تدخل.'),
     alertBox({ tone: 'warning', message: 'العائد المعروض "متوقع" بناءً على أرقام تقريبية تقدر تعدلها في الإعدادات. أرباح المضاربة والمشاركة والصكوك غير مضمونة، وممكن تقل أو تبقى خسارة.' }),
     h('div.learn-assets', entries.map(([k, a]) => assetCard(ctx, k, a))),
-    source('المراجع: المعيار الشرعي لأيوفي رقم 17 (صكوك الاستثمار) ورقم 21 (الأوراق المالية)، وقرارا مجمع الفقه الإسلامي الدولي 63 و178، وفتوى دار الإفتاء المصرية 3397. وباقي الشروط من قواعد ميزان الشرعية.', REFS.invest),
+    source('المراجع: المعيار الشرعي لأيوفي رقم 17 (صكوك الاستثمار) ورقم 21 (الأوراق المالية)، وقرارات مجمع الفقه الإسلامي الدولي 63 (الأسواق المالية) و84 (الذهب) و178 (الصكوك)، وفتوى دار الإفتاء المصرية 3397 (البيع والشراء في البورصة)، وفتاواها 5075 و820 و4001 و5018 في المسائل التي يختلف فيها رأيها (الشراء بالهامش والمشغولات الذهبية). وباقي الشروط من قواعد ميزان الشرعية.', REFS.invest),
     linkRow(ctx, [{ label: 'استثماراتي', route: 'investments', icon: 'chart' }]),
   ];
 }
