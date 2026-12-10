@@ -18,7 +18,8 @@
 .learn-sections { display: grid; gap: var(--space-3); min-width: 0; }
 .learn-section { scroll-margin-top: calc(var(--topbar-h, 56px) + var(--space-3)); }
 .learn-section > summary { font-weight: 700; font-size: 1.05rem; min-height: 52px; }
-.learn-section > summary > span { display: inline-flex; align-items: center; gap: var(--space-2); }
+/* The section's h2 sits in its summary and keeps the summary's look. */
+.learn-section-title { display: inline-flex; align-items: center; gap: var(--space-2); margin: 0; font: inherit; color: inherit; }
 .learn-sum-icon { color: var(--primary); }
 .learn-body { display: grid; gap: var(--space-3); }
 .learn-h3 { font-size: 1rem; margin: var(--space-3) 0 0; color: var(--primary-fg); }

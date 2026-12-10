@@ -125,7 +125,7 @@ function halalInvesting(ctx) {
     p('دي الأصناف اللي بيقترحها ميزان. كل صنف ليه عقد شرعي معروف وشروط لازم تتأكد منها قبل ما تدخل.'),
     alertBox({ tone: 'warning', message: 'العائد المعروض "متوقع" بناءً على أرقام تقريبية تقدر تعدلها في الإعدادات. أرباح المضاربة والمشاركة والصكوك غير مضمونة، وممكن تقل أو تبقى خسارة.' }),
     h('div.learn-assets', entries.map(([k, a]) => assetCard(ctx, k, a))),
-    source('المراجع: المعيار الشرعي لأيوفي رقم 17 (صكوك الاستثمار) ورقم 21 (الأوراق المالية)، وقرارات مجمع الفقه الإسلامي الدولي 63 (الأسواق المالية) و84 (الذهب) و178 (الصكوك)، وفتوى دار الإفتاء المصرية 3397 (البيع والشراء في البورصة)، وفتاواها 5075 و820 و4001 و5018 في المسائل التي يختلف فيها رأيها (الشراء بالهامش والمشغولات الذهبية). وباقي الشروط من قواعد ميزان الشرعية.', REFS.invest),
+    source('المراجع: المعيار الشرعي لأيوفي رقم 17 (صكوك الاستثمار) ورقم 21 (الأوراق المالية)، وقرارات مجمع الفقه الإسلامي الدولي 63 (الأسواق المالية) و84 (الذهب) و178 (الصكوك)، وفتوى دار الإفتاء المصرية 3397 (البيع والشراء في البورصة)، وفتاواها 5075 (الشراء بالهامش) و820 و4001 و5018 (الذهب المصوغ) التي يخالف فيها رأيها اختيار ميزان. وباقي الشروط من قواعد ميزان الشرعية.', REFS.invest),
     linkRow(ctx, [{ label: 'استثماراتي', route: 'investments', icon: 'chart' }]),
   ];
 }
@@ -138,7 +138,7 @@ function prohibited() {
       h('p.learn-p', h('span.learn-label', 'ليه؟ '), x.reason),
       h('p.learn-alt', icon('check', { size: 16, cls: 'learn-check-icon' }), h('span', h('span.learn-label', 'البديل: '), x.alternative))))),
     alertBox({ tone: 'info', message: EGYPT_IFTA_NOTE }),
-    source('المراجع: المعيار الشرعي لأيوفي رقم 21 (الأوراق المالية)، وقرارات مجمع الفقه الإسلامي الدولي 63 (الأسواق المالية) و84 (الذهب) و178 (الصكوك)، وفتاوى دار الإفتاء المصرية 5075 و820 و4001 و5018 في المسائل التي يختلف فيها رأيها.', REFS.prohibited),
+    source('المراجع: المعيار الشرعي لأيوفي رقم 21 (الأوراق المالية)، وقرارات مجمع الفقه الإسلامي الدولي 63 (الأسواق المالية) و84 (الذهب) و178 (الصكوك)، وفتاوى دار الإفتاء المصرية 5075 و820 و4001 و5018 في المسائل التي يخالف فيها رأيها اختيار ميزان.', REFS.prohibited),
   ];
 }
 
@@ -146,24 +146,26 @@ function zakat(ctx) {
   const s = ctx.state.settings || {};
   const z = ctx.d.zakat;
   const nisab = z?.nisab;
-  const basisName = nisab?.basis === 'silver' ? 'الفضة' : 'الذهب';
-  const grams = nisab?.basis === 'silver' ? NISAB_SILVER_GRAMS : NISAB_GOLD_GRAMS;
+  const silver = (nisab?.basis || s.nisabBasis) === 'silver';
+  const grams = silver ? NISAB_SILVER_GRAMS : NISAB_GOLD_GRAMS;
+  const karat = `عيار ${digitize('24')}`;
   const gregorian = s.zakatCalendar === 'gregorian';
   const jewelry = ZAKAT_JEWELRY_OPTIONS[s.zakatJewelry] || ZAKAT_JEWELRY_OPTIONS.exempt;
   const hawl = z?.hawl;
   return [
     p('الزكاة ركن من أركان الإسلام وبتجب في المال لما يبلغ النصاب ويمر عليه سنة هجرية كاملة (الحول).'),
     sub('النصاب'),
-    p(`النصاب ${digitize(String(NISAB_GOLD_GRAMS))} جرام ذهب عيار 24، أو ${digitize(String(NISAB_SILVER_GRAMS))} جرام فضة. ميزان بيحسب بـ`, strong(basisName), ' حسب اختيارك في الإعدادات.'),
+    // the weights are Mizan's rule (SPEC 11: no verified claim yet)
+    p(`ميزان بيحسب النصاب ${digitize(String(NISAB_GOLD_GRAMS))} جرام ذهب ${karat} أو ${digitize(String(NISAB_SILVER_GRAMS))} جرام فضة، وبيحسب دلوقتي على نصاب `, strong(silver ? 'الفضة' : 'الذهب'), ' حسب اختيارك في الإعدادات.'),
     h('div.learn-facts',
-      kv(`النصاب الحالي (${num(grams, 0)} جرام ${basisName})`,
+      kv(`النصاب الحالي (${num(grams, 0)} جرام ${silver ? 'فضة' : `ذهب ${karat}`})`,
         nisab && !nisab.missingPrice ? h('span.amount', money(nisab.value)) : 'لسه مفيش سعر مدخل'),
       kv('نسبة الزكاة', h('span', pct(gregorian ? ZAKAT_RATE_GREGORIAN : ZAKAT_RATE_HIJRI, gregorian ? 3 : 1), gregorian ? ' (سنة ميلادية)' : ' (سنة هجرية)')),
       hawl?.dueDate ? kv('موعد زكاتك القادم', h('span', date(hawl.dueDate), ' · ', hijri(hawl.dueDate))) : null),
-    nisab?.missingPrice ? alertBox({ tone: 'warning', message: 'ادخل سعر جرام الذهب أو الفضة عشان يظهر لك النصاب والزكاة بدقة.', action: { label: 'حدّث الأسعار', onClick: () => ctx.navigate('zakat') } }) : null,
+    nisab?.missingPrice ? alertBox({ tone: 'warning', message: 'ادخل سعر جرام الذهب أو الفضة عشان يظهر لك النصاب والزكاة بدقة.', action: { label: 'سجّل أسعار الذهب والفضة', onClick: () => openMetalPricesForm(ctx) } }) : null,
     sub('الحول'),
-    p(`الأصل في الحول إنه بالسنة الهجرية، والنسبة ${pct(ZAKAT_RATE_HIJRI, 1)}. ومن يحسب بالسنة الميلادية يزيد النسبة لـ ${pct(ZAKAT_RATE_GREGORIAN, 3)} عشان السنة الميلادية أطول بحوالي 11 يومًا. الاختيار بتاعك في الإعدادات (دلوقتي: ${gregorian ? 'ميلادي' : 'هجري'}).`),
-    p('وفي الحول رأيان: الحنفية (وده اللي بيمشي عليه ميزان) يشترطون كمال النصاب في أول الحول وآخره، فلو نزل في نص السنة وفضل الحول شغّال. وجمهور الفقهاء يرون إن الحول بينقطع لو المال نزل عن النصاب أثناء السنة، ويبدأ من جديد لما يبلغه تاني. ولو بتتبع رأي الجمهور، عدّل تاريخ بداية الحول بنفسك.'),
+    p(`الأصل في الحول إنه بالسنة الهجرية، والنسبة ${pct(ZAKAT_RATE_HIJRI, 1)}. ومن يحسب بالسنة الميلادية يزيد النسبة لـ ${pct(ZAKAT_RATE_GREGORIAN, 3)} عشان السنة الميلادية أطول بحوالي ${digitize('11')} يومًا. الاختيار بتاعك في الإعدادات (دلوقتي: ${gregorian ? 'ميلادي' : 'هجري'}).`),
+    p('وفي الحول رأيان: الحنفية (وده اللي بيمشي عليه ميزان) يشترطون كمال النصاب في أول الحول وآخره، فلو نزل في نص السنة يفضل الحول شغّال. وجمهور الفقهاء يرون إن الحول بينقطع لو المال نزل عن النصاب أثناء السنة، ويبدأ من جديد لما يبلغه تاني. ولو بتتبع رأي الجمهور، عدّل تاريخ بداية الحول بنفسك.'),
     sub('يدخل في الوعاء'),
     checklist([
       'النقد في البنك والبيت والمحافظ الإلكترونية، والعملات الأجنبية.',
@@ -206,7 +208,7 @@ function purification(ctx) {
   return [
     p('التطهير معناه إخراج مال دخل عليك من مصدر غير مباح، وده مش صدقة ولا زكاة.'),
     sub('فوائد البنك التقليدي'),
-    p('الفائدة الثابتة اللي بتنزل على حسابك في بنك تقليدي هي ربا، وليست دخلًا لك. سجّلها في تصنيف "فوائد ربوية (للتخلص منها)"، وتخلّص منها كاملة في مصالح عامة ووجوه خير (علاج فقراء، مياه، طرق، مدارس...) بنية التخلص منها وليس بنية الأجر.'),
+    p('ميزان بيعامل الفائدة الثابتة اللي بتنزل على حسابك في بنك تقليدي كربا: مش دخل ليك، ولازم تتخلص منها (والمسألة فيها خلاف معروف بين العلماء المعاصرين، وده اختيار ميزان). سجّلها في تصنيف «فوائد ربوية (للتخلص منها)»، وتخلّص منها كاملة في مصالح عامة ووجوه خير (علاج فقراء، مياه، طرق، مدارس...) بنية التخلص منها وليس بنية الأجر.'),
     alertBox({ tone: 'warning', message: 'لا تدفع بها ضرائب أو رسومًا عن نفسك، ولا تنتفع بها بأي شكل. والأفضل تنقل رصيدك لبنك إسلامي.' }),
     sub('تطهير أرباح الأسهم والصناديق'),
     p('الشركة المباحة النشاط قد يدخل في إيراداتها جزء قليل غير مباح (فوائد ودائع مثلًا). تخرج من الأرباح الموزعة نسبة التطهير المعلنة (من الصندوق أو من جهة الفحص الشرعي). ودي طريقة أبسط من طريقة المعيار الشرعي لأيوفي رقم 21، اللي بيحسب نصيب السهم من الدخل المحرم للشركة ويضربه في عدد أسهمك في نهاية الفترة المالية، وزّعت الشركة أرباح أو لأ:'),
@@ -219,7 +221,7 @@ function purification(ctx) {
       'لما تتخلص من المبلغ تسجّله، فيظهر لك المتبقي عليك.',
     ]),
     remaining !== null ? h('div.learn-facts', kv('المتبقي عليك للتطهير', h('span.amount', money(remaining)))) : null,
-    source('المراجع: المعيار الشرعي لأيوفي رقم 21 (الأوراق المالية): الدخل المحرم لا يزيد عن 5% من دخل الشركة، والتخلص منه واجب على مالك السهم في نهاية الفترة المالية، ولا يجوز الانتفاع به بأي شكل ولو في دفع الضرائب.', REFS.purify),
+    source('المراجع: المعيار الشرعي لأيوفي رقم 21 (الأوراق المالية): الدخل المحرم لا يزيد عن 5% من دخل الشركة، والتخلص منه واجب على مالك السهم في نهاية الفترة المالية، ولا يجوز الانتفاع به بأي شكل ولو في دفع الضرائب. وباقي القسم (ومنه فوائد البنوك) من قواعد ميزان الشرعية.', REFS.purify),
     linkRow(ctx, [{ label: 'التطهير والزكاة', route: 'zakat', icon: 'coins' }]),
   ];
 }
@@ -264,7 +266,7 @@ function currencies(ctx) {
     sub('أحكام صرف العملات'),
     checklist([
       'الصرف (بيع عملة بعملة) لازم يكون في المجلس يدًا بيد: التسليم والاستلام في نفس الوقت، وبسعر اليوم.',
-      'لا يجوز الصرف المؤجل ولا الآجل (Forward)، ولا أن يتأخر قبض أحد البدلين.',
+      'لا يجوز الصرف المؤجل ولا عقود الصرف الآجلة، ولا أن يتأخر قبض أحد البدلين.',
       'اللي بتسجله في ميزان تحويل بين حساب جنيه وحساب ريال لازم يكون تم فعلًا بسعر يومه، مش وعد بتحويل بعدين.',
     ], { title: 'اتأكد من' }),
     sub('الزكاة على الريال والجنيه'),
@@ -272,7 +274,7 @@ function currencies(ctx) {
     sub('الدين والعملة'),
     p('الدين يُسدَّد بعملته: اللي اقترضته بالريال بتردّه ريالًا بنفس المبلغ. ولو اتفق الطرفان على السداد بعملة تانية فيكون بسعر يوم السداد (مش سعر يوم القرض)، وبحيث ما يتفرقاش وبينهما شيء باقٍ.'),
     sub('التطهير'),
-    p('المال المحرّم اللي لازم تتخلص منه (زي فوائد بنك تقليدي) بتتخلص منه بنفس العملة اللي دخل بيها. فائدة بالريال تتصدق بيها ريالًا، وما تحوّلهاش لتنفع نفسك.'),
+    p('المال المحرّم اللي لازم تتخلص منه (زي فايدة بنك تقليدي) ميزان بيتابعه بعملته. تقدر تتخلص منه بنفس العملة أو باللي يساويه بسعر يوم ما تخرجه، بنية التخلص مش بنية الصدقة، ومن غير ما تنتفع منه بأي شكل.'),
     source('المراجع: قواعد ميزان الشرعية؛ وقرار مجمع الفقه الإسلامي الدولي 63 لا يجيز شراء العملات وبيعها بتسليم مؤجل ويشترط شروط الصرف المعروفة، وقرار 84 يشترط التقابض في المجلس في الذهب والفضة.', REFS.currencies),
     linkRow(ctx, [{ label: 'الإعدادات وأسعار الصرف', route: 'settings', icon: 'settings' }]),
   ];
@@ -320,6 +322,20 @@ const SECTIONS = [
   { id: 'notice', title: 'تنبيه مهم', icon: 'alert', build: disclaimer },
 ];
 
+/**
+ * One guide section: a disclosure built like details() (same classes, open-state key and focus key) whose summary holds
+ * the section's level-2 heading, so the outline reads h1 (page) > h2 (section) > h3 (its subheadings and cards). A
+ * summary may hold a heading element; details() wraps its summary content in a span, which may not.
+ */
+function guideSection(sec, open, body) {
+  const key = detailsKey(sec.title);
+  return h('details.details.learn-section', { id: `learn-${sec.id}`, open, dataset: { detailsKey: key } },
+    h('summary', { dataset: { focusKey: `details:${key}` } },
+      h('h2.learn-section-title', icon(sec.icon, { size: 20, cls: 'learn-sum-icon' }), h('span', sec.title)),
+      icon('chevronDown', { size: 18, cls: 'details-chev' })),
+    h('div.details-body', h('div.learn-body', body)));
+}
+
 function render(ctx) {
   const els = {};
   const jump = (id) => {
@@ -339,8 +355,7 @@ function render(ctx) {
       icon(sec.icon, { size: 18 }), h('span', sec.title))))));
 
   const sections = SHOWN.map((sec, i) => {
-    const el = details({ summary: [icon(sec.icon, { size: 20, cls: 'learn-sum-icon' }), ' ', sec.title], open: i === 0, cls: 'learn-section', children: h('div.learn-body', sec.build(ctx)) });
-    el.id = `learn-${sec.id}`;
+    const el = guideSection(sec, i === 0, sec.build(ctx));
     els[sec.id] = el;
     return el;
   });

@@ -354,8 +354,9 @@ function zakatStep(ctx, D, api) {
       h('div.onboarding-sep'),
       field({
         label: 'النصاب يتحسب بإيه؟', control: basis, name: 'nisab',
-        // One neutral hint for both choices: the views are not ranked (no verified source does it).
-        hint: `في تقدير نصاب الفلوس خلاف معروف بين العلماء: بالذهب (${goldGrams} جرام عيار ${digitize('24')}) والنصاب أعلى، أو بالفضة (${silverGrams} جرام) والنصاب أقل وأنفع للفقير. اختار اللي بتتبعه، وتقدر تغيّره من الإعدادات.`,
+        // One neutral hint for both choices: the weights are Mizan's rule (no verified claim), the difference is only
+        // said to exist, and neither basis is ranked (no verified page does it).
+        hint: `ميزان بيحسب النصاب بالذهب (${goldGrams} جرام عيار ${digitize('24')}) أو بالفضة (${silverGrams} جرام)، والمسألة فيها خلاف معروف بين العلماء. نصاب الذهب أعلى فالزكاة بتجب على ناس أقل، ونصاب الفضة أقل فبتجب على ناس أكتر. اختار اللي بتتبعه، وتقدر تغيّره من الإعدادات.`,
       }),
       field({
         label: gold ? `سعر جرام الذهب عيار ${digitize('24')} (اختياري)` : 'سعر جرام الفضة (اختياري)', control: price, name: 'price', error: err.price,

@@ -1,6 +1,7 @@
 // Onboarding journey: the six-step wizard on a fresh state (validation, back/next keeps the draft, skip, the risk quiz,
-// zakat, the summary and the final dispatches), the demo shortcut, the Sharia guide a new user reads next (verified
-// references only, reduced motion), the Saudi riyal flow (needs SPEC 13 domain) and the same wizard inside fake Claude.
+// zakat, the summary and the final dispatches), a past hawl start (balances dated on it), the demo shortcut, the Sharia
+// guide a new user reads next (verified references only, its outline and wording, reduced motion), the Saudi riyal flow
+// (needs SPEC 13 domain) and the same wizard inside fake Claude.
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
@@ -109,7 +110,14 @@ async function freshEgpFlow({ page, h, assert, shotsDir }) {
   await expectOnb(page, 'اختار تاريخ بداية الحول');
   await h.click('النهارده');
   await expectOnb(page, 'الحول بيخلص تقريبًا');
+  assert.ok(!(await onbText(page)).includes('هنسجّل أرصدة حساباتك'), 'a hawl starting today dates nothing back');
+  // The nisab choice: one neutral hint for both bases (Mizan's weights, the difference only said to exist, no basis ranked).
+  const nisabHint = () => page.locator('.onboarding .field[data-field="nisab"] .field-hint').innerText();
+  const goldHint = await nisabHint();
+  assert.ok(goldHint.includes('ميزان بيحسب النصاب بالذهب (85 جرام عيار 24) أو بالفضة (595 جرام)') && goldHint.includes('خلاف معروف بين العلماء'), `the nisab hint: Mizan's weights, a known difference (${goldHint})`);
+  assert.ok(!/المعتمد|أغلب الفقهاء|الأحوط|أنفع|الأفضل|الأرجح/.test(goldHint), `the nisab hint ranks no view (${goldHint})`);
   await h.click('الفضة (595 جرام)');
+  assert.equal(await nisabHint(), goldHint, 'the same hint for both choices');
   await type(page, h, sel('price'), '78');
   await h.shot('onboarding-5-zakat.png', { fullPage: true });
   await next(h);
@@ -134,7 +142,52 @@ async function freshEgpFlow({ page, h, assert, shotsDir }) {
   assert.equal(st.settings.metalPrices.silver, 7800);
   assert.ok(/^\d{4}-\d{2}-\d{2}$/.test(st.settings.hawlStartDate), 'hawl starts today');
   assert.deepEqual(st.accounts.map((a) => [a.name, a.openingBalance, a.isEmergencyFund]), [['كاش', 150000, true], ['حساب توفير إسلامي', 5000000, false]]);
+  assert.ok(st.accounts.every((a) => a.openingDate === st.settings.hawlStartDate), 'a hawl starting today: the balances are dated today');
   await h.expectToast('جاهز');
+}
+
+// A past hawl start: the opening balances are dated on it, so balances read before today (zakat, reports, history)
+// are the ones the user typed instead of an empty ledger. The date only repaints its hints (no re-render).
+async function pastHawlFlow({ page, h, assert }) {
+  const { netWorth } = await esm('src/domain/ledger.js');
+  await h.reset();
+  await page.waitForSelector('.onboarding');
+  await h.click('ابدأ');
+  await h.click('تخطّي'); // income
+  await expectOnb(page, 'لسه مضفتش حساب');
+  await h.click('كاش');
+  await type(page, h, '[data-account] [data-name^="acc-balance-"] input', '60000');
+  await next(h);
+  await expectOnb(page, 'ملفك الاستثماري');
+  await h.click('تخطّي'); // risk
+  await expectOnb(page, 'بداية الحول');
+  await h.click('تاريخ معين');
+  assert.ok(!(await onbText(page)).includes('الحول بيخلص تقريبًا'), 'no end date before a day is picked');
+  const start = await page.evaluate(() => {
+    const d = new Date();
+    d.setDate(d.getDate() - 100);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  });
+  const dateEl = page.locator('.onboarding input[name="hawlDate"]');
+  await dateEl.evaluate((el) => { el.dataset.before = '1'; });
+  await dateEl.fill(start);
+  await h.settle(60);
+  await expectOnb(page, 'الحول بيخلص تقريبًا');
+  await expectOnb(page, 'هنسجّل أرصدة حساباتك من يوم بداية الحول');
+  assert.equal(await page.locator('.onboarding input[name="hawlDate"][data-before]').count(), 1, 'picking a day does not rebuild the step');
+  await h.shot('onboarding-5-zakat-past.png', { fullPage: true });
+  await next(h);
+  await expectOnb(page, 'جاهز تبدأ');
+  const summary = await onbText(page);
+  assert.ok(summary.includes('الأرصدة من'), `the summary says from when the balances count (${summary})`);
+  noJunk(assert, summary, 'past-hawl summary');
+  await h.shot('onboarding-6-ready-past.png', { fullPage: true });
+  await h.click('شوف لوحة التحكم');
+  await h.waitView('dashboard');
+  const st = await h.state();
+  assert.equal(st.settings.hawlStartDate, start);
+  assert.deepEqual(st.accounts.map((a) => [a.name, a.openingBalance, a.openingDate]), [['كاش', 6000000, start]]);
+  assert.equal(netWorth(st, start).total, 6000000, 'the wealth on the hawl start is the balance typed, not zero');
 }
 
 async function skipFlow({ page, h, assert }) {
@@ -160,6 +213,18 @@ async function skipFlow({ page, h, assert }) {
   assert.equal(st.meta.onboarded, true);
   assert.equal(st.accounts.length, 0, 'zero accounts is fine');
   assert.equal(st.settings.estimatedMonthlyIncome, 0);
+
+  // No metal price yet: the guide's zakat section says so and opens the prices form in place.
+  await h.goto('learn');
+  await page.locator('#learn-zakat > summary').click();
+  await h.settle(60);
+  const zakat = await page.locator('#learn-zakat').innerText();
+  assert.ok(zakat.includes('ميزان بيحسب النصاب 85 جرام ذهب عيار 24 أو 595 جرام فضة') && zakat.includes('على نصاب الذهب حسب اختيارك') && zakat.includes('85 جرام ذهب عيار 24)'), `gold basis wording (${zakat.slice(0, 400)})`);
+  await h.click('سجّل أسعار الذهب والفضة');
+  await page.waitForSelector('.modal');
+  assert.ok((await h.modal().innerText()).includes('أسعار الذهب والفضة'), 'the metal prices form opens');
+  await h.closeModal();
+  assert.equal(await h.hash().then((x) => x.replace(/^#\/?/, '').split('?')[0]), 'learn', 'the user stays on the guide');
 }
 
 async function demoFlow({ page, h, assert }) {
@@ -175,7 +240,8 @@ async function demoFlow({ page, h, assert }) {
 
 // The verified sources (src/core/sources.js) each references line of the guide names and links (SPEC 15.0).
 const LEARN_REFS = {
-  invest: ['aaoifi-ss17', 'aaoifi-ss21', 'iifa-63', 'iifa-178', 'ifta-fatwa-3397'],
+  invest: ['aaoifi-ss17', 'aaoifi-ss21', 'iifa-63', 'iifa-84', 'iifa-178', 'ifta-fatwa-3397', 'ifta-fatwa-5075',
+    'ifta-fatwa-820', 'ifta-fatwa-4001', 'ifta-fatwa-5018'],
   prohibited: ['aaoifi-ss21', 'iifa-63', 'iifa-84', 'iifa-178', 'ifta-fatwa-5075', 'ifta-fatwa-820', 'ifta-fatwa-4001', 'ifta-fatwa-5018'],
   zakat: ['aaoifi-ss35', 'iifa-28', 'iifa-121', 'ifta-fatwa-8767'],
   purify: ['aaoifi-ss21'],
@@ -205,12 +271,42 @@ async function learnGuideFlow({ page, h, assert }) {
     // every standard, resolution or fatwa number in the line is one of the linked sources (5 = SS 21's 5% income limit)
     const allowed = new Set([...sources.flatMap((s) => nums(s.number)), 5]);
     assert.deepEqual(nums(line).filter((n) => !allowed.has(n)), [], `${id}: unverified number in "${line}"`);
+    // and every source it links is named in it by its number
+    const named = new Set(nums(line));
+    assert.deepEqual(sources.filter((s) => !named.has(nums(s.number)[0])).map((s) => s.id), [], `${id}: links a source the line does not name ("${line}")`);
     total += links.length;
   }
   const debtsLine = await page.locator('#learn-debts .learn-source').innerText();
   assert.deepEqual(findUnverifiedTerms(debtsLine).map(String), [], 'debts: no body named (only the verse and Mizan rules)');
   assert.deepEqual(nums(debtsLine), [282], 'debts: Al-Baqarah 282 only');
   assert.equal(await page.locator('main a[href]').count(), total, 'the only links are the source links');
+  // Every source an asset card's conditions or a prohibited item cites is named (and linked) in its section's line.
+  const { ASSET_CLASSES, PROHIBITED_INSTRUMENTS } = await esm('src/core/constants.js');
+  const cited = (lists) => [...new Set(lists.flat(2))];
+  const investCited = cited(Object.values(ASSET_CLASSES).filter((a) => a.status === 'compliant').map((a) => a.conditionSourceIds));
+  assert.deepEqual(investCited.filter((id) => !LEARN_REFS.invest.includes(id)), [], 'invest: a condition cites a source the line does not name');
+  const prohibitedCited = cited(PROHIBITED_INSTRUMENTS.map((x) => x.sourceIds));
+  assert.deepEqual(prohibitedCited.filter((id) => !LEARN_REFS.prohibited.includes(id)), [], 'prohibited: an item cites a source the line does not name');
+
+  // Outline: h1 (the page) > h2 (each section, inside its summary) > h3 (subheadings, cards); no level is skipped.
+  const outline = await page.evaluate(() => Array.from(document.querySelectorAll('main h1, main h2, main h3, main h4, main h5, main h6')).map((x) => Number(x.tagName[1])));
+  assert.equal(outline[0], 1, `the page title comes first (${outline.join(',')})`);
+  outline.forEach((lvl, i) => { if (i) assert.ok(lvl <= outline[i - 1] + 1, `heading level ${lvl} right after level ${outline[i - 1]} (${outline.join(',')})`); });
+  const titles = await page.locator('main details.learn-section > summary').evaluateAll((els) => els.map((s) => (s.querySelector(':scope > h2') || {}).textContent || ''));
+  assert.ok(titles.length >= 8 && titles.every((t) => t.trim()), `every section's summary holds its h2 (${titles.join(' | ')})`);
+
+  // The copy fixed in review: the nisab basis (the demo counts on silver), the hawl conditional, bank interest as
+  // Mizan's choice, purification that is not alms, and no English word.
+  const zakatText = await page.locator('#learn-zakat').innerText();
+  assert.ok(zakatText.includes('على نصاب الفضة حسب اختيارك') && zakatText.includes('595 جرام فضة)'), `nisab basis wording (${zakatText.slice(0, 400)})`);
+  assert.ok(zakatText.includes('يفضل الحول شغّال') && !/بـ(الفضة|الذهب)|جرام الفضة\)|وفضل الحول/.test(zakatText), 'no broken phrases in the zakat section');
+  const purify = await page.locator('#learn-purify').innerText();
+  assert.ok(purify.includes('ميزان بيعامل الفائدة الثابتة') && purify.includes('خلاف معروف بين العلماء المعاصرين') && purify.includes('اختيار ميزان'), 'bank interest as riba is labelled as Mizan\'s choice');
+  assert.ok(!purify.includes('هي ربا، وليست دخلًا'), 'no unlabelled ruling on bank interest');
+  const currencies = await page.locator('#learn-currencies').innerText();
+  assert.ok(currencies.includes('بنية التخلص مش بنية الصدقة') && !currencies.includes('تتصدق'), 'purifying in another currency is not alms');
+  assert.deepEqual(currencies.match(/[A-Za-z]+/g) || [], [], 'the currencies section shows no English');
+  assert.ok(currencies.includes('عقود الصرف الآجلة'), 'forward contracts named in Arabic');
 
   const shares = await page.locator('#learn-zakat li', { hasText: 'الأسهم والصناديق' }).innerText();
   assert.ok(shares.includes('28 (4/3)') && shares.includes('121 (13/3)'), `zakat on shares: the Academy numbers resolutions 28 (4/3) and 121 (13/3) (${shares})`);
@@ -308,6 +404,7 @@ module.exports = {
   async run(ctx) {
     await freshEgpFlow(ctx);
     await skipFlow(ctx);
+    await pastHawlFlow(ctx);
     await demoFlow(ctx);
     await learnGuideFlow(ctx);
     await claudeFlow(ctx);
