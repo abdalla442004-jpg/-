@@ -5196,6 +5196,8 @@ const BUCKETS = {
  * CBE deposit rate 20%, urban inflation ~12.7%, Islamic money-market funds ~17%,
  * Islamic certificates ~13.5-18.5%. Profit-sharing returns are expected, never guaranteed.
  * foreign_currency is 0: it earns nothing of its own (its desc says so); a move in the exchange rate is not a return.
+ * fixedReturn: the class has no return of its own, so its expectedReturn is not a setting: expectedReturnFor ignores a
+ *   value saved in settings.expectedReturns (copies before 0 saved the old default, 6) and settings shows no input.
  * zakatablePct: default share of the value subject to zakat.
  * conditionClaimIds / conditionSourceIds: aligned with `conditions`, the verified claims behind each condition and
  * the sources they point to ([] for a condition that names no outside body); filled in for every class below.
@@ -5341,7 +5343,7 @@ const ASSET_CLASSES = {
   },
   foreign_currency: {
     label: 'عملة أجنبية', short: 'عملة أجنبية', icon: '💱', color: '#22c55e',
-    risk: 3, liquidity: 'instant', unit: 'usd', expectedReturn: 0, zakatablePct: 100,
+    risk: 3, liquidity: 'instant', unit: 'usd', expectedReturn: 0, fixedReturn: true, zakatablePct: 100,
     contract: 'صرف', status: 'compliant',
     desc: 'الاحتفاظ بالدولار أو غيره للتحوط من انخفاض الجنيه. لا عائد ذاتي لها.',
     conditions: [
@@ -5522,7 +5524,12 @@ for (const item of PROHIBITED_INSTRUMENTS) {
   item.sourceIds = Object.freeze(sourceIdsForClaims(item.claimIds));
 }
 
-const SHARIA_DISCLAIMER = 'ميزان أداة تنظيم وحساب، وليس جهة فتوى. يأخذ بالرأي الأحوط، ويستند في مواضع محددة إلى المعايير الشرعية لأيوفي (17 و21 و35) وقرارات مجمع الفقه الإسلامي الدولي (28 و63 و84 و121 و178)، ويذكر رأي دار الإفتاء المصرية حين يختلف. راجع عالمًا تثق فيه في حالتك الخاصة.';
+/**
+ * Ranks no view: Mizan's defaults are not all the cautious choices (jewelry exempt, the gold nisab, debts deducted,
+ * capital gains not purified), and no verified page ranks the views, so it says what Mizan rests on and that the rest
+ * follows its stated rules and the user's choices in settings.
+ */
+const SHARIA_DISCLAIMER = 'ميزان أداة تنظيم وحساب، وليس جهة فتوى. يستند في مواضع محددة إلى المعايير الشرعية لأيوفي (17 و21 و35) وقرارات مجمع الفقه الإسلامي الدولي (28 و63 و84 و121 و178)، ويذكر رأي دار الإفتاء المصرية حين يختلف، وفي باقي المسائل يتبع قواعده المعلنة واختياراتك في الإعدادات. راجع عالمًا تثق فيه في حالتك الخاصة.';
 
 const EGYPT_IFTA_NOTE = 'ملاحظة: في فوائد البنوك وشهاداتها خلاف معروف بين العلماء المعاصرين، وميزان لا يقترح أي عائد ثابت محدد مسبقًا، ويقترح البدائل الإسلامية دائمًا. ولدار الإفتاء المصرية رأي يخالف اختيار ميزان في مسائل أخرى، منها عقد تمويل الشراء بالهامش الوارد في فتواها 5075 وبيع المشغولات الذهبية بالتقسيط، ويذكره ميزان في موضعه. اسأل عالمًا تثق فيه في حالتك.';
 
@@ -7790,6 +7797,18 @@ function budgetSet(state, action, env) {
   return withMeta(state, { budgets }, env);
 }
 
+/**
+ * Sets several budgets of one month in one change ({ month, amounts: { categoryId: minor|null } }, each entry validated
+ * as by budget/set; one bad entry refuses them all), so a single undo step takes them all back (the budget suggestion).
+ */
+function budgetSetMany(state, action, env) {
+  const entries = isObj(action.amounts) ? Object.entries(action.amounts) : [];
+  if (!entries.length) fail('مفيش مبالغ ميزانية نسجّلها', 'amounts');
+  let next = state;
+  for (const [categoryId, amount] of entries) next = budgetSet(next, { month: action.month, categoryId, amount }, env);
+  return next;
+}
+
 function budgetCopy(state, action, env) {
   checkBudgetMonth(action.from, 'from');
   checkBudgetMonth(action.to, 'to');
@@ -8329,6 +8348,7 @@ const HANDLERS = {
   'holding/delete': holdingDelete,
   'holding/setPrice': holdingSetPrice,
   'budget/set': budgetSet,
+  'budget/setMany': budgetSetMany,
   'budget/copy': budgetCopy,
   'recurring/add': recurringAdd,
   'recurring/update': recurringUpdate,
@@ -8392,6 +8412,8 @@ const MSG_SAVE = 'تعذّر حفظ البيانات. تعديلاتك لسه م
 const MSG_REPAIRED = 'لقينا قيم مش منطقية في بياناتك (زي سعر أو ميزانية أكبر من الحد) وشلناها. باقي بياناتك زي ما هي، ونسخة من البيانات الأصلية محفوظة في النسخ الاحتياطية.';
 const MSG_UNVERIFIED = 'تعذّر التأكد من آخر نسخة محفوظة، فمحفظناش دلوقتي عشان منكتبش فوق تعديلات تانية. هنحاول تاني.';
 const MSG_REVOKED = 'صلاحية حفظ بياناتك اتسحبت أو انتهت، فالتطبيق بيشتغل للقراءة بس. تعديلاتك لسه قدامك لحد ما الصلاحية ترجع.';
+/** An import, restore, demo or reset refused because the stored data was never read (a failed load). */
+const MSG_UNREAD = 'بياناتك المحفوظة لسه متقرتش، فمش هنكتب فوقها. دوس «إعادة المحاولة» اللي فوق الصفحة الأول.';
 
 /** Arabic count: 1 -> one, 2 -> two (stands alone), 3-10 -> "n few", 11+ -> "n many". */
 function countPhrase(n, [one, two, few, many], digits) {
@@ -8447,8 +8469,13 @@ function createStore({
   let saveError = null;
   let loadError = null;
   // While set, nothing is ever written to storage (the slot may hold data we could not read).
-  // dispatch() does NOT clear it; only an explicit import/reset, startFresh() or a successful reload() does.
+  // dispatch() does NOT clear it; only an explicit import/reset (refused after a failed load, see loadFailed),
+  // startFresh() or a successful reload() does.
   let readOnlyReason = null;
+  // The load failed (not corrupt data): the slot holds data that was never read and of which no copy was kept, so not
+  // even an import or reset may take it over (their safety backup would hold the empty fallback page). Only a
+  // successful reload() or startFresh() clears it.
+  let loadFailed = false;
   let stale = false; // another tab saved newer data: writing would silently overwrite it
   let maintenanceWarning = null;
   let guards = []; // pending safety backups that must succeed before a destructive result is persisted
@@ -8471,7 +8498,7 @@ function createStore({
     else if (savedVersion !== version) kind = 'dirty';
     else kind = 'saved';
     return {
-      kind, saving, lastSavedAt, error, readOnly: readOnlyReason !== null, stale,
+      kind, saving, lastSavedAt, error, readOnly: readOnlyReason !== null, loadFailed, stale,
       warning: maintenanceWarning || notice, autoPost,
     };
   }
@@ -8627,8 +8654,10 @@ function createStore({
 
   function dispatch(action) {
     if (stale) throw new ValidationError(MSG_STALE, 'stale');
-    const next = reduce(state, action, snapshotEnv());
     const reason = action && BACKUP_BEFORE[action.type];
+    // never over data that was not read: the safety backup taken first would hold the empty page, not the user's data
+    if (reason && loadFailed) throw new ValidationError(MSG_UNREAD, 'readOnly');
+    const next = reduce(state, action, snapshotEnv());
     if (reason) {
       startGuard(state, reason);
       // an explicit import or reset is the user taking over the storage slot
@@ -8694,6 +8723,7 @@ function createStore({
         await preserveCorrupt(e.rawJson, null);
         return holdEmpty(MSG_CORRUPT);
       }
+      loadFailed = true;
       return holdEmpty(MSG_LOAD);
     }
     if (storage.degraded) { // IndexedDB could not be opened: what we see here is not the real data
@@ -8867,6 +8897,7 @@ function createStore({
     if (!readOnlyReason) return false;
     readOnlyReason = null;
     loadError = null;
+    loadFailed = false;
     version += 1;
     scheduleSave();
     emitStatus();
@@ -8894,6 +8925,7 @@ function createStore({
         if (result.fixes.length) notice = MSG_REPAIRED;
         readOnlyReason = null;
         loadError = null;
+        loadFailed = false;
         state = loaded;
         version += 1;
         savedVersion = version;
@@ -8937,7 +8969,7 @@ function createStore({
     storage,
   };
 }
-return { AUTO_POST_WINDOW_DAYS, createStore };
+return { AUTO_POST_WINDOW_DAYS, MSG_UNREAD, createStore };
 })();
 // ---- src/ui/components/startupNotices.js
 __m["src/ui/components/startupNotices.js"] = (function () {
@@ -10126,7 +10158,7 @@ const NOTE = {
   realEstate: 'عقار للسكن أو للإيجار (لم تشتره بنية التجارة): لا زكاة في قيمته، والزكاة في الإيجار المدخر فقط وهو محسوب ضمن أرصدة حساباتك. أما لو اشتريته بنية إعادة بيعه والربح منه فهو من عروض التجارة: اجعل نسبة الزكاة 100% حتى لو لم تعرضه للبيع بعد.',
   realEstateForSale: 'عقار اشتريته بنية التجارة (لإعادة بيعه والربح منه) فهو من عروض التجارة: يُزكّى بقيمته السوقية كل حول عند جمهور الفقهاء، وعند المالكية من يشتري وينتظر ارتفاع السعر يزكّيه عند بيعه عن سنة واحدة.',
   business: 'حصة في مشروع: الزكاة على نصيبك من أمواله الزكوية فقط (النقد والبضاعة بسعر السوق والديون المرجوة، ناقص ديونه المستحقة قريبًا)، ولا زكاة في المعدات والمباني والأثاث والسيارات. حدّد نسبة الزكاة بنسبة هذه الأموال من قيمة حصتك، ولو المشروع بيخرج الزكاة عن الشركاء فاجعلها 0%.',
-  shares: 'أسهم أو صندوق: لو اشتريتها للمتاجرة (لتبيعها قريبًا) فالزكاة على قيمتها السوقية كاملة. ولو للاقتناء طويل الأجل ففيها رأيان: معيار أيوفي للزكاة (35) وقرار مجمع الفقه الإسلامي الدولي 121 (13/3) يوجبان الزكاة على ما يقابل أسهمك من الأموال الزكوية للشركة (النقد والبضاعة والديون المرجوة)، فإن لم تكن لها أموال زكوية فالزكاة في الريع فقط. وترى دار الإفتاء المصرية (فتوى 8767) أن الأسهم غير التجارية لا زكاة في أصلها، وإنما الزكاة ربع العشر في ربحها إذا بلغ النصاب وحال عليه الحول من يوم قبضه. عدّل النسبة حسب الرأي الذي تتبعه (على رأي دار الإفتاء اجعلها 0%، والأرباح التي قبضتها تُزكّى مع أموالك)، و100% هنا احتياط من ميزان. ولو الشركة أو الصندوق يُخرج الزكاة عنك (قرار المجمع 28 (4/3)) فاجعلها 0% حتى لا تُزكّي مرتين.',
+  shares: 'أسهم أو صندوق: لو اشتريتها للمتاجرة (لتبيعها قريبًا) فالزكاة على قيمتها السوقية كاملة. ولو للاقتناء طويل الأجل ففيها رأيان: معيار أيوفي للزكاة (35) وقرار مجمع الفقه الإسلامي الدولي 121 (13/3) يوجبان الزكاة على ما يقابل أسهمك من الأموال الزكوية للشركة (النقد والبضاعة والديون المرجوة)، فإن لم تكن لها أموال زكوية فالزكاة في الريع فقط. وترى دار الإفتاء المصرية (فتوى 8767) أن أسهم الشركة غير التجارية (الخدمية والإنتاجية والصناعية) التي لم تشترها للتجارة لا زكاة في أصلها، وإنما الزكاة ربع العشر في ربحها إذا بلغ النصاب وحال عليه الحول من يوم قبضه، أما أسهم الشركة التجارية فتُزكّى زكاة عروض التجارة بقيمتها السوقية. عدّل النسبة حسب الرأي الذي تتبعه (على رأي دار الإفتاء اجعلها 0% في أسهم الشركة غير التجارية، والأرباح التي قبضتها تُزكّى مع أموالك)، و100% هنا احتياط من ميزان. ولو الشركة أو الصندوق يُخرج الزكاة عنك (قرار المجمع 28 (4/3)) فاجعلها 0% حتى لا تُزكّي مرتين.',
   zeroPct: 'نسبة الزكاة المحددة لهذا الاستثمار 0%، فلا يدخل في وعاء الزكاة. راجع النسبة لو تغيّر الغرض منه.',
   partialPct: 'يُحسب جزء من القيمة فقط حسب نسبة الأصول الزكوية التي حددتها لهذا الاستثمار.',
   noPrice: 'لا يوجد سعر حالي لهذا الاستثمار، فحسبنا قيمته بتكلفة الشراء. حدّث السعر لتكون الحسبة أدق.',
@@ -10140,8 +10172,9 @@ const NOTE = {
 
 /**
  * The registry claims behind NOTE.shares (SPEC §11): AAOIFI SS 35 and IIFA 121 (13/3) (zakat on the shares' part of
- * the company's zakatable assets), Dar al-Ifta fatwa 8767 (shares not held for trade: zakat on the profit only) and
- * IIFA 28 (4/3) (the company may pay it on the shareholders' behalf). Stock and equity-fund items carry them.
+ * the company's zakatable assets), Dar al-Ifta fatwa 8767 (shares of a non-commercial company not bought for trade:
+ * zakat on the profit only; a commercial company's shares: at market value) and IIFA 28 (4/3) (the company may pay it
+ * on the shareholders' behalf). Stock and equity-fund items carry them.
  */
 const ZAKAT_SHARES_CLAIMS = Object.freeze([
   'sharia:aaoifi-ss35-zakah-shares-funds',
@@ -11220,13 +11253,17 @@ function targetAllocation(settings) {
   return normalizeAllocation(RISK_PROFILES[key].allocation) || {};
 }
 
-/** Expected annual return (%): holding override, else the settings value, else the class default. */
+/**
+ * Expected annual return (%): holding override, else the settings value, else the class default. A class with
+ * fixedReturn (foreign currency: no return of its own) always has its class default; a settings value is ignored
+ * (older copies saved 6 for it, and migrate keeps saved values).
+ */
 function expectedReturnFor(assetClass, settings, holding) {
   if (holding && isNum(holding.expectedReturnPct)) return holding.expectedReturnPct;
-  const fromSettings = settings?.expectedReturns && own(settings.expectedReturns, assetClass)
+  const cls = own(ASSET_CLASSES, assetClass) ? ASSET_CLASSES[assetClass] : null;
+  const fromSettings = !cls?.fixedReturn && settings?.expectedReturns && own(settings.expectedReturns, assetClass)
     ? settings.expectedReturns[assetClass] : undefined;
   if (isNum(fromSettings)) return fromSettings;
-  const cls = own(ASSET_CLASSES, assetClass) ? ASSET_CLASSES[assetClass] : null;
   return cls && isNum(cls.expectedReturn) ? cls.expectedReturn : 0;
 }
 
@@ -11657,7 +11694,7 @@ __m["src/domain/liquidity.js"] = (function () {
 // account in the base currency the conversions are identities and every figure is unchanged.
 const { ACCOUNT_TYPES, DEFAULT_SETTINGS, RECURRING_FREQUENCIES, TX_TYPES } = __m["src/core/constants.js"];
 const { CURRENCY_CODES, isCurrencyCode } = __m["src/core/currencies.js"];
-const { baseCurrency, convert, itemCurrency, toBase } = __m["src/core/fx.js"];
+const { baseCurrency, convert, currenciesInUse, itemCurrency, toBase } = __m["src/core/fx.js"];
 const { percentOf, roundMinor } = __m["src/core/money.js"];
 const { addDays, addMonths, diffDays, formatHijri, isValidISO, monthStart } = __m["src/core/dates.js"];
 const { accountBalances, accountCurrencies, activeGoalIds, averageMonthlyExpenses, holdingPositions, resolveAccountBucket, resolveHoldingBucket } = __m["src/domain/ledger.js"];
@@ -12030,6 +12067,26 @@ function holdingRow(ctx, holding, position) {
   return { holding, value: position.value, currency, valueBase };
 }
 
+/**
+ * The emergency fund's rounding allowance (SPEC §6.9): money in another currency is valued at a rate and moves in
+ * whole halalas (or piasters), so a fund filled from a riyal account can end a few piasters short of its target
+ * (2,697.84 ر.س is 37,499.98 ج.م at 13.90). amount = the base value at asOf of one minor unit of the costliest other
+ * currency in use (floored, at least 1); currency = the one whose minor unit bounds it (the base when the other
+ * currency's minor unit is worth less than the base's). { amount: 0, currency: null } with one currency in use, where
+ * every amount is exact.
+ */
+function roundingAllowance(ctx) {
+  let amount = 0;
+  let currency = null;
+  for (const code of currenciesInUse(ctx.state)) {
+    if (code === ctx.base) continue;
+    const perUnit = convert(100, code, ctx.base, ctx.settings, ctx.asOf) / 100; // base minor units in one minor unit
+    const t = Math.max(1, Math.floor(perUnit));
+    if (Number.isFinite(t) && t > amount) { amount = t; currency = perUnit >= 1 ? code : ctx.base; }
+  }
+  return { amount, currency };
+}
+
 function emergencyFund(ctx, accounts, balances, avg) {
   const accountList = accountRows(ctx, accounts, 'emergency', balances);
   const positions = holdingPositions(ctx.state, ctx.asOf);
@@ -12039,7 +12096,11 @@ function emergencyFund(ctx, accounts, balances, avg) {
   const current = positiveBase(accountList) + holdings.reduce((s, x) => s + positive(x.valueBase), 0);
   const targetMonths = settingNumber(ctx.settings, 'emergencyMonths');
   const target = roundMinor(avg * targetMonths);
-  const gap = Math.max(0, target - current);
+  const shortBy = Math.max(0, target - current);
+  // a shortfall within the rounding allowance is currency rounding, not money still to put aside: the fund is complete
+  const allowance = shortBy > 0 && current > 0 && target > 0 ? roundingAllowance(ctx) : { amount: 0, currency: null };
+  const residue = shortBy > 0 && shortBy <= allowance.amount ? shortBy : 0;
+  const gap = shortBy - residue;
   let status = 'building';
   if (current <= 0) status = 'none';
   else if (gap === 0 && target > 0) status = 'complete';
@@ -12049,6 +12110,8 @@ function emergencyFund(ctx, accounts, balances, avg) {
     current,
     target,
     gap,
+    residue,
+    residueCurrency: residue > 0 ? allowance.currency : null,
     targetMonths,
     coverageMonths: avg > 0 ? current / avg : 0,
     status,
@@ -12061,7 +12124,9 @@ function emergencyFund(ctx, accounts, balances, avg) {
  *   target = max(minTarget, avg x cycleFraction x (1 + buffer)), minTarget = avg x minOperatingPct.
  * - obligations: see computeObligations (negative account balances (overdraft, card) due now, debts, zakat,
  *   recurring outflows outside the average, unpaid purification).
- * - emergency: 'emergency' bucket accounts (non-archived) and held holdings; target = avg x months.
+ * - emergency: 'emergency' bucket accounts (non-archived) and held holdings; target = avg x months;
+ *   gap = target - current (>= 0), except that a shortfall within the rounding allowance (one minor unit of another
+ *   currency in use, valued at asOf) is reported as residue (with residueCurrency) and the fund counts as complete.
  * - idle = available - target - obligations (>= 0; always 0 while the average is unknown);
  *   deficit = target + obligations - available (>= 0).
  * - totals.liquid = operating available + emergency fund; earningLiquid = savings-type accounts and
@@ -14588,7 +14653,13 @@ function openInvestTxForm(ctx, { holdingId, type = 'buy', tx, prefill = {}, onSa
       if (moneyUnit && v.amount) info.appendChild(h('p.inv-info-line', `الكمية = المبلغ بـ${CURRENCIES[cur].short} (${fmtQty(v.amount / 100)})`));
     } else if (kind === 'sell') {
       const pos = positionAt(v.date);
-      if (pos) info.appendChild(h('p.inv-info-line.muted', `اللي عندك دلوقتي: ${fmtQty(pos.quantity, uLabel)} (متوسط التكلفة ${money(Math.round(pos.costBasis), { currency: cur })} إجمالًا)`));
+      if (pos) {
+        // the holding sheet's two figures: the total cost, and the average cost per unit (as there, not for a holding
+        // counted in money, and only while something is held)
+        const total = `التكلفة الإجمالية ${money(Math.round(pos.costBasis), { currency: cur })}`;
+        const perUnit = !moneyUnit && pos.quantity > 0 ? `، ومتوسط التكلفة للوحدة ${money(Math.round(pos.avgCost), { currency: cur })}` : '';
+        info.appendChild(h('p.inv-info-line.muted', `اللي عندك دلوقتي: ${fmtQty(pos.quantity, uLabel)} (${total}${perUnit})`));
+      }
       const q = derivedQty(v);
       if (pos && v.amount && q && q > 0 && q <= pos.quantity + 1e-6) {
         const costPortion = q >= pos.quantity - 1e-9 ? pos.costBasis : roundMinor((pos.costBasis * q) / pos.quantity);
@@ -18243,6 +18314,7 @@ const { isCurrencyCode, CURRENCIES } = __m["src/core/currencies.js"];
 const { sourcesFor, sourceIdsForClaims } = __m["src/core/sources.js"];
 const { isValidISO } = __m["src/core/dates.js"];
 const { ZAKAT_SHARES_CLAIMS } = __m["src/domain/zakat.js"];
+const { expectedReturnFor } = __m["src/domain/portfolio.js"];
 const { formModal, applyError, setSelectOptions, isMoneyUnit, currencyOf, unitLabel, openMetalPricesForm } = __m["src/ui/forms/investTxForm.js"];
 
 const RISK_LABELS = { 1: 'مخاطرة منخفضة جدًا', 2: 'مخاطرة منخفضة', 3: 'مخاطرة متوسطة', 4: 'مخاطرة مرتفعة', 5: 'مخاطرة مرتفعة جدًا' };
@@ -18256,11 +18328,12 @@ const SHORT_RISKY = 2; // emergency money should stay at this risk level or lowe
 
 /**
  * What a class card says about its return (also the investments screen's starters): foreign currency has none of its
- * own, it is a hedge against the base currency falling; a compliant class its expected return; else nothing (null).
+ * own, it is a hedge against the base currency falling; a compliant class the expected return the app uses for it
+ * (the user's setting, else the class default); else nothing (null).
  */
-function classReturnNote(key, c, base) {
+function classReturnNote(key, c, base, settings) {
   if (key === 'foreign_currency') return `مفيش عائد: ده تحوّط من نزول ال${(CURRENCIES[base] || CURRENCIES.EGP).short}، مش استثمار`;
-  return c.status === 'compliant' ? `عائد متوقع ~${pct(c.expectedReturn, 0)}` : null;
+  return c.status === 'compliant' ? `عائد متوقع ~${pct(expectedReturnFor(key, settings), 0)}` : null;
 }
 
 /** Compact links to the verified sources of a condition or a prohibited item (null when it names no outside body). */
@@ -18287,7 +18360,7 @@ function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
   const cardEls = new Map();
   const picker = h('div.hf-picker', { role: 'radiogroup', attrs: { 'aria-label': 'نوع الاستثمار' } });
   for (const [key, c] of Object.entries(ASSET_CLASSES)) {
-    const ret = classReturnNote(key, c, base);
+    const ret = classReturnNote(key, c, base, state0.settings);
     const el = h('button.hf-class', {
       type: 'button', role: 'radio', dataset: { value: key }, style: { '--hf-color': c.color },
       onClick: () => choose(key),
@@ -18485,9 +18558,8 @@ function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
   }
 
   function expectedPlaceholder() {
-    const c = cls();
-    const custom = ctx.store.getState().settings.expectedReturns && ctx.store.getState().settings.expectedReturns[assetClass];
-    const def = Number.isFinite(custom) ? custom : c.expectedReturn;
+    // the default the domain uses when the field is left empty (a fixed 0 for foreign currency, whatever is saved)
+    const def = expectedReturnFor(ASSET_CLASSES[assetClass] ? assetClass : 'other', ctx.store.getState().settings);
     returnCtl.placeholder = `${def}`;
     fReturn.querySelector('.field-hint').textContent = `سيبه فاضي ونستخدم المتوقع الافتراضي (${pct(def, 0)}). العائد دايمًا "متوقع" وغير مضمون.`;
   }
@@ -18572,8 +18644,10 @@ function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
     setLabelText(fZakat, assetClass === 'business' ? 'نسبة الأموال الزكوية من قيمة حصتك %' : 'نسبة الزكاة %');
     const shares = assetClass === 'stock' || assetClass === 'equity_fund';
     const hint = shares
-      // the two views on shares held long term, with their verified sources; 100% is Mizan's precaution
-      ? `لو شايل الأسهم أو الصندوق للاقتناء طويل الأجل ففي زكاتها رأيين: على نصيبك من الأصول الزكوية للشركة (اسأل الشركة أو الصندوق عن النسبة)، أو في الربح بس (وساعتها خليها ${pct(0, 0)}). لو مش متأكد سيبها ${pct(100, 0)}، ودي احتياط من ميزان.`
+      // the two views on shares held long term, with their verified sources; profit only applies under each view's own
+      // condition (a non-commercial company in fatwa 8767, no zakatable assets in SS 35 and IIFA 121); 100% is
+      // Mizan's precaution
+      ? `لو شايل الأسهم أو الصندوق للاقتناء طويل الأجل ففي زكاتها رأيين: على نصيبك من الأصول الزكوية للشركة (اسأل الشركة أو الصندوق عن النسبة)، أو في الربح بس لو الشركة مش تجارية أو ما عندهاش أصول زكوية (وساعتها خليها ${pct(0, 0)}). لو مش متأكد سيبها ${pct(100, 0)}، ودي احتياط من ميزان.`
       : assetClass === 'real_estate' ? `السكن أو الإيجار: لا زكاة في قيمة العقار، والزكاة في الإيجار اللي وفّرته بس (${pct(0, 0)}). العقار اللي اشتريته بنية التجارة بيتزكّى بقيمته السوقية (${pct(100, 0)}) حتى لو لسه ما عرضتهوش للبيع. تقدر تعدّل النسبة.`
         : assetClass === 'business' ? `لازم تكتب النسبة: بس الأموال الزكوية في المشروع هي اللي بتتحسب (النقد والديون المرجوة والبضاعة)، من غير المعدات والمباني والأثاث والسيارات. لو المشروع بيخرج الزكاة عنك اكتب ${digitize('0')}.`
           : 'النسبة اللي بتدخل في وعاء الزكاة من قيمة الاستثمار.';
@@ -18715,7 +18789,6 @@ const { sourceLinks } = __m["src/ui/components/sourceLinks.js"];
 const { money, pct, num, relative, digitize } = __m["src/ui/format.js"];
 const { ASSET_CLASSES, DEFAULT_SETTINGS, SHARIA_DISCLAIMER } = __m["src/core/constants.js"];
 const { CURRENCIES, isCurrencyCode } = __m["src/core/currencies.js"];
-const { convert, currenciesInUse } = __m["src/core/fx.js"];
 const { sourcesFor } = __m["src/core/sources.js"];
 const { resolveHoldingBucket, activeGoalIds } = __m["src/domain/ledger.js"];
 const { buildAllocationPlan } = __m["src/domain/allocation.js"];
@@ -18807,29 +18880,19 @@ function monthsText(settings, months) {
   return Number.isInteger(n) && n >= 1 ? investText(settings).months(n) : `${num(n, 1)} شهر`;
 }
 
+/** Days as Arabic counts them (SPEC §6.12): "يوم واحد", "يومين", "3 أيام", "11 يوم", the forms budget and insights use. */
+const DAY_FORMS = ['يوم واحد', 'يومين', 'أيام', 'يوم'];
+
 /**
- * The emergency fund as the plan and the dashboard show it. Money in another currency is valued at a rate and moves
- * in whole halalas (or piasters), so a fund filled from a riyal account can end a few piasters short of its target
- * (2,697.84 ر.س is 37,499.98 ج.م at 13.90): with more than one currency in use, a gap of at most one minor unit of a
- * currency in use (valued in the base currency) is that rounding, not money still to put aside, and the fund counts
- * as complete. With one currency every amount is exact and nothing is snapped.
- * -> { status, gap, residue (the gap left out, 0 when none), minorName (of the currency behind the tolerance) }
+ * The emergency fund as the plan and the dashboard show it. The domain counts a fund short only by currency rounding
+ * as complete and reports that shortfall as residue (liquidity.emergency, SPEC §6.9), so readiness, advice and
+ * insights agree with what is shown here; this adds the name of the minor unit behind the residue.
+ * -> { status, gap, residue (the shortfall left out, 0 when none), minorName ('' when no residue) }
  */
 function emergencyShown(ctx, em) {
-  const { state } = ctx;
-  const base = baseOf(ctx);
-  let tolerance = 0;
-  let minorName = '';
-  for (const code of currenciesInUse(state)) {
-    if (code === base || !CURRENCIES[code]) continue;
-    const perUnit = convert(100, code, base, state.settings, ctx.today) / 100; // base minor units in one minor unit of code
-    const t = Math.max(1, Math.floor(perUnit));
-    if (Number.isFinite(t) && t > tolerance) { tolerance = t; minorName = CURRENCIES[code].minorName; }
-  }
-  if (em.status === 'building' && em.target > 0 && em.gap > 0 && em.gap <= tolerance) {
-    return { status: 'complete', gap: 0, residue: em.gap, minorName };
-  }
-  return { status: em.status, gap: em.gap, residue: 0, minorName };
+  const residue = em.residue > 0 ? em.residue : 0;
+  const minorName = residue > 0 ? CURRENCIES[em.residueCurrency]?.minorName || '' : '';
+  return { status: em.status, gap: em.gap, residue, minorName };
 }
 
 function stepLabel(a) {
@@ -18919,7 +18982,7 @@ function liquidityPicture(ctx, liq) {
   // 2. operating target
   let targetHint;
   if (liq.needsEstimate) targetHint = 'لسه مش عارفين متوسط مصاريفك، فمش قادرين نحدد المبلغ ده بدقة.';
-  else if (hasPayday) targetHint = `فاضل ${digitize(String(op.daysToPayday))} ${op.daysToPayday >= 3 && op.daysToPayday <= 10 ? 'أيام' : 'يوم'} على القبض (يوم ${digitize(String(payday))} من الشهر)، فبنسيب لك مصاريف الفترة دي بس سائلة، مش شهر كامل.`;
+  else if (hasPayday) targetHint = `فاضل ${investText(settings).count(op.daysToPayday, DAY_FORMS)} على القبض (يوم ${digitize(String(payday))} من الشهر)، فبنسيب لك مصاريف الفترة دي بس سائلة، مش شهر كامل.`;
   else targetHint = 'ماحددتش يوم قبض، فبنسيب لك مصاريف شهر كامل سائلة علشان تطمّن.';
   const cycleLine = hasPayday
     ? `نسبة الفترة الباقية = ${digitize(String(op.daysToPayday))} يوم ÷ طول دورة القبض = ${pct(op.cycleFraction * 100, 0)}`
@@ -18957,7 +19020,7 @@ function liquidityPicture(ctx, liq) {
       eq(obl.items.flatMap((it, i) => [i ? ' + ' : '', sm(it.amountBase ?? it.amount)]), ' = ', sm(obl.total))) : null,
   }));
 
-  // 4. emergency fund (a gap left only by currency rounding counts as complete: see emergencyShown)
+  // 4. emergency fund (a shortfall left only by currency rounding is complete in the domain: see emergencyShown)
   const shown = emergencyShown(ctx, em);
   const emTone = shown.status === 'complete' ? 'success' : shown.status === 'none' ? 'danger' : 'warning';
   const emBadge = shown.status === 'complete' ? badge('مكتمل', 'success') : shown.status === 'none' ? badge('لسه مفيش', 'danger') : badge('بيتبني', 'warning');
@@ -18977,9 +19040,9 @@ function liquidityPicture(ctx, liq) {
     how: how('إزاي اتحسبت؟',
       h('p', 'هدف الصندوق = متوسط المصاريف الشهرية × عدد شهور الطوارئ اللي اخترتها.'),
       eq(sm(avg), ` × ${monthsText(settings, em.targetMonths)} = `, sm(em.target)),
-      eq('الناقص = ', sm(em.target), ' − ', sm(em.current), ' = ', sm(em.gap)),
+      eq('الناقص = ', sm(em.target), ' − ', sm(em.current), ' = ', sm(em.gap + shown.residue)),
       shown.residue > 0
-        ? h('p', `الفرق ده أقل من ${shown.minorName} واحدة بسعر الصرف، وجاي من تحويل العملة، فبنعتبر الصندوق مكتمل.`)
+        ? h('p', `الفرق ده مش أكتر من ${shown.minorName} واحدة بسعر الصرف، وجاي من تحويل العملة، فبنعتبر الصندوق مكتمل.`)
         : null),
   }));
 
@@ -19902,8 +19965,9 @@ function openHawlForm(ctx) {
       ? `ميزان بيحسب افتراضيًا بالحول الهجري (سنة قمرية، ${pct(ZAKAT_RATE_HIJRI, 1)}).`
       : `لو بتحسب بالسنة الميلادية، ميزان بيحسب الزكاة ${pct(ZAKAT_RATE_GREGORIAN, 3)} عشان السنة الميلادية أطول بحوالي ${digitize('11')} يوم.`;
     const probe = nisabInfo({ ...settings, nisabBasis: basisCtl.value });
+    // what the choice does, nothing more: no verified page says which basis is better (as in settings and onboarding)
     basisNote.textContent = basisCtl.value === 'silver'
-      ? `نصاب الفضة أقل في القيمة، فالزكاة بتجب على ناس أكتر وده أنفع للفقراء${probe.missingPrice ? '. سعر الفضة لسه مش مسجل.' : `. قيمته دلوقتي ${money(probe.value)}.`}`
+      ? `نصاب الفضة أقل في القيمة، فالزكاة بتجب على ناس أكتر${probe.missingPrice ? '. سعر الفضة لسه مش مسجل.' : `. قيمته دلوقتي ${money(probe.value)}.`}`
       : `${digitize(`نصاب الذهب ${NISAB_GOLD_GRAMS} جرام عيار 24`)}${probe.missingPrice ? '. سعر الذهب لسه مش مسجل.' : `، قيمته دلوقتي ${money(probe.value)}.`}`;
   }
 
@@ -20217,11 +20281,10 @@ function idleCard(ctx) {
 // ---------------------------------------------------------------------------------------------
 
 function insightsCard(ctx, showIdle) {
-  // The meter counts a fund short only by currency rounding as complete (emergencyShown): no "still short" hint then.
-  const em = ctx.d.liquidity?.emergency;
-  const roundedOut = !!em && emergencyShown(ctx, em).residue > 0;
+  // A fund short only by currency rounding is complete in the domain (liquidity.emergency), so it has no "still short"
+  // insight to filter out here.
   const list = (ctx.d.insights || [])
-    .filter((i) => (!showIdle || i.id !== 'idle-money') && !(roundedOut && i.id === 'emergency-fund'))
+    .filter((i) => !showIdle || i.id !== 'idle-money')
     .slice(0, MAX_INSIGHTS);
   if (!list.length) return null;
   return card({
@@ -20363,8 +20426,9 @@ function goalsCard(ctx) {
 
 /**
  * Saved (closed) hawls whose zakat is still owed, in the base currency at today's rates, one hawl counted once (as
- * computeZakat counts unpaidRecordsTotal). overdue: earlier hawls, oldest first; current: the open hawl's own record
- * when it was already closed (its zakat belongs to this hawl, not to an earlier one).
+ * computeZakat counts unpaidRecordsTotal). overdue: earlier hawls, oldest first (a hawl closed on the day it completed
+ * is among them, due that day); current: the open hawl's own record when it was already closed (its zakat belongs to
+ * this hawl, not to an earlier one).
  */
 function owedHawls(z) {
   const seen = new Set();
@@ -20383,17 +20447,26 @@ function owedHawls(z) {
   return { overdue, current, overdueTotal: safe(overdue.reduce((s, o) => s + o.remaining, 0)) };
 }
 
-/** Zakat of an earlier hawl still owed: its own row, apart from the current hawl's estimate, paying the oldest first. */
+/**
+ * Zakat of an earlier hawl still owed: its own row, apart from the current hawl's estimate, paying the oldest first.
+ * Late only once a hawl's due day has passed (due date before today, as the plan and the insights count it): the hawl
+ * closed on the day it completed is due today, not late.
+ */
 function overdueZakatRow(ctx, owed) {
   if (!owed.overdue.length || owed.overdueTotal <= 0) return null;
   const several = owed.overdue.length > 1;
   const oldest = owed.overdue.find((o) => o.key) || null;
+  const late = owed.overdue.some((o) => !o.key || o.key < ctx.today);
   const when = oldest ? `${fmtDate(oldest.key)} · ${hijri(oldest.key)}` : '';
+  const title = !late ? 'زكاة الحول اللي خلص النهارده' : several ? 'زكاة متأخرة من حولات سابقة' : 'زكاة متأخرة من حول سابق';
+  let sub = null;
+  if (!late) sub = 'حان موعدها النهارده';
+  else if (oldest) sub = several ? `أقدمها حول ${when}` : `حول ${when}`;
   return h('div.dashboard-zakat-overdue', { dataset: { hawl: oldest ? oldest.key : '' } },
     h('div.dashboard-zakat-overdue-main',
-      h('strong.dashboard-zakat-overdue-title', several ? 'زكاة متأخرة من حولات سابقة' : 'زكاة متأخرة من حول سابق'),
+      h('strong.dashboard-zakat-overdue-title', title),
       amountText(owed.overdueTotal, { tone: 'neutral' }),
-      oldest ? h('span.small', several ? `أقدمها حول ${when}` : `حول ${when}`) : null),
+      sub ? h('span.small', sub) : null),
     oldest
       ? button('ادفع', {
         variant: 'primary', size: 'sm', ariaLabel: `ادفع زكاة حول ${fmtDate(oldest.key)}`,
@@ -20402,8 +20475,16 @@ function overdueZakatRow(ctx, owed) {
       : button('افتح', { variant: 'soft', size: 'sm', onClick: () => ctx.navigate('zakat') }));
 }
 
-/** "28 يوم", "5 أيام": the day count after a number (3 to 10 take the plural). */
-const daysWord = (n) => (n >= 3 && n <= 10 ? 'أيام' : 'يوم');
+/**
+ * A day count as Arabic says it (SPEC §6.12, as the insights and the budget count): "يوم واحد" and "يومين" with no
+ * number before them, "5 أيام" (3 to 10 take the plural), "28 يوم". -> { num (digits, '' for 1 and 2), word }
+ */
+const dayCount = (n) => {
+  if (n === 1) return { num: '', word: 'يوم واحد' };
+  if (n === 2) return { num: '', word: 'يومين' };
+  return { num: digitize(String(n)), word: n >= 3 && n <= 10 ? 'أيام' : 'يوم' };
+};
+const daysText = (n) => { const c = dayCount(n); return c.num ? `${c.num} ${c.word}` : c.word; };
 
 function zakatCard(ctx) {
   const z = ctx.d.zakat;
@@ -20416,10 +20497,12 @@ function zakatCard(ctx) {
   } else {
     const due = hawl.status === 'due';
     const ago = -hawl.daysLeft;
+    // the big count is the number, or the words themselves for one and two days ("يومين على حولان الحول")
+    const left = dayCount(hawl.daysLeft);
     body.push(h('div.dashboard-zakat-days', { class: due ? 'is-due' : '' },
       due
-        ? h('strong', ago > 0 ? `حلّ ميعادها من ${digitize(String(ago))} ${daysWord(ago)}` : 'حلّ ميعاد الزكاة')
-        : [h('strong.dashboard-zakat-num', digitize(String(hawl.daysLeft))), h('span', ` ${daysWord(hawl.daysLeft)} على حولان الحول`)]),
+        ? h('strong', ago > 0 ? `حلّ ميعادها من ${daysText(ago)}` : 'حلّ ميعاد الزكاة')
+        : [h('strong.dashboard-zakat-num', left.num || left.word), h('span', left.num ? ` ${left.word} على حولان الحول` : ' على حولان الحول')]),
     h('p.muted.small', `${fmtDate(hawl.dueDate, 'long')} · ${hawl.dueDateHijri || hijri(hawl.dueDate)}`));
     // The current hawl only: an earlier hawl's zakat is in its own row above, never added into this estimate.
     if (owed.current) {
@@ -21291,8 +21374,9 @@ function emptyPortfolio(ctx) {
   const base = baseCurrency(ctx.state.settings);
   const starters = HALAL_STARTERS.map((key) => {
     const c = ASSET_CLASSES[key];
-    // the same return note as the holding form's class cards (foreign currency: a hedge with no return of its own)
-    const ret = classReturnNote(key, c, base);
+    // the same return note as the holding form's class cards (foreign currency: a hedge with no return of its own),
+    // with the user's own expected returns
+    const ret = classReturnNote(key, c, base, ctx.state.settings);
     return h('button.inv-starter', {
       type: 'button', style: colorTint(c.color), dataset: { cls: key },
       onClick: () => openHoldingForm(ctx, { prefill: { assetClass: key } }),
@@ -22674,16 +22758,15 @@ function openSuggest(ctx) {
       h('div.form-actions',
         button('طبّق الميزانية', {
           variant: 'primary', size: 'lg', onClick: () => {
-            let applied = 0;
-            for (const c of cats) {
-              const res = ctx.dispatch({ type: 'budget/set', month: 'default', categoryId: c.id, amount: suggestion[c.id] });
-              if (!res.ok) { ctx.toast(res.error, { type: 'danger' }); break; }
-              applied += 1;
-            }
-            // Right after the dispatches: takes back these `applied` steps only while nothing else changed since.
-            const undo = applied ? undoAction(ctx.store, applied) : null;
+            // One change for the whole suggestion, so one undo step takes every category back, however many there are
+            // (one dispatch per category could need more steps than the store's undo stack keeps).
+            const amounts = Object.fromEntries(cats.map((c) => [c.id, suggestion[c.id]]));
+            const res = ctx.dispatch({ type: 'budget/setMany', month: 'default', amounts });
+            // Right after the dispatch: takes it back only while nothing else changed since.
+            const undo = res.ok ? undoAction(ctx.store, 1) : null;
             close();
             if (undo) ctx.toast('الميزانية اتضبطت', { type: 'success', action: undo });
+            else ctx.toast(res.error, { type: 'danger' });
           },
         }),
         button('مش دلوقتي', { variant: 'secondary', size: 'lg', onClick: () => close() }))),
@@ -22988,13 +23071,17 @@ function methodLines(settings) {
     'بتدخل في الوعاء: كل النقدية في الحسابات، والاستثمارات بقيمتها السوقية مضروبة في نسبة الزكاة، والديون المرجو سدادها لك.',
     `الحُلي الشخصي: في زكاته خلاف معروف بين العلماء، وميزان بيمشي على اختيارك في الإعدادات (دلوقتي: ${jewelry.label}).`,
     [
-      h('span', `الأسهم والصناديق: للمتاجرة بقيمتها السوقية. وللاقتناء فيها رأيين: بنصيبك من الأصول الزكوية للشركة (أيوفي ومجمع الفقه)، أو في الربح بس (دار الإفتاء المصرية). وميزان بيبدأ بـ${pct(100, 0)} من القيمة احتياطًا، وتقدر تغيّر نسبة الزكاة في كل استثمار، و${pct(0, 0)} لو الشركة أو الصندوق بيطلّع الزكاة عنك.`),
+      // each view with its own condition (sharia:aaoifi-ss35-zakah-shares-funds, sharia:iifa-121-zakah-income-shares,
+      // sharia:ifta-8767-zakah-shares): profit only when the company has no zakatable assets, or (fatwa 8767) when it is
+      // not a commercial company; a commercial company's shares are zakated at market value
+      h('span', `الأسهم والصناديق: للمتاجرة بقيمتها السوقية. وللاقتناء فيها رأيين: بنصيبك من الأصول الزكوية للشركة، ولو ما عندهاش أصول زكوية ففي الربح بس (أيوفي ومجمع الفقه)؛ أو لو الشركة مش تجارية (خدمية أو إنتاجية أو صناعية) ففي الربح بس، وأسهم الشركة التجارية بقيمتها السوقية (دار الإفتاء المصرية). وميزان بيبدأ بـ${pct(100, 0)} من القيمة احتياطًا، وتقدر تغيّر نسبة الزكاة في كل استثمار، و${pct(0, 0)} لو الشركة أو الصندوق بيطلّع الزكاة عنك.`),
       shareSources,
     ],
     'العقار: اللي اشتريته بنية التجارة (إعادة البيع والربح) بقيمته السوقية كل حول حتى لو لسه ما عرضتهوش للبيع. وللسكن أو الإيجار لا زكاة في قيمته، والزكاة في الإيجار اللي وفّرته بس.',
     digitize('الديون اللي عليك وتستحق خلال 12 شهر بتتخصم من الوعاء (حسب إعدادك)، ومعاها الأرصدة بالسالب وزكاة الحولات السابقة اللي لسه ما اتدفعتش (لو خصم الديون شغّال).'),
     'فلوس التطهير (فوائد ربوية وأرباح غير مشروعة) لسه ما اتخلصتش منها: مش ملكك فمفيهاش زكاة، وبتتخصم من الوعاء دايمًا، ولازم تخرجها كاملة في وجوه الخير.',
-    'النصاب بيتفحص في يوم تمام الحول: لو الصافي أقل منه مفيش زكاة عن الحول ده، والحول بينتهي لحد ما أموالك توصل للنصاب تاني.',
+    // a hawl that ends below the nisab lapses; a new one starts when the wealth reaches it again (SPEC §11)
+    'النصاب بيتفحص في يوم تمام الحول: لو الصافي أقل منه مفيش زكاة عن الحول ده، والحول بينتهي هنا، وأول ما أموالك توصل للنصاب تاني حدّد بداية حول جديد.',
   ];
 }
 
@@ -23270,10 +23357,13 @@ function purificationCard(ctx, pur) {
   });
 }
 
+// The registry holds no claim on zakat al-fitr: the note gives the reminder (SPEC §6.12: for yourself and everyone you
+// support, before the Eid prayer), says only that scholars differ on the conditions of its obligation and on food or
+// money, and sends the user to an official body or a trusted scholar. No view is stated as settled.
 function fitrNote() {
   return alertBox({
     tone: 'gold', title: 'زكاة الفطر',
-    message: 'إحنا في رمضان: زكاة الفطر واجبة على كل مسلم عن نفسه وعمّن تلزمه نفقته، وتُخرج قبل صلاة العيد. وفي إخراجها طعامًا أو نقدًا خلاف معروف بين العلماء، فاسأل عن مقدارها للسنة دي من جهة رسمية أو عالم تثق فيه. وهي غير زكاة المال، وملهاش علاقة بالنصاب والحول.',
+    message: 'إحنا في رمضان: زكاة الفطر بتطلع عن نفسك وعن اللي بتصرف عليهم قبل صلاة العيد. والعلماء مختلفين في شروط وجوبها وفي إخراجها أكل أو فلوس، فاسأل عن مقدارها للسنة دي جهة رسمية أو عالم تثق فيه. ودي غير زكاة المال اللي بيحسبها ميزان.',
   });
 }
 
@@ -24636,6 +24726,7 @@ const { ASSET_CLASSES, PROHIBITED_INSTRUMENTS, SHARIA_DISCLAIMER, EGYPT_IFTA_NOT
 const { currencyInfo, INDICATIVE_FX } = __m["src/core/currencies.js"];
 const { fxStatus, baseCurrency } = __m["src/core/fx.js"];
 const { sourcesFor } = __m["src/core/sources.js"];
+const { expectedReturnFor } = __m["src/domain/portfolio.js"];
 
 // The verified sources (src/core/sources.js) that each section's references line names, linked under it. A line names
 // only these (SPEC 15.0); everything else in the section is one of Mizan's Sharia rules and says so.
@@ -24726,8 +24817,8 @@ function howItWorks(ctx) {
 }
 
 function assetCard(ctx, key, a) {
-  const returns = ctx.state.settings?.expectedReturns || {};
-  const ret = Number.isFinite(Number(returns[key])) ? Number(returns[key]) : a.expectedReturn;
+  // the return the rest of the app uses: the user's setting, or the class default (fixed for foreign currency)
+  const ret = expectedReturnFor(key, ctx.state.settings);
   return h('article.learn-asset', { style: { '--asset-color': a.color } },
     h('header.learn-asset-head',
       h('span.learn-asset-icon.emoji', a.icon),
@@ -24792,7 +24883,7 @@ function zakat(ctx) {
     checklist([
       'النقد في البنك والبيت والمحافظ الإلكترونية، والعملات الأجنبية.',
       'الذهب والفضة المدخرين أو للتجارة، بسعر السوق يوم الحول.',
-      'الأسهم والصناديق: لو للمتاجرة (تبيع قريبًا) فبقيمتها السوقية. ولو للاقتناء طويل الأجل فبما يقابل حصتك من الأصول الزكوية للشركة (النقد والبضاعة والديون المرجوة) حسب قراري مجمع الفقه الإسلامي الدولي 28 (4/3) و121 (13/3) والمعيار الشرعي لأيوفي رقم 35، أو في الريع بس لو الشركة ما عندهاش أصول زكوية. ودار الإفتاء المصرية (فتوى 8767) ترى إن السهم غير التجاري اللي مش مشتري للتجارة مفيش زكاة في أصله، والزكاة في ربحه بس لو بلغ النصاب وحال عليه الحول. ولو الشركة أو الصندوق بيخرج الزكاة عنك فالنسبة 0%.',
+      'الأسهم والصناديق: لو للمتاجرة (تبيع قريبًا) فبقيمتها السوقية. ولو للاقتناء طويل الأجل فبما يقابل حصتك من الأصول الزكوية للشركة (النقد والبضاعة والديون المرجوة) حسب قراري مجمع الفقه الإسلامي الدولي 28 (4/3) و121 (13/3) والمعيار الشرعي لأيوفي رقم 35، أو في الريع بس لو الشركة ما عندهاش أصول زكوية. ودار الإفتاء المصرية (فتوى 8767) ترى إن سهم الشركة غير التجارية (خدمية أو إنتاجية أو صناعية) اللي مش مشتريه للتجارة مفيش زكاة في أصله، والزكاة في ربحه بس لو بلغ النصاب وحال عليه الحول، أما سهم الشركة التجارية فبيتزكّى زي عروض التجارة بقيمته السوقية. ولو الشركة أو الصندوق بيخرج الزكاة عنك فالنسبة 0%.',
       'الديون اللي ليك عند الناس لو مرجو السداد.',
       'العقار اللي اشتريته بنية التجارة (تبيعه وتكسب منه) بقيمته السوقية، حتى لو لسه ما عرضتهوش للبيع.',
     ]),
@@ -24984,7 +25075,8 @@ function render(ctx) {
 
   return h('div.page.learn-page',
     pageHeader({ title: 'الدليل الشرعي', subtitle: 'شرح مبسط للأحكام اللي ميزان بيمشي عليها' }),
-    p('هنا تلاقي ليه ميزان بيوصي بأصناف معينة ويمنع غيرها، وإزاي بيحسب الزكاة والتطهير. الشرح مختصر وماشي على الرأي الأحوط، وكل قسم بيذكر المعايير والقرارات والفتاوى اللي اتراجع نصها، مع بيان الخلاف في مواضعه.'),
+    // ranks no view (no verified page does): see SHARIA_DISCLAIMER
+    p('هنا تلاقي ليه ميزان بيوصي بأصناف معينة ويمنع غيرها، وإزاي بيحسب الزكاة والتطهير. الشرح مختصر، وكل قسم بيذكر المعايير والقرارات والفتاوى اللي اتراجع نصها، مع بيان الخلاف في مواضعه.'),
     h('div.learn-layout', toc, h('div.learn-sections', sections)));
 }
 
@@ -25358,7 +25450,7 @@ const ASSISTANT_RULES = [
   '- To suggest recording a transaction (when the user tells you about money they spent, received or moved), call draftTransaction. It only shows the user a card to confirm; it never saves anything. Never claim something was saved. Tell the user to press the button on the card.',
   '',
   'SHARIA',
-  '- Give guidance that follows Mizan\'s Sharia rules, which take the cautious view. Some of them rest on AAOIFI Shari\'ah Standards 17, 21 and 35 and International Islamic Fiqh Academy resolutions 28, 63, 84, 121 and 178; name one only when it is in the "sources" list of a tool result or of the data. Never recommend riba (interest-bearing deposits, treasury bills, conventional bonds), gambling, speculative margin or leveraged trading, or any haram instrument. Recommend only compliant vehicles (Islamic savings accounts, Islamic money-market funds, sukuk, gold, compliant equity funds, real estate, halal business).',
+  '- Give guidance that follows Mizan\'s Sharia rules and the user\'s choices in settings (never call them the cautious view: some defaults are not). Some of them rest on AAOIFI Shari\'ah Standards 17, 21 and 35 and International Islamic Fiqh Academy resolutions 28, 63, 84, 121 and 178; name one only when it is in the "sources" list of a tool result or of the data. Never recommend riba (interest-bearing deposits, treasury bills, conventional bonds), gambling, speculative margin or leveraged trading, or any haram instrument. Recommend only compliant vehicles (Islamic savings accounts, Islamic money-market funds, sukuk, gold, compliant equity funds, real estate, halal business).',
   '- Expected returns are always "expected" (متوقع), never guaranteed. Mention conditions that a ruling depends on (for example gold must be exchanged hand to hand, the fund must have a Sharia board).',
   '- Exchange (Mizan\'s rule): exchanging one currency for another (pounds, riyals, dollars), or buying or selling gold or silver for money, is done only hand to hand at the day\'s price. Never suggest a forward, deferred, installment or leveraged exchange, or fixing a rate now for delivery later. Call draftTransaction for a transfer between a riyal and a pound account only for an exchange that already happened. If the user asks whether such a deal is allowed, give this as the rule Mizan follows, and handle differing views as the INVESTING section says.',
   '- Interest received from a conventional bank is not income: it must be disposed of for public benefit without the intention of charity (this is what the app calls تطهير).',
@@ -27730,6 +27822,11 @@ const MSG_BAD_NUMBER = 'اكتب رقمًا صحيحًا';
 // Replacing or wiping the data keeps a copy of what was there first (the store's 'before-replace' / 'before-reset'
 // backup), so when the undo is refused the message says where that copy is.
 const MSG_UNDO_TOO_LATE_REPLACED = 'مقدرناش نتراجع لأن في تعديل تاني حصل بعدها. بياناتك اللي كانت قبلها اتحفظت في نسخة تلقائية، وتقدر تسترجعها من الإعدادات، «النسخ التلقائية».';
+// The saved data could not be read (the store's status().loadFailed, SPEC 7.2): the page is an empty stand-in, the store
+// refuses an import, restore, demo or reset over the unread data, and there is nothing real to export or to write to a
+// linked file. The data card says so and waits for the retry in the banner.
+const MSG_DATA_UNREAD = 'الحفظ متوقف لأن بياناتك المحفوظة متقرتش. دوس «إعادة المحاولة» اللي فوق الصفحة الأول.';
+const dataUnread = (ctx) => { try { return !!ctx.store.status().loadFailed; } catch { return false; } };
 const COMPLIANT = Object.entries(ASSET_CLASSES).filter(([, c]) => c.status === 'compliant');
 
 const baseOf = (s) => (isCurrencyCode(s.currency) ? s.currency : 'EGP');
@@ -28059,7 +28156,8 @@ function allocationBlock(ctx) {
 
 function returnsBlock(ctx) {
   const s = ctx.state.settings;
-  const rows = COMPLIANT.map(([key, c]) => {
+  // a class with no return of its own (foreign currency) has nothing to set: its expected return is fixed at 0
+  const rows = COMPLIANT.filter(([, c]) => !c.fixedReturn).map(([key, c]) => {
     const current = s.expectedReturns && Number.isFinite(s.expectedReturns[key]) ? s.expectedReturns[key] : c.expectedReturn;
     const control = quantityInput({ name: `ret_${key}`, value: current, unit: '% سنويًا', allowZero: true });
     const f = field({ name: `ret_${key}`, control });
@@ -28125,7 +28223,7 @@ function zakatCard(ctx) {
           name: 'nisabBasis', value: s.nisabBasis, onChange: (v) => save(ctx, { nisabBasis: v }),
           options: [
             { value: 'gold', label: `الذهب (${digitize(String(NISAB_GOLD_GRAMS))} جرام عيار ${digitize('24')})`, note: 'النصاب أعلى، فالزكاة بتجب على ناس أقل.' },
-            { value: 'silver', label: `الفضة (${digitize(String(NISAB_SILVER_GRAMS))} جرام)`, note: 'النصاب أقل، فالزكاة بتجب على ناس أكتر، وده أنفع للفقراء.' },
+            { value: 'silver', label: `الفضة (${digitize(String(NISAB_SILVER_GRAMS))} جرام)`, note: 'النصاب أقل، فالزكاة بتجب على ناس أكتر.' },
           ],
         }),
       }),
@@ -28462,13 +28560,15 @@ async function exportBackup(ctx, password, pwField) {
   return true;
 }
 
+// A CSV holds the transactions only (no accounts, categories, debts, holdings, goals or settings) and the import refuses
+// it, so it is not a backup: it never sets lastBackupAt (the backup reminder and «آخر نسخة احتياطية» stay as they were),
+// like the CSV exports of the transactions and reports screens.
 async function exportCsvAll(ctx) {
   const state = ctx.store.getState();
   if (!state.transactions.length) { ctx.toast('مفيش معاملات نصدّرها لسه', { type: 'info' }); return; }
   const res = await ctx.claude.saveFile({ filename: `mizan-transactions-${ctx.today}.csv`, data: transactionsToCSV(state), mime: 'text/csv' });
   if (!res.ok) { ctx.toast(res.error || 'مقدرناش نصدّر الملف', { type: 'danger' }); return; }
-  markBackedUp(ctx, nowISO());
-  ctx.toast('اتصدّرت المعاملات', { type: 'success' });
+  ctx.toast('اتصدّرت المعاملات. الملف ده للجداول بس ومينفعش يرجّع بياناتك، فخد نسخة احتياطية كمان.', { type: 'success' });
 }
 
 function askPassword(ctx, text) {
@@ -28589,12 +28689,13 @@ function storageBlock(ctx) {
   const last = s.lastBackupAt;
   const lastDay = last ? String(last).slice(0, 10) : null;
   const stale = !lastDay || (s.backupReminderDays > 0 && Math.abs(daysBetween(lastDay, ctx.today)) > s.backupReminderDays);
+  const unread = dataUnread(ctx); // the settings shown are the empty stand-in's: the real last backup is not known yet
   return h('div.settings-block',
     h('h3.settings-h4', 'مكان البيانات'),
     kv('التخزين', STORAGE_LABELS[kind] || kind),
     host ? null : kv('تخزين دائم', persistEl),
-    kv('آخر نسخة احتياطية', lastDay ? `${date(lastDay, 'long')} (${relative(lastDay, ctx.today)})` : 'لسه مفيش'),
-    stale ? alertBox({ tone: 'warning', title: lastDay ? 'عدّى وقت على آخر نسخة' : 'خد نسخة احتياطية', message: 'نسخة احتياطية بتحميك لو الجهاز ضاع أو المتصفح اتمسح. بياخدها ثواني.' }) : null);
+    kv('آخر نسخة احتياطية', unread ? 'مش معروف لسه' : lastDay ? `${date(lastDay, 'long')} (${relative(lastDay, ctx.today)})` : 'لسه مفيش'),
+    stale && !unread ? alertBox({ tone: 'warning', title: lastDay ? 'عدّى وقت على آخر نسخة' : 'خد نسخة احتياطية', message: 'نسخة احتياطية بتحميك لو الجهاز ضاع أو المتصفح اتمسح. بياخدها ثواني.' }) : null);
 }
 
 function daysBetween(a, b) {
@@ -28604,6 +28705,7 @@ function daysBetween(a, b) {
 
 function exportBlock(ctx) {
   const vs = ctx.viewState;
+  const unread = dataUnread(ctx);
   const pw = input({ name: 'backupPassword', type: 'password', autocomplete: 'new-password', value: vs.backupPw || '', placeholder: 'اختياري', dataset: { focusKey: 'backup-password' } });
   pw.setAttribute('data-focus-key', 'backup-password');
   pw.addEventListener('input', () => { vs.backupPw = pw.value; });
@@ -28611,7 +28713,7 @@ function exportBlock(ctx) {
     label: 'كلمة سر للتشفير (اختياري)', name: 'backupPassword', control: pw,
     hint: `لو كتبت كلمة سر هتتشفّر النسخة (${digitize(String(MIN_PASSWORD_LENGTH))} حروف على الأقل). لو نسيتها مفيش أي طريقة لفتح النسخة.`,
   });
-  const run = button('تنزيل نسخة احتياطية', { variant: 'primary', icon: 'download' });
+  const run = button('تنزيل نسخة احتياطية', { variant: 'primary', icon: 'download', disabled: unread });
   run.addEventListener('click', async () => {
     showFieldError(f, '');
     run.disabled = true;
@@ -28627,8 +28729,8 @@ function exportBlock(ctx) {
     h('h3.settings-h4', 'النسخ الاحتياطي والاستيراد'),
     f,
     h('div.row', run,
-      button('استيراد نسخة', { variant: 'secondary', icon: 'upload', onClick: () => fileInput.click() }),
-      button('تصدير المعاملات (CSV)', { variant: 'secondary', icon: 'download', onClick: () => exportCsvAll(ctx) })),
+      button('استيراد نسخة', { variant: 'secondary', icon: 'upload', disabled: unread, onClick: () => fileInput.click() }),
+      button('تصدير المعاملات (CSV)', { variant: 'secondary', icon: 'download', disabled: unread, onClick: () => exportCsvAll(ctx) })),
     fileInput);
 }
 
@@ -28690,13 +28792,14 @@ function linkBlock(ctx) {
     await refresh();
     ctx.toast('اتفك الربط', { type: 'success' });
   };
+  const unread = dataUnread(ctx); // writing now would put the empty stand-in page in the file
   return h('div.settings-block', { dataset: { testid: 'link-block' } },
     h('h3.settings-h4', 'ملف بيانات على جهازك'),
     h('p.muted.small', 'اربط ملف (مثلًا في فولدر OneDrive أو Google Drive) وميزان يحدّثه كل ما تعدّل. مفيد كنسخة إضافية على جهازك.'),
     info.linked
       ? [kv('الملف المربوط', info.name || 'ملف'), kv('الصلاحية', info.permission === 'granted' ? 'مسموح بالكتابة' : 'محتاجة موافقتك عند الحفظ'),
-        h('div.row', button('احفظ دلوقتي', { variant: 'soft', size: 'sm', icon: 'check', onClick: writeNow }), button('فك الربط', { variant: 'ghost', size: 'sm', onClick: unlink }))]
-      : button('اربط ملف', { variant: 'soft', size: 'sm', icon: 'upload', onClick: link }));
+        h('div.row', button('احفظ دلوقتي', { variant: 'soft', size: 'sm', icon: 'check', disabled: unread, onClick: writeNow }), button('فك الربط', { variant: 'ghost', size: 'sm', onClick: unlink }))]
+      : button('اربط ملف', { variant: 'soft', size: 'sm', icon: 'upload', disabled: unread, onClick: link }));
 }
 
 /**
@@ -28727,6 +28830,7 @@ function installLinkedFileSync(store, { delayMs = 2000 } = {}) {
 function backupsBlock(ctx) {
   const vs = ctx.viewState;
   const storage = ctx.store.storage;
+  const unread = dataUnread(ctx);
   const box = h('div.settings-backups', { dataset: { testid: 'backups' } });
   const time = (iso) => clockTime(new Date(iso));
   const draw = (list) => {
@@ -28740,7 +28844,7 @@ function backupsBlock(ctx) {
           h('div.list-title', `${date(day, 'long')} ${time(b.createdAt)}`, h('span.list-badges', badge(BACKUP_REASONS[b.reason] || 'نسخة', b.reason === 'auto' ? 'neutral' : 'info'))),
           h('div.list-sub', `${digitize(num((b.size || 0) / 1024, 0))} كيلوبايت`)),
         h('div.settings-actions',
-          button('استرجاع', { variant: 'soft', size: 'sm', onClick: () => restore(b) }),
+          button('استرجاع', { variant: 'soft', size: 'sm', disabled: unread, onClick: () => restore(b) }),
           iconButton('trash', { label: 'حذف النسخة', variant: 'danger', onClick: () => del(b) })));
     });
     box.appendChild(h('div.list', items));
@@ -28782,8 +28886,9 @@ function backupsBlock(ctx) {
 }
 
 function dataCard(ctx) {
+  const unread = dataUnread(ctx);
   const demoBtn = button('حمّل بيانات تجريبية', {
-    variant: 'secondary', icon: 'sparkles',
+    variant: 'secondary', icon: 'sparkles', disabled: unread,
     onClick: async () => {
       const has = ctx.state.transactions.length || ctx.state.accounts.length;
       if (has) {
@@ -28798,13 +28903,14 @@ function dataCard(ctx) {
   return settingsCard('data', {
     title: 'البيانات', subtitle: 'بياناتك ملكك: نسخ احتياطي واستيراد وتصدير', icon: 'lock',
     children: h('div.form',
+      unread ? alertBox({ tone: 'warning', message: MSG_DATA_UNREAD, cls: 'settings-unread' }) : null,
       storageBlock(ctx),
       exportBlock(ctx),
       !ctx.claude.host && fileLinkSupported() ? linkBlock(ctx) : null,
       backupsBlock(ctx),
       h('div.settings-block.settings-danger-zone',
         h('h3.settings-h4', 'تجربة ومسح'),
-        h('div.row', demoBtn, button('مسح كل البيانات', { variant: 'danger-soft', icon: 'trash', onClick: () => openResetDialog(ctx) })))),
+        h('div.row', demoBtn, button('مسح كل البيانات', { variant: 'danger-soft', icon: 'trash', disabled: unread, onClick: () => openResetDialog(ctx) })))),
   });
 }
 
@@ -29761,8 +29867,9 @@ const VIEW_SETTINGS = new Set(['hideAmounts', 'theme', 'digits']);
 
 /**
  * Actions a read-only store still takes from the screens: an explicit import or reset (they take the storage slot
- * over and end the read-only mode, SPEC 7.2) and view-only settings. Anything else would show its success message
- * and then be lost when the page closes.
+ * over and end the read-only mode, SPEC 7.2; the store itself refuses them while the saved data was never read,
+ * status().loadFailed) and view-only settings. Anything else would show its success message and then be lost when
+ * the page closes.
  */
 function allowedWhileReadOnly(action) {
   if (!action || typeof action !== 'object') return false;
@@ -30067,7 +30174,8 @@ function startApp({ store, root, claude: claudeOpt } = {}) {
   function currentRouteInfo() {
     const { id, params, hasQuery } = parseHash(location.hash);
     // A store that could not read the saved data is read-only with an empty fallback state: onboarding would only
-    // collect entries that cannot be saved, so the screens stay reachable (settings has the backups and the import).
+    // collect entries that cannot be saved, so the screens stay reachable (settings has the backups and the import for
+    // damaged data; when the data could not be read at all, they wait for the retry in the banner).
     const onboarded = !!store.getState().meta.onboarded || readOnlyNow();
     let routeId = id;
     if (!onboarded) routeId = 'onboarding';
