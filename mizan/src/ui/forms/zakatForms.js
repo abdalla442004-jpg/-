@@ -294,7 +294,8 @@ export function openZakatPayForm(ctx, { hawlKey, amount } = {}) {
     const parts = [];
     if (converted.length) {
       const own = target.rows.some((r) => r.code === c && r.remaining > 0);
-      parts.push(`${own ? 'الزيادة عن ' + zakatOf(c) : 'المبلغ'} بيتحسب عن ${listAnd(converted.map((r) => zakatOf(r.code)))} بسعر صرف ${fmtDate(when)}`);
+      const toward = `عن ${listAnd(converted.map((r) => zakatOf(r.code)))} بسعر صرف ${fmtDate(when)}`;
+      parts.push(own ? `الزيادة عن ${zakatOf(c)} بتتحسب ${toward}` : `المبلغ بيتحسب ${toward}`);
     }
     parts.push(left.length
       ? `هيفضل عليك ${listAnd(left.map((r) => money(r.remaining, { currency: r.code })))} بعد الدفعة دي`
