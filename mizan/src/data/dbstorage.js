@@ -26,7 +26,7 @@ export const BODY_LIMIT_BYTES = 256 * 1024; // the platform limit per document b
 export const LOAD_TIMEOUT_MS = 15000;
 export const OP_TIMEOUT_MS = 15000; // any other single db call
 export const ENTITY_DOCS = ['accounts', 'categories', 'holdings', 'recurring', 'goals', 'debts', 'zakatRecords', 'snapshots'];
-export const BACKUP_QUOTAS = { auto: 2, 'before-replace': 2, 'before-reset': 2, corrupt: 2 };
+export const BACKUP_QUOTAS = { auto: 2, 'before-replace': 2, 'before-reset': 2, corrupt: 2, 'before-claude': 2 };
 export const BACKUP_QUOTA_OTHER = 3;
 export const GC_GRACE_MS = 10 * 60 * 1000; // an unreferenced doc that a running save may still commit
 export const OWN_GC_GRACE_MS = 60 * 1000; // an unreferenced doc that no running save can commit any more
@@ -40,8 +40,8 @@ const KNOWN_KEYS = new Set(['schemaVersion', 'meta', 'settings', 'budgets', 'tra
 
 const MSG = {
   quota: 'مساحة بيانات ميزان في Claude اتملت. امسح نسخ احتياطية قديمة أو نزّل نسخة من بياناتك وحاول مرة ثانية.',
-  readOnly: 'صلاحية حفظ بياناتك في حسابك في Claude اتسحبت أو مش متاحة دلوقتي، فالتطبيق بيشتغل للقراءة بس. افتحه تاني من Claude وامنح الصلاحية.',
-  session: 'جلستك في Claude انتهت، فمش هنقدر نحفظ دلوقتي. افتح ميزان تاني من Claude.',
+  readOnly: 'مقدرناش نحفظ في حسابك في Claude لأن صلاحية الحفظ اتسحبت. أي حاجة هتسجّلها دلوقتي مش هتتحفظ لما تقفل الصفحة. افتح ميزان تاني من Claude ووافق على الصلاحية.',
+  session: 'جلستك في Claude انتهت، فمش هنقدر نحفظ دلوقتي. أي حاجة هتسجّلها دلوقتي مش هتتحفظ لما تقفل الصفحة. افتح ميزان تاني من Claude.',
   unavailable: 'تعذّر الاتصال بحسابك في Claude دلوقتي. اتأكد من الإنترنت وهنحاول تاني.',
   rate: 'طلبات الحفظ كتير في وقت قصير. استنى شوية وهنحاول تاني.',
   tooBig: 'حجم جزء من بياناتك أكبر من الحد المسموح في Claude فتعذّر حفظه. نزّل نسخة احتياطية وامسح البيانات القديمة اللي مش محتاجها.',
@@ -927,6 +927,8 @@ export async function openDbStorage({
     kind: 'claude',
     degraded: false,
     fallbackReason: null,
+    /** This device's id as written to the docs (the chat inbox uses it in its claims). */
+    deviceId: writer,
 
     /** State object, or null when the server says nothing is stored. Throws transient / corrupt errors; never writes. */
     async load() {

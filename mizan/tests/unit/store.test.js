@@ -713,3 +713,145 @@ test('F11: the daily auto-backup is skipped while the state is the empty fallbac
   await started(storage);
   assert.equal(storage.backups.filter((b) => b.reason === 'auto').length, 0);
 });
+
+// ---------------------------------------------------------------------------
+// Repair on load, snapshot currency, save safety (final review)
+// ---------------------------------------------------------------------------
+
+test('out-of-range stored values are repaired on load (not an empty read-only app); the original is kept first', async () => {
+  const stored = seeded((s, env) => {
+    s.holdings.push({ id: 'h1', name: 'صندوق', assetClass: 'equity_fund', openingQuantity: 1, openingCost: 100, openingDate: '2026-01-01',
+      price: 2e13, priceDate: '2026-12-01', prices: [{ date: '2026-11-01', price: 5000 }, { date: '2026-12-01', price: 1e20 }] });
+    s.budgets = { default: { exp_food: 9e15, exp_transport: egp(300) } };
+    s.recurring.push(makeRecurring({ id: 'r1', name: 'كل 9000 سنة', startDate: '2026-12-20', frequency: 'yearly', template: { type: 'expense', amount: 1, accountId: 'acc_cash', categoryId: 'exp_food' } }, env));
+    s.recurring[0].interval = 9000;
+    s.recurring[0].nextDate = '11026-12-20';
+    return s;
+  });
+  const storage = spyStorage(stored);
+  const store = await started(storage);
+  const st = store.getState();
+  assert.equal(store.status().readOnly, false);
+  assert.equal(st.accounts.length, 1);
+  assert.deepEqual(st.holdings[0].prices, [{ date: '2026-11-01', price: 5000 }]);
+  assert.equal(st.holdings[0].price, 5000);
+  assert.equal(st.holdings[0].priceDate, '2026-11-01');
+  assert.deepEqual(st.budgets.default, { exp_transport: egp(300) });
+  assert.equal(st.recurring[0].interval, 120);
+  assert.equal(st.recurring[0].active, false);
+  assert.equal(st.recurring[0].nextDate, '2026-12-20');
+  assert.match(store.status().warning, /^لقينا قيم مش منطقية في بياناتك/);
+  assert.equal(await store.flush(), true);
+  // the data as it was stored is a backup, written before the repaired state replaced it
+  const original = storage.backups.find((b) => b.reason === 'corrupt');
+  assert.equal(original.state.holdings[0].price, 2e13);
+  assert.equal(storage.saves.length >= 1, true);
+  assert.equal((await storage.inner.load()).holdings[0].price, 5000);
+  // the next start finds nothing to repair
+  const again = await started(spyStorage(await storage.inner.load()));
+  assert.equal(again.status().warning, null);
+});
+
+test('the monthly snapshot is in the base currency (SAR base -> SAR snapshot)', async () => {
+  const stored = seeded((s) => {
+    s.settings.currency = 'SAR';
+    s.settings.fxRates = [{ date: '2026-12-01', currency: 'SAR', rate: 14 }];
+    s.accounts[0].currency = 'SAR';
+    return s;
+  });
+  const store = await started(spyStorage(stored));
+  const [snap] = store.getState().snapshots;
+  assert.equal(snap.currency, 'SAR');
+  assert.equal(snap.netWorth, egp(1000)); // 1,000 riyals, not converted and not labelled EGP
+});
+
+test('save safety: the savedAt a save resolves with is kept (a newer save by another device is not taken as ours)', async () => {
+  const storage = spyStorage(seeded());
+  const store = await started(storage);
+  await store.flush();
+  // another device saves right after our next save: re-reading lastSavedAt would return ITS savedAt
+  const realSave = storage.save;
+  let other = null;
+  storage.save = async (state) => {
+    const at = await realSave(state);
+    other = '2026-12-09T09:59:59.000Z';
+    return at;
+  };
+  storage.lastSavedAt = async () => other || storage.inner.lastSavedAt();
+  addExpense(store);
+  assert.equal(await store.flush(), true);
+  addExpense(store, 200);
+  assert.equal(await store.flush(), false); // compare-and-swap catches the other device's save
+  assert.equal(store.status().stale, true);
+});
+
+test('save safety: a conflict from save() marks the store stale once (reload UI), not an error on every save', async () => {
+  const storage = spyStorage(seeded());
+  const store = await started(storage);
+  await store.flush();
+  storage.failNext = 1;
+  storage.error = Object.assign(new Error('اتحفظت تعديلات من جهاز تاني'), { conflict: true, arabic: true });
+  addExpense(store);
+  assert.equal(await store.flush(), false);
+  assert.equal(store.status().stale, true);
+  assert.equal(store.status().kind, 'error');
+  const saves = storage.saves.length;
+  assert.throws(() => addExpense(store, 300), ValidationError); // no more writes over the other device's data
+  await sleep(30);
+  assert.equal(storage.saves.length, saves);
+});
+
+test('save safety: when the last savedAt cannot be read nothing is written; the save is retried later', async () => {
+  const storage = spyStorage(seeded());
+  const store = await started(storage);
+  await store.flush();
+  const realLast = storage.lastSavedAt;
+  let failing = true;
+  storage.lastSavedAt = async () => {
+    if (failing) throw Object.assign(new Error('تعذّر التأكد من آخر نسخة محفوظة'), { transient: true, arabic: true });
+    return realLast();
+  };
+  const saves = storage.saves.length;
+  addExpense(store);
+  assert.equal(await store.flush(), false);
+  assert.equal(storage.saves.length, saves); // never a save without the compare-and-swap
+  assert.equal(store.status().kind, 'dirty');
+  failing = false;
+  await sleep(1200); // the retry (1 s backoff)
+  assert.equal(storage.saves.length, saves + 1);
+  assert.equal(store.status().kind, 'saved');
+  store.dispose();
+});
+
+test('save safety: a revoked permission makes the store read-only with an Arabic notice; retry keeps the changes', async () => {
+  const storage = spyStorage(seeded());
+  const store = await started(storage);
+  await store.flush();
+  storage.failNext = 1;
+  storage.error = Object.assign(new Error('صلاحية حفظ بياناتك اتسحبت'), { readOnly: true, arabic: true });
+  addExpense(store);
+  assert.equal(await store.flush(), false);
+  const st = store.status();
+  assert.equal(st.readOnly, true);
+  assert.equal(st.error, 'صلاحية حفظ بياناتك اتسحبت');
+  assert.equal(store.getState().transactions.length, 1); // the change stays on screen
+  addExpense(store, 300); // still usable; nothing is written while read-only
+  await sleep(30);
+  const saves = storage.saves.length;
+  assert.equal(await store.flush(), false);
+  assert.equal(storage.saves.length, saves);
+  // permission back: retrying saves the in-memory changes instead of reloading over them
+  assert.equal(await store.reload(), true);
+  assert.equal(store.status().readOnly, false);
+  assert.equal((await storage.inner.load()).transactions.length, 2);
+});
+
+test('save safety: flush() is true only when the current state is stored', async () => {
+  const storage = spyStorage(seeded());
+  const store = await started(storage);
+  assert.equal(await store.flush(), true);
+  storage.failNext = 1;
+  addExpense(store);
+  assert.equal(await store.flush(), false);
+  assert.equal(await store.flush(), true); // the retry succeeds
+});
