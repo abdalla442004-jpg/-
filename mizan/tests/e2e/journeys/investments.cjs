@@ -628,6 +628,8 @@ async function shariaCopy({ openApp, assert, shotsDir }) {
     'ويذكر رأي دار الإفتاء المصرية حين يختلف، وفي باقي المسائل يتبع قواعده المعلنة واختياراتك في الإعدادات.',
   ]) assert.ok(method.includes(want), `zakat method: missing "${want}"\n${method}`);
   for (const bad of ['والحول بينتهي لحد ما', 'الأحوط', 'وللاقتناء في الربح بس']) assert.ok(!method.includes(bad), `zakat method: "${bad}"\n${method}`);
+  // zakat every hawl on real estate bought for trade is disputed (fatwa 6851): Mizan's rule, labelled, no one named
+  assert.ok(method.includes('بقيمته السوقية كل حول حتى لو لسه ما عرضتهوش للبيع، ودي قاعدة ميزان، والعلماء مختلفين في زكاته قبل ما يتباع.'), `zakat method: trade real estate\n${method}`);
   await page.locator('.zk-method').screenshot({ path: path.join(shotsDir, 'zakat-method.png') });
   // the hawl form: the silver basis says what it does, not that it is better
   await h.click('حدد بداية الحول');
@@ -642,6 +644,12 @@ async function shariaCopy({ openApp, assert, shotsDir }) {
   const hint = plain(await h.modal().locator('.hf-zakat-hint').innerText());
   assert.ok(hint.includes('أو في الربح بس لو الشركة مش تجارية أو ما عندهاش أصول زكوية (وساعتها خليها 0%)') && hint.includes('ودي احتياط من ميزان'), `shares zakat hint: ${hint}`);
   await h.modal().locator('.hf-zakat-hint').screenshot({ path: path.join(shotsDir, 'holding-shares-zakat-hint.png') });
+  // real estate bought for trade: zakat every hawl is Mizan's rule, and the hint says that scholars differ
+  await h.click('تغيير النوع');
+  await h.click('.hf-class[data-value="real_estate"]');
+  const estateHint = plain(await h.modal().locator('.hf-zakat-hint').innerText());
+  assert.ok(estateHint.includes('والعقار اللي اشتريته بنية التجارة قاعدة ميزان إنه يتزكّى كل حول بقيمته السوقية (100%)')
+    && estateHint.includes('والعلماء مختلفين في المسألة دي'), `real estate zakat hint: ${estateHint}`);
   await h.closeModal();
   // Ramadan (20 February 2027 is in Ramadan 1448): the zakat al-fitr note
   await app.context.clock.install({ time: new Date('2027-02-20T10:00:00+02:00') });

@@ -282,6 +282,9 @@ test('computeZakat: holdings by zakatablePct, real estate and jewelry notes, lab
   assert.match(jewelry.note, /جمهور الفقهاء \(المالكية، والشافعية في الأظهر، والحنابلة في ظاهر المذهب\)/);
   assert.match(jewelry.note, /رأي الحنفية، وقول للإمام الشافعي ورواية عن الإمام أحمد/);
   assert.match(jewelry.note, /ويمكنك اختيار الرأي الثاني من الإعدادات/);
+  // this note also shows under Mizan's default, which the user may never have changed: it says that the first view is
+  // Mizan's default before it offers the second
+  assert.match(jewelry.note, /والرأي الأول هو ما يأخذ به ميزان افتراضيًا، ويمكنك اختيار الرأي الثاني من الإعدادات/);
   // the views speak of a woman's adornment jewelry; applying the setting to all gold or silver marked as personal
   // jewelry is Mizan's own rule, and the note says so after the two views
   assert.ok(jewelry.note.endsWith(` ${JEWELRY_SCOPE}`), jewelry.note);
@@ -299,6 +302,10 @@ test('computeZakat: holdings by zakatablePct, real estate and jewelry notes, lab
   assert.match(flat.note, /الإيجار المدخر/);
   assert.match(flat.note, /اجعل نسبة الزكاة 100%/);
   assert.doesNotMatch(flat.note, /معروض للبيع/);
+  // zakat every hawl on real estate bought for trade is disputed (fatwa 6851): the note labels it as Mizan's rule and
+  // says only that scholars differ, naming no one
+  assert.match(flat.note, /وقاعدة ميزان أن يُزكّى كل حول بقيمته السوقية حتى لو لم تعرضه للبيع بعد \(وفي ذلك خلاف بين العلماء\)/);
+  assert.doesNotMatch(flat.note, SCHOOL_NAMES);
   assert.equal(flat.claimIds, undefined, 'the note on real estate not held for trade names no view and cites nothing');
 
   const stock = byId(z, s.stock.id);
@@ -323,6 +330,7 @@ test('computeZakat: personal jewelry counts when the user picks the view that it
   assert.match(jewelry.note, /حسب اختيارك/);
   assert.ok(jewelry.note.includes(ZAKAT_JEWELRY_OPTIONS.zakatable.note) && jewelry.note.includes(ZAKAT_JEWELRY_OPTIONS.exempt.note));
   assert.ok(jewelry.note.endsWith(`${ZAKAT_JEWELRY_OPTIONS.exempt.note} ${JEWELRY_SCOPE}`), 'Mizan\'s scope rule after the two views');
+  assert.ok(!jewelry.note.includes('افتراضيًا'), 'the user picked this view: the note does not speak of the default');
   assert.deepEqual(jewelry.claimIds, ['sharia:ifta-8848-jewelry-zakat']);
   assert.deepEqual(jewelry.sourceIds, ['ifta-fatwa-8848']);
   assert.equal(z.totals.investments, egp(157000 + 157500));
@@ -540,7 +548,7 @@ test('computeZakat: real estate held for sale is zakatable at market value', () 
   assert.match(item.note, /يرى الجمهور من الحنفية والشافعية والحنابلة أن عليه الزكاة لكل سنة بقيمته وإن لم يُبَع/);
   assert.match(item.note, /ويرى المالكية أنه لا زكاة عليه إلا بعد البيع، فإذا باعه زكّاه لسنة واحدة/);
   assert.ok(item.note.includes('واختارت دار الإفتاء المصرية رأي المالكية في فتواها 6851 (2021) عن أسهم يشتريها صاحبها وينتظر ارتفاع سعرها، '
-    + 'أما فتواها 8767 (2025) فتُزكّي السهم الذي اشتراه صاحبه متربصًا بغلاء سعره ليبيعه زكاة عروض التجارة بقيمته السوقية في نهاية الحول.'), item.note);
+    + 'أما فتواها 8767 (2025) فترى أن السهم الذي اشتراه صاحبه متربصًا بغلاء سعره ليبيعه يُزكّى زكاة عروض التجارة بقيمته السوقية في نهاية الحول.'), item.note);
   assert.ok(item.note.endsWith('وميزان يأخذ برأي الجمهور، وهو ما يوافق فتوى 8767، فيحسب زكاته كل حول بقيمته السوقية، فاسأل عالمًا تثق فيه.'), item.note);
   assert.deepEqual(item.claimIds, [...ZAKAT_TRADE_GOODS_CLAIMS]);
   assert.deepEqual(item.claimIds, ['sharia:ifta-6851-trade-goods-mutarabbis', 'sharia:ifta-8767-zakah-shares']);

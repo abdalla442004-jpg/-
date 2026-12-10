@@ -250,7 +250,11 @@ wealth reaches the nisab again.
   (tests/unit/zakat.test.js and tests/unit/sources.test.js check both, including the Egyptian names الأحناف and
   الشوافع). The jewelry item notes end with Mizan's own rule, naming no school: Mizan applies the user's choice to every
   gold or silver holding marked as personal-use jewelry (the fatwa's views speak of a woman's jewelry worn for
-  adornment).
+  adornment). The exempt note also shows under Mizan's default, which the user may never have changed, so it says that
+  the first view is the one Mizan applies by default. Zakat every hawl on real estate bought for trade is disputed
+  (fatwa 6851), so every other text that gives it (the item note on real estate counted at 0%, the holding form's
+  rate hint, the real-estate asset condition, the learn screen and the zakat screen's method card) calls it Mizan's
+  rule and says only that scholars differ, naming no one.
 - **Valuation and wealth dates.** Balances, rates, the nisab and the deduction window are read on `valuationDate`
   (a hawl closed after its due date still uses the due date). When nothing at all is recorded on or before it
   (`firstRecordedDate(state)` in ledger.js is later: e.g. onboarding with a past hawl start while the opening balances

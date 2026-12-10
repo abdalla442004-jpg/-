@@ -144,6 +144,9 @@ test('Sharia texts: trade intent for real estate; only verified citations; sukuk
   assert.match(estate, /بنية التجارة/);
   assert.match(estate, /ولو لم تعرضه للبيع/);
   assert.match(estate, /لا يجعله عروض تجارة/);
+  // zakat every hawl is a disputed rule (Dar al-Ifta fatwa 6851): labelled as Mizan's, the dispute stated, no one named
+  assert.match(estate, /قاعدة ميزان أن العقار المشترى بنية التجارة \(لإعادة بيعه والربح منه\) يُزكّى بقيمته السوقية كل حول، وفي ذلك خلاف بين العلماء/);
+  assert.doesNotMatch(estate, /حنفي|حنيفة|أحناف|مالكي|الشافعي|شوافع|الحنابلة|حنبلي|الإمام أحمد|جمهور|مذهب/);
 
   // credit cards: no resolution number (IIFA 108 is not a verified source); the difference of opinion is stated
   const card = PROHIBITED_INSTRUMENTS.find((p) => p.name.includes('بطاقات الائتمان'));
