@@ -441,7 +441,7 @@ function zakatCard(ctx) {
           name: 'nisabBasis', value: s.nisabBasis, onChange: (v) => save(ctx, { nisabBasis: v }),
           options: [
             { value: 'gold', label: `الذهب (${digitize(String(NISAB_GOLD_GRAMS))} جرام عيار ${digitize('24')})`, note: 'النصاب أعلى، فالزكاة بتجب على ناس أقل.' },
-            { value: 'silver', label: `الفضة (${digitize(String(NISAB_SILVER_GRAMS))} جرام)`, note: 'النصاب أقل، فالزكاة بتجب على ناس أكتر، وده أنفع للفقراء.' },
+            { value: 'silver', label: `الفضة (${digitize(String(NISAB_SILVER_GRAMS))} جرام)`, note: 'النصاب أقل، فالزكاة بتجب على ناس أكتر.' },
           ],
         }),
       }),

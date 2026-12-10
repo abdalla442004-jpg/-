@@ -503,8 +503,9 @@ export function openHawlForm(ctx) {
       ? `ميزان بيحسب افتراضيًا بالحول الهجري (سنة قمرية، ${pct(ZAKAT_RATE_HIJRI, 1)}).`
       : `لو بتحسب بالسنة الميلادية، ميزان بيحسب الزكاة ${pct(ZAKAT_RATE_GREGORIAN, 3)} عشان السنة الميلادية أطول بحوالي ${digitize('11')} يوم.`;
     const probe = nisabInfo({ ...settings, nisabBasis: basisCtl.value });
+    // what the choice does, nothing more: no verified page says which basis is better (as in settings and onboarding)
     basisNote.textContent = basisCtl.value === 'silver'
-      ? `نصاب الفضة أقل في القيمة، فالزكاة بتجب على ناس أكتر وده أنفع للفقراء${probe.missingPrice ? '. سعر الفضة لسه مش مسجل.' : `. قيمته دلوقتي ${money(probe.value)}.`}`
+      ? `نصاب الفضة أقل في القيمة، فالزكاة بتجب على ناس أكتر${probe.missingPrice ? '. سعر الفضة لسه مش مسجل.' : `. قيمته دلوقتي ${money(probe.value)}.`}`
       : `${digitize(`نصاب الذهب ${NISAB_GOLD_GRAMS} جرام عيار 24`)}${probe.missingPrice ? '. سعر الذهب لسه مش مسجل.' : `، قيمته دلوقتي ${money(probe.value)}.`}`;
   }
 

@@ -509,7 +509,12 @@ for (const item of PROHIBITED_INSTRUMENTS) {
   item.sourceIds = Object.freeze(sourceIdsForClaims(item.claimIds));
 }
 
-export const SHARIA_DISCLAIMER = 'ميزان أداة تنظيم وحساب، وليس جهة فتوى. يأخذ بالرأي الأحوط، ويستند في مواضع محددة إلى المعايير الشرعية لأيوفي (17 و21 و35) وقرارات مجمع الفقه الإسلامي الدولي (28 و63 و84 و121 و178)، ويذكر رأي دار الإفتاء المصرية حين يختلف. راجع عالمًا تثق فيه في حالتك الخاصة.';
+/**
+ * Ranks no view: Mizan's defaults are not all the cautious choices (jewelry exempt, the gold nisab, debts deducted,
+ * capital gains not purified), and no verified page ranks the views, so it says what Mizan rests on and that the rest
+ * follows its stated rules and the user's choices in settings.
+ */
+export const SHARIA_DISCLAIMER = 'ميزان أداة تنظيم وحساب، وليس جهة فتوى. يستند في مواضع محددة إلى المعايير الشرعية لأيوفي (17 و21 و35) وقرارات مجمع الفقه الإسلامي الدولي (28 و63 و84 و121 و178)، ويذكر رأي دار الإفتاء المصرية حين يختلف، وفي باقي المسائل يتبع قواعده المعلنة واختياراتك في الإعدادات. راجع عالمًا تثق فيه في حالتك الخاصة.';
 
 export const EGYPT_IFTA_NOTE = 'ملاحظة: في فوائد البنوك وشهاداتها خلاف معروف بين العلماء المعاصرين، وميزان لا يقترح أي عائد ثابت محدد مسبقًا، ويقترح البدائل الإسلامية دائمًا. ولدار الإفتاء المصرية رأي يخالف اختيار ميزان في مسائل أخرى، منها عقد تمويل الشراء بالهامش الوارد في فتواها 5075 وبيع المشغولات الذهبية بالتقسيط، ويذكره ميزان في موضعه. اسأل عالمًا تثق فيه في حالتك.';
 

@@ -12,7 +12,9 @@ import {
   ACCOUNT_TYPES, DEFAULT_SETTINGS, RECURRING_FREQUENCIES, TX_TYPES,
 } from '../core/constants.js';
 import { CURRENCY_CODES, isCurrencyCode } from '../core/currencies.js';
-import { baseCurrency, convert, itemCurrency, toBase } from '../core/fx.js';
+import {
+  baseCurrency, convert, currenciesInUse, itemCurrency, toBase,
+} from '../core/fx.js';
 import { percentOf, roundMinor } from '../core/money.js';
 import { addDays, addMonths, diffDays, formatHijri, isValidISO, monthStart } from '../core/dates.js';
 import {
@@ -388,6 +390,26 @@ function holdingRow(ctx, holding, position) {
   return { holding, value: position.value, currency, valueBase };
 }
 
+/**
+ * The emergency fund's rounding allowance (SPEC §6.9): money in another currency is valued at a rate and moves in
+ * whole halalas (or piasters), so a fund filled from a riyal account can end a few piasters short of its target
+ * (2,697.84 ر.س is 37,499.98 ج.م at 13.90). amount = the base value at asOf of one minor unit of the costliest other
+ * currency in use (floored, at least 1); currency = the one whose minor unit bounds it (the base when the other
+ * currency's minor unit is worth less than the base's). { amount: 0, currency: null } with one currency in use, where
+ * every amount is exact.
+ */
+function roundingAllowance(ctx) {
+  let amount = 0;
+  let currency = null;
+  for (const code of currenciesInUse(ctx.state)) {
+    if (code === ctx.base) continue;
+    const perUnit = convert(100, code, ctx.base, ctx.settings, ctx.asOf) / 100; // base minor units in one minor unit
+    const t = Math.max(1, Math.floor(perUnit));
+    if (Number.isFinite(t) && t > amount) { amount = t; currency = perUnit >= 1 ? code : ctx.base; }
+  }
+  return { amount, currency };
+}
+
 function emergencyFund(ctx, accounts, balances, avg) {
   const accountList = accountRows(ctx, accounts, 'emergency', balances);
   const positions = holdingPositions(ctx.state, ctx.asOf);
@@ -397,7 +419,11 @@ function emergencyFund(ctx, accounts, balances, avg) {
   const current = positiveBase(accountList) + holdings.reduce((s, x) => s + positive(x.valueBase), 0);
   const targetMonths = settingNumber(ctx.settings, 'emergencyMonths');
   const target = roundMinor(avg * targetMonths);
-  const gap = Math.max(0, target - current);
+  const shortBy = Math.max(0, target - current);
+  // a shortfall within the rounding allowance is currency rounding, not money still to put aside: the fund is complete
+  const allowance = shortBy > 0 && current > 0 && target > 0 ? roundingAllowance(ctx) : { amount: 0, currency: null };
+  const residue = shortBy > 0 && shortBy <= allowance.amount ? shortBy : 0;
+  const gap = shortBy - residue;
   let status = 'building';
   if (current <= 0) status = 'none';
   else if (gap === 0 && target > 0) status = 'complete';
@@ -407,6 +433,8 @@ function emergencyFund(ctx, accounts, balances, avg) {
     current,
     target,
     gap,
+    residue,
+    residueCurrency: residue > 0 ? allowance.currency : null,
     targetMonths,
     coverageMonths: avg > 0 ? current / avg : 0,
     status,
@@ -419,7 +447,9 @@ function emergencyFund(ctx, accounts, balances, avg) {
  *   target = max(minTarget, avg x cycleFraction x (1 + buffer)), minTarget = avg x minOperatingPct.
  * - obligations: see computeObligations (negative account balances (overdraft, card) due now, debts, zakat,
  *   recurring outflows outside the average, unpaid purification).
- * - emergency: 'emergency' bucket accounts (non-archived) and held holdings; target = avg x months.
+ * - emergency: 'emergency' bucket accounts (non-archived) and held holdings; target = avg x months;
+ *   gap = target - current (>= 0), except that a shortfall within the rounding allowance (one minor unit of another
+ *   currency in use, valued at asOf) is reported as residue (with residueCurrency) and the fund counts as complete.
  * - idle = available - target - obligations (>= 0; always 0 while the average is unknown);
  *   deficit = target + obligations - available (>= 0).
  * - totals.liquid = operating available + emergency fund; earningLiquid = savings-type accounts and

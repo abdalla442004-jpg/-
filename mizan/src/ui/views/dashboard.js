@@ -491,8 +491,16 @@ function overdueZakatRow(ctx, owed) {
       : button('افتح', { variant: 'soft', size: 'sm', onClick: () => ctx.navigate('zakat') }));
 }
 
-/** "28 يوم", "5 أيام": the day count after a number (3 to 10 take the plural). */
-const daysWord = (n) => (n >= 3 && n <= 10 ? 'أيام' : 'يوم');
+/**
+ * A day count as Arabic says it (SPEC §6.12, as the insights and the budget count): "يوم واحد" and "يومين" with no
+ * number before them, "5 أيام" (3 to 10 take the plural), "28 يوم". -> { num (digits, '' for 1 and 2), word }
+ */
+const dayCount = (n) => {
+  if (n === 1) return { num: '', word: 'يوم واحد' };
+  if (n === 2) return { num: '', word: 'يومين' };
+  return { num: digitize(String(n)), word: n >= 3 && n <= 10 ? 'أيام' : 'يوم' };
+};
+const daysText = (n) => { const c = dayCount(n); return c.num ? `${c.num} ${c.word}` : c.word; };
 
 function zakatCard(ctx) {
   const z = ctx.d.zakat;
@@ -505,10 +513,12 @@ function zakatCard(ctx) {
   } else {
     const due = hawl.status === 'due';
     const ago = -hawl.daysLeft;
+    // the big count is the number, or the words themselves for one and two days ("يومين على حولان الحول")
+    const left = dayCount(hawl.daysLeft);
     body.push(h('div.dashboard-zakat-days', { class: due ? 'is-due' : '' },
       due
-        ? h('strong', ago > 0 ? `حلّ ميعادها من ${digitize(String(ago))} ${daysWord(ago)}` : 'حلّ ميعاد الزكاة')
-        : [h('strong.dashboard-zakat-num', digitize(String(hawl.daysLeft))), h('span', ` ${daysWord(hawl.daysLeft)} على حولان الحول`)]),
+        ? h('strong', ago > 0 ? `حلّ ميعادها من ${daysText(ago)}` : 'حلّ ميعاد الزكاة')
+        : [h('strong.dashboard-zakat-num', left.num || left.word), h('span', left.num ? ` ${left.word} على حولان الحول` : ' على حولان الحول')]),
     h('p.muted.small', `${fmtDate(hawl.dueDate, 'long')} · ${hawl.dueDateHijri || hijri(hawl.dueDate)}`));
     // The current hawl only: an earlier hawl's zakat is in its own row above, never added into this estimate.
     if (owed.current) {

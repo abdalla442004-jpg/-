@@ -47,7 +47,8 @@ test('empty state: everything is zero and the average is unknown', () => {
   });
   assert.deepEqual(l.obligations, { items: [], total: 0 });
   assert.deepEqual(l.emergency, {
-    accounts: [], holdings: [], current: 0, target: 0, gap: 0, targetMonths: 6, coverageMonths: 0, status: 'none',
+    accounts: [], holdings: [], current: 0, target: 0, gap: 0, residue: 0, residueCurrency: null, targetMonths: 6,
+    coverageMonths: 0, status: 'none',
   });
   assert.deepEqual(l.idle, {
     amount: 0, byAccount: [], referenceReturnPct: 17, lostMonthlyProfit: 0, lostYearlyProfit: 0, inflationMonthlyLoss: 0,
@@ -1000,6 +1001,53 @@ test('currencies: the emergency fund adds riyal savings and holdings at their ba
   assert.equal(e.status, 'building');
   assert.equal(l.totals.earningLiquid, egp(42990));
   assert.equal(l.totals.liquid, egp(11500 + 42990));
+});
+
+test('currencies: an emergency fund short only by currency rounding is complete, and the residue is reported', () => {
+  // one halala is 14.33 piasters on TODAY, so riyal money moves in steps of 14.33 piasters and a riyal fund can end a
+  // few piasters short of a pound target: a shortfall of at most 14 piasters (one halala, floored) is that rounding
+  const riyalFund = (halalas) => {
+    const f = sarSetup({ estimatedMonthlyExpenses: 1000002 }); // target 6 x 10,000.02 = 60,000.12 EGP
+    f.account({ type: 'bank', currency: 'EGP', openingBalance: egp(20000), openingDate: EARLY });
+    f.account({ type: 'savings', currency: 'SAR', openingBalance: halalas, openingDate: EARLY });
+    return computeLiquidity(f.state, TODAY).emergency;
+  };
+  const near = riyalFund(418702); // 4,187.02 SAR x 14.33 = 59,999.9966: 60,000.00 EGP, 12 piasters short
+  assert.deepEqual([near.target, near.current, near.gap, near.residue, near.residueCurrency, near.status],
+    [6000012, 6000000, 0, 12, 'SAR', 'complete']);
+  assert.equal(near.coverageMonths, 6000000 / 1000002);
+  const far = riyalFund(418701); // 59,999.85 EGP: 27 piasters short, more than one halala is worth
+  assert.deepEqual([far.gap, far.residue, far.residueCurrency, far.status], [27, 0, null, 'building']);
+
+  // the allowance holds whenever riyals are in use, up to and including one floored halala (14 piasters)
+  const poundFund = (piasters, { riyals = true } = {}) => {
+    const f = sarSetup({ estimatedMonthlyExpenses: 1000002 });
+    if (riyals) f.account({ type: 'wallet', currency: 'SAR', openingBalance: sar(100), openingDate: EARLY });
+    f.account({ type: 'savings', currency: 'EGP', openingBalance: piasters, openingDate: EARLY });
+    return computeLiquidity(f.state, TODAY).emergency;
+  };
+  const edge = poundFund(6000012 - 14);
+  assert.deepEqual([edge.gap, edge.residue, edge.residueCurrency, edge.status], [0, 14, 'SAR', 'complete']);
+  const over = poundFund(6000012 - 15);
+  assert.deepEqual([over.gap, over.residue, over.status], [15, 0, 'building']);
+  // pounds only: every amount is exact, so even 2 piasters are still to put aside
+  const exact = poundFund(6000012 - 2, { riyals: false });
+  assert.deepEqual([exact.gap, exact.residue, exact.residueCurrency, exact.status], [2, 0, null, 'building']);
+  // an empty fund is not complete, whatever the currencies
+  const empty = poundFund(0);
+  assert.deepEqual([empty.gap, empty.residue, empty.status], [6000012, 0, 'none']);
+
+  // base SAR with pounds in use: one piaster is worth less than a halala, so the allowance is one halala of the base
+  const sarBase = (halalas) => {
+    const f = riyalBase(); // target 6 x 3,000 = 18,000 SAR
+    f.account({ type: 'bank', currency: 'EGP', openingBalance: egp(1000), openingDate: EARLY });
+    f.account({ type: 'savings', currency: 'SAR', openingBalance: halalas, openingDate: EARLY });
+    return computeLiquidity(f.state, TODAY).emergency;
+  };
+  const one = sarBase(sar(18000) - 1);
+  assert.deepEqual([one.gap, one.residue, one.residueCurrency, one.status], [0, 1, 'SAR', 'complete']);
+  const two = sarBase(sar(18000) - 2);
+  assert.deepEqual([two.gap, two.residue, two.status], [2, 0, 'building']);
 });
 
 test('currencies: with every account in the base currency nothing converts, whatever the base', () => {

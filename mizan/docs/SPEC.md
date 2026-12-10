@@ -252,8 +252,10 @@ nisab notes that the hawl lapses and a new one starts only when the wealth reach
 - **Shares.** Stock and equity-fund items carry `claimIds` = `ZAKAT_SHARES_CLAIMS` (AAOIFI SS 35, IIFA 121 (13/3), Dar
   al-Ifta fatwa 8767, IIFA 28 (4/3)) and their `sourceIds`. The note (formal Arabic) gives both views: zakat on the share
   of the company's zakatable assets per share (SS 35 and IIFA 121), else on the income only; fatwa 8767: no zakat on the
-  principal of shares not held for trade, 2.5% of the profit (set 0% to follow it). 100% is Mizan's precaution, and 0%
-  applies when the company or fund pays the zakat itself (IIFA 28).
+  principal of a non-commercial company's shares (service, productive, industrial) not bought for trade, 2.5% of the
+  profit (set 0% to follow it), while a commercial company's shares are zakated as trade goods at market value. Every
+  copy that offers the profit-only view (0%) keeps its condition. 100% is Mizan's precaution, and 0% applies when the
+  company or fund pays the zakat itself (IIFA 28).
 
 ### 6.3 `purification.js`
 ```js
@@ -338,8 +340,8 @@ computeLiquidity(state, asOf) → {
   needsEstimate: boolean,                          // source === 'none'
   operating: { accounts: [{ account, balance }], available, target, minTarget, daysToPayday|null, cycleFraction },
   obligations: { items: [{ kind: 'debt'|'zakat'|'recurring', label, amount, dueDate, refId }], total },
-  emergency: { accounts: [{account, balance}], holdings: [{holding, value}], current, target, gap, targetMonths,
-               coverageMonths, status: 'none'|'building'|'complete' },
+  emergency: { accounts: [{account, balance}], holdings: [{holding, value}], current, target, gap, residue,
+               residueCurrency, targetMonths, coverageMonths, status: 'none'|'building'|'complete' },
   idle: { amount, byAccount: [{ accountId, amount }], referenceReturnPct, lostMonthlyProfit, lostYearlyProfit, inflationMonthlyLoss },
   deficit,                                          // operating shortfall (target + obligations − available), >= 0
   totals: { liquid, earningLiquid, nonEarningLiquid, idleRatioPct },
@@ -367,7 +369,14 @@ Rules:
 - idle.byAccount: take the idle amount from operating accounts with the largest balances first (bank and wallet
   before cash on ties), never more than an account's balance.
 - emergency: accounts with bucket 'emergency' + holdings with bucket 'emergency'. target = avg × emergencyMonths.
-  status: none (current 0), building, complete (gap 0 and target > 0).
+  status: none (current 0), building, complete (gap 0 and target > 0). Rounding allowance: money in another currency
+  moves in whole halalas or piasters, so a fund can end a few piasters short only because it was converted. With a
+  currency other than the base in use (`currenciesInUse`), a shortfall (target − current) of at least 1 and at most the
+  base value at asOf of one minor unit of such a currency (floored, at least 1; the largest over the currencies in use)
+  is `residue`, `gap` is 0 and the fund is complete; `residueCurrency` names the currency whose minor unit bounds it
+  (the base when one minor unit of the other currency is worth less than one of the base). Otherwise residue 0 and
+  residueCurrency null. With one currency in use every amount is exact and nothing is forgiven. Readiness, advice,
+  insights, the allocation plan, the plan screen and the dashboard all read this one result.
 - referenceReturnPct = expectedReturnFor('money_market', settings). lostMonthlyProfit = idle × ref/12,
   lostYearlyProfit = idle × ref, inflationMonthlyLoss = idle × inflationPct/12 (all rounded).
 
@@ -672,7 +681,8 @@ next step. Never show raw ids or English to the user.
   (default 100% as a precaution; for long-term holdings the user may lower it to the company's zakatable-asset ratio,
   IIFA resolutions 28 (4/3) and 121 (13/3) (a footnote on the Academy's page for 28 points to a resolution 120 (13/3) on
   the same subject; the page Mizan verified is numbered 121) and AAOIFI SS 35 4/2/4; Dar al-Ifta fatwa 8767 levies zakat
-  on non-trade shares on the profit only, and the learn screen states both views; 0% when the company or fund pays the
+  on the profit only for a non-commercial company's shares not bought for trade and at market value for a commercial
+  company's shares, and the learn screen states both views; 0% when the company or fund pays the
   zakat itself); a business share by its
   zakatable assets only (cash, stock at market value, collectible receivables, minus its near debts; no zakat on
   equipment and premises); real estate bought with the intent to trade (resell for profit) at market value (100%) even
@@ -1147,7 +1157,8 @@ Hidden when `sample` resolves null or a call rejects `not_granted`/`sampling_dis
     labelled as such. SS 21 says nothing on capital gains, so `purifyCapitalGains` stays optional. Copy states no
     scholars' positions on capital gains (none verified).
   - Zakat on shares: AAOIFI SS 35 4/2/4 and IIFA 121 (zakatable assets per share) differ from Dar al-Ifta fatwa 8767
-    (profit only, for shares not held for trade). State both (a footnote on the Academy's page for 28 names a resolution
+    (profit only, for a non-commercial company's shares not bought for trade; a commercial company's shares at market
+    value). State both, each with its condition (a footnote on the Academy's page for 28 names a resolution
     120 (13/3) on the same subject; the verified page is numbered 121). `ZAKAT_SHARES_CLAIMS` (zakat.js) carries the four
     claims; IIFA 28 (4/3) backs the 0% for a company or fund that pays the zakat itself.
 - **Sharia (§11 applies in full).** Never recommend a non-compliant class (only compliant classes, as in

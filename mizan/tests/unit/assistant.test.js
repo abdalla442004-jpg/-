@@ -40,7 +40,10 @@ test('rules: Sharia guidance follows Mizan\'s rules, names a body only when its 
   const end = ASSISTANT_RULES.indexOf('\nINVESTING\n', start);
   assert.ok(start > 0 && end > start, 'SHARIA comes before INVESTING');
   const sharia = ASSISTANT_RULES.slice(start, end);
-  assert.match(sharia, /follows Mizan's Sharia rules, which take the cautious view/);
+  // Mizan's rules are not all the cautious choices (jewelry exempt, the gold nisab, debts deducted): the rules never say
+  // they are, so Claude does not tell the user so either
+  assert.match(sharia, /follows Mizan's Sharia rules and the user's choices in settings \(never call them the cautious view: some defaults are not\)/);
+  assert.doesNotMatch(sharia, /which take the cautious view|الأحوط/);
   assert.match(sharia, /name one only when it is in the "sources" list of a tool result or of the data/);
   assert.match(sharia, /Never recommend riba/);
   assert.match(sharia, /gold must be exchanged hand to hand/, 'kept');

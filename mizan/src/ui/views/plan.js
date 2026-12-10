@@ -13,7 +13,6 @@ import {
 } from '../format.js';
 import { ASSET_CLASSES, DEFAULT_SETTINGS, SHARIA_DISCLAIMER } from '../../core/constants.js';
 import { CURRENCIES, isCurrencyCode } from '../../core/currencies.js';
-import { convert, currenciesInUse } from '../../core/fx.js';
 import { sourcesFor } from '../../core/sources.js';
 import { resolveHoldingBucket, activeGoalIds } from '../../domain/ledger.js';
 import { buildAllocationPlan } from '../../domain/allocation.js';
@@ -105,29 +104,19 @@ export function monthsText(settings, months) {
   return Number.isInteger(n) && n >= 1 ? investText(settings).months(n) : `${num(n, 1)} شهر`;
 }
 
+/** Days as Arabic counts them (SPEC §6.12): "يوم واحد", "يومين", "3 أيام", "11 يوم", the forms budget and insights use. */
+const DAY_FORMS = ['يوم واحد', 'يومين', 'أيام', 'يوم'];
+
 /**
- * The emergency fund as the plan and the dashboard show it. Money in another currency is valued at a rate and moves
- * in whole halalas (or piasters), so a fund filled from a riyal account can end a few piasters short of its target
- * (2,697.84 ر.س is 37,499.98 ج.م at 13.90): with more than one currency in use, a gap of at most one minor unit of a
- * currency in use (valued in the base currency) is that rounding, not money still to put aside, and the fund counts
- * as complete. With one currency every amount is exact and nothing is snapped.
- * -> { status, gap, residue (the gap left out, 0 when none), minorName (of the currency behind the tolerance) }
+ * The emergency fund as the plan and the dashboard show it. The domain counts a fund short only by currency rounding
+ * as complete and reports that shortfall as residue (liquidity.emergency, SPEC §6.9), so readiness, advice and
+ * insights agree with what is shown here; this adds the name of the minor unit behind the residue.
+ * -> { status, gap, residue (the shortfall left out, 0 when none), minorName ('' when no residue) }
  */
 export function emergencyShown(ctx, em) {
-  const { state } = ctx;
-  const base = baseOf(ctx);
-  let tolerance = 0;
-  let minorName = '';
-  for (const code of currenciesInUse(state)) {
-    if (code === base || !CURRENCIES[code]) continue;
-    const perUnit = convert(100, code, base, state.settings, ctx.today) / 100; // base minor units in one minor unit of code
-    const t = Math.max(1, Math.floor(perUnit));
-    if (Number.isFinite(t) && t > tolerance) { tolerance = t; minorName = CURRENCIES[code].minorName; }
-  }
-  if (em.status === 'building' && em.target > 0 && em.gap > 0 && em.gap <= tolerance) {
-    return { status: 'complete', gap: 0, residue: em.gap, minorName };
-  }
-  return { status: em.status, gap: em.gap, residue: 0, minorName };
+  const residue = em.residue > 0 ? em.residue : 0;
+  const minorName = residue > 0 ? CURRENCIES[em.residueCurrency]?.minorName || '' : '';
+  return { status: em.status, gap: em.gap, residue, minorName };
 }
 
 function stepLabel(a) {
@@ -217,7 +206,7 @@ function liquidityPicture(ctx, liq) {
   // 2. operating target
   let targetHint;
   if (liq.needsEstimate) targetHint = 'لسه مش عارفين متوسط مصاريفك، فمش قادرين نحدد المبلغ ده بدقة.';
-  else if (hasPayday) targetHint = `فاضل ${digitize(String(op.daysToPayday))} ${op.daysToPayday >= 3 && op.daysToPayday <= 10 ? 'أيام' : 'يوم'} على القبض (يوم ${digitize(String(payday))} من الشهر)، فبنسيب لك مصاريف الفترة دي بس سائلة، مش شهر كامل.`;
+  else if (hasPayday) targetHint = `فاضل ${investText(settings).count(op.daysToPayday, DAY_FORMS)} على القبض (يوم ${digitize(String(payday))} من الشهر)، فبنسيب لك مصاريف الفترة دي بس سائلة، مش شهر كامل.`;
   else targetHint = 'ماحددتش يوم قبض، فبنسيب لك مصاريف شهر كامل سائلة علشان تطمّن.';
   const cycleLine = hasPayday
     ? `نسبة الفترة الباقية = ${digitize(String(op.daysToPayday))} يوم ÷ طول دورة القبض = ${pct(op.cycleFraction * 100, 0)}`
@@ -275,9 +264,9 @@ function liquidityPicture(ctx, liq) {
     how: how('إزاي اتحسبت؟',
       h('p', 'هدف الصندوق = متوسط المصاريف الشهرية × عدد شهور الطوارئ اللي اخترتها.'),
       eq(sm(avg), ` × ${monthsText(settings, em.targetMonths)} = `, sm(em.target)),
-      eq('الناقص = ', sm(em.target), ' − ', sm(em.current), ' = ', sm(em.gap)),
+      eq('الناقص = ', sm(em.target), ' − ', sm(em.current), ' = ', sm(em.gap + shown.residue)),
       shown.residue > 0
-        ? h('p', `الفرق ده أقل من ${shown.minorName} واحدة بسعر الصرف، وجاي من تحويل العملة، فبنعتبر الصندوق مكتمل.`)
+        ? h('p', `الفرق ده مش أكتر من ${shown.minorName} واحدة بسعر الصرف، وجاي من تحويل العملة، فبنعتبر الصندوق مكتمل.`)
         : null),
   }));
 

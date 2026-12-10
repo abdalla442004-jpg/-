@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   parseAmount, parseQuantity, roundMinor, toMinor, fromMinor, percentOf, allocateProportional,
   formatMoney, normalizeDigits, floorToStep,
@@ -204,6 +205,18 @@ test('Sharia texts: foreign currency earns nothing of its own; the jewelry notes
   assert.equal(ZAKAT_JEWELRY_OPTIONS.zakatable.note, 'رأي الحنفية: تجب الزكاة في الحُلي إذا بلغ النصاب.');
   for (const [key, o] of Object.entries(ZAKAT_JEWELRY_OPTIONS)) {
     assert.doesNotMatch(`${o.label} ${o.note}`, /أحوط|الأرجح|الراجح|الأصح|الأقوى|المعتمد|وعليه الفتوى/, key);
+  }
+});
+
+test('Sharia texts: the disclaimer ranks no view, and the README and the methodology quote it as it is', () => {
+  // Mizan's defaults are not all the cautious choices (jewelry exempt, the gold nisab, debts deducted, capital gains not
+  // purified) and no verified page ranks the views, so the disclaimer never says that Mizan takes the cautious view
+  assert.doesNotMatch(SHARIA_DISCLAIMER, /أحوط|الأرجح|الراجح|الأصح|الأقوى/);
+  assert.match(SHARIA_DISCLAIMER, /وفي باقي المسائل يتبع قواعده المعلنة واختياراتك في الإعدادات/);
+  const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
+  for (const file of ['../../README.md', '../../docs/sharia-methodology.md']) {
+    assert.ok(read(file).includes(SHARIA_DISCLAIMER), `${file} quotes SHARIA_DISCLAIMER as it is`);
+    assert.doesNotMatch(read(file), /بياخد بالأحوط|يأخذ بالرأي الأحوط/, file);
   }
 });
 

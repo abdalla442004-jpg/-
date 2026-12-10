@@ -2,7 +2,8 @@
 // on demo data, guided execution, pending recurring post / skip with undo, hidden amounts, a Saudi-riyal case (riyals
 // as the base currency too), then the same screens inside (fake) Claude. Also: an earlier hawl's unpaid zakat on the
 // dashboard (and a hawl closed on its due day: due today, not late), the first tracked month's net worth, the plan at
-// 320px, an emergency fund short only by currency rounding, and the plan's pure helpers (checked in Node).
+// 320px, an emergency fund short only by currency rounding (complete for the readiness and the advice too), days
+// counted in Arabic on the dashboard zakat card and in the plan's payday hint, and the plan's pure helpers (in Node).
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
@@ -478,10 +479,11 @@ async function narrowPlan({ openApp, assert, shotsDir }) {
   await app.context.close();
 }
 
-// A fund a few piasters short only because riyals were converted (the demo holds riyals) reads as complete on the plan
-// and on the dashboard meter, says why, and the dashboard drops its "still short" hint. The gap is computed in Node
-// from the page's own state.
-async function roundingResidue({ page, h, assert }) {
+// A fund a few piasters short only because riyals were converted (the demo holds riyals) is complete in the domain
+// (liquidity.emergency: gap 0, the shortfall reported as residue), so the plan, the dashboard meter, the readiness
+// checklist and the advice all agree: no "still short" hint and no "complete the fund" advice. The gap is computed in
+// Node from the page's own state.
+async function roundingResidue({ page, h, assert, shotsDir }) {
   const src = (p) => pathToFileURL(path.join(__dirname, '..', '..', '..', 'src', p)).href;
   const { getDerived } = await import(src('domain/derive.js'));
   await h.reset();
@@ -493,18 +495,83 @@ async function roundingResidue({ page, h, assert }) {
   const fund = st.accounts.find((a) => a.isEmergencyFund);
   assert.ok(gap > 100 && fund, `the demo fund is short (${gap}) and has an account`);
   await h.dispatch({ type: 'tx/add', tx: { type: 'income', amount: gap - 3, accountId: fund.id, categoryId: 'inc_other', date: day, note: 'تكملة الطوارئ' } });
-  assert.equal(getDerived(await h.state(), day).liquidity.emergency.gap, 3, 'the fund is now 3 piasters short');
+  const em = getDerived(await h.state(), day).liquidity.emergency;
+  assert.deepEqual([em.status, em.gap, em.residue, em.residueCurrency], ['complete', 0, 3, 'SAR'],
+    'the fund is 3 piasters short only by riyal rounding: complete, with the residue reported');
   await h.goto('plan');
-  const row = await page.locator('.plan-row[data-row="emergency"]').innerText();
+  const emRow = page.locator('.plan-row[data-row="emergency"]');
+  const row = await emRow.innerText();
   assert.ok(row.includes('مكتمل') && row.includes('كسور من تحويل العملة') && !row.includes('ناقصه'), `plan emergency row: ${row}`);
+  await emRow.locator('summary').first().click();
+  const how = await emRow.innerText();
+  // the equation still shows the real difference, then says why it does not count
+  const shortLine = how.slice(how.indexOf('الناقص ='));
+  assert.ok(shortLine.split('\n')[0].includes('0.03') && how.includes('مش أكتر من هللة واحدة بسعر الصرف'), `plan emergency how: ${how}`);
+  await emRow.screenshot({ path: path.join(shotsDir, 'plan-emergency-rounding.png') });
   await h.goto('dashboard');
   const legend = await page.locator('.dashboard-legend-item[data-legend="emergency"]').innerText();
   assert.ok(legend.includes('مكتمل') && legend.includes('6 شهور'), `dashboard meter: ${legend}`);
   assert.ok(!(await h.mainText()).includes('صندوق الطوارئ لسه ناقص'), 'no "still short" hint for a rounding gap');
+  // readiness and advice read the same result: the fund is done and nothing asks to complete it
+  await h.goto('advice');
+  const ready = page.locator('.advice-ready-row[data-item="emergency"]');
+  assert.equal(await ready.getAttribute('data-status'), 'ok', 'readiness: the emergency fund is complete');
+  assert.ok((await ready.innerText()).includes('مكتمل'), await ready.innerText());
+  assert.equal(await page.locator('.advice-item[data-advice="emergency-first"]').count(), 0, 'no "complete the fund" advice');
+  assert.ok(!(await h.mainText()).includes('كمّل صندوق الطوارئ'), 'no "complete the fund" text');
+  await page.locator('.advice-readiness').screenshot({ path: path.join(shotsDir, 'advice-readiness-rounding.png') });
 }
 
-// The plan's pure helpers, in Node: months are counted in Arabic, and an emergency gap smaller than one minor unit of
-// a foreign currency in use (left by converting riyals) counts as complete.
+// Days are counted the Arabic way (SPEC §6.12) on the dashboard zakat card and in the plan's payday hint: one day is
+// "يوم واحد" and two are "يومين", with no figure ("1 يوم" and "2 يوم" are wrong); 3–10 take "أيام", 11 and up "يوم".
+// The hawl start and the payday that give each count are found in Node with the domain's own hawlInfo and payCycle.
+async function dayCounts({ page, h, assert, shotsDir }) {
+  const src = (p) => pathToFileURL(path.join(__dirname, '..', '..', '..', 'src', p)).href;
+  const { hawlInfo } = await import(src('domain/zakat.js'));
+  const { payCycle } = await import(src('domain/liquidity.js'));
+  await h.reset();
+  await h.loadDemo();
+  await h.finishOnboarding();
+  const day = await page.evaluate(() => {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  });
+  const settings = (await h.state()).settings;
+  const startFor = (daysLeft) => {
+    for (let k = -420; k <= -300; k += 1) {
+      const hawlStartDate = addDays(day, k);
+      if (hawlInfo({ settings: { ...settings, hawlStartDate } }, day).daysLeft === daysLeft) return hawlStartDate;
+    }
+    throw new Error(`no hawl start ${daysLeft} days from ${day}`);
+  };
+  const plainText = async (loc) => (await loc.innerText()).replace(/[\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim();
+  const zakatDays = page.locator('.dashboard-zakat .dashboard-zakat-days');
+  for (const [daysLeft, want] of [[1, 'يوم واحد على حولان الحول'], [2, 'يومين على حولان الحول'], [3, '3 أيام على حولان الحول'],
+    [11, '11 يوم على حولان الحول'], [-1, 'حلّ ميعادها من يوم واحد'], [-2, 'حلّ ميعادها من يومين']]) {
+    await h.dispatch({ type: 'settings/update', patch: { hawlStartDate: startFor(daysLeft) } });
+    await h.goto('dashboard');
+    const text = await plainText(zakatDays);
+    assert.equal(text, want, `dashboard zakat card, ${daysLeft} days`);
+    assert.ok(!/(^|\D)[12] يوم/.test(text), `no "1 يوم" or "2 يوم": ${text}`);
+    if (daysLeft === 2) await page.locator('.dashboard-zakat').screenshot({ path: path.join(shotsDir, 'dashboard-zakat-two-days.png') });
+  }
+  const paydayFor = (n) => {
+    for (let p = 1; p <= 31; p += 1) if (payCycle(day, p)?.daysToPayday === n) return p;
+    throw new Error(`no payday ${n} days from ${day}`);
+  };
+  const targetRow = page.locator('.plan-row[data-row="target"] .plan-row-hint');
+  for (const [n, want] of [[1, 'فاضل يوم واحد على القبض'], [2, 'فاضل يومين على القبض'], [5, 'فاضل 5 أيام على القبض']]) {
+    await h.dispatch({ type: 'settings/update', patch: { payday: paydayFor(n) } });
+    await h.goto('plan');
+    const text = await plainText(targetRow);
+    assert.ok(text.startsWith(want), `plan payday hint, ${n} days: ${text}`);
+    if (n === 1) await page.locator('.plan-row[data-row="target"]').screenshot({ path: path.join(shotsDir, 'plan-payday-one-day.png') });
+  }
+}
+
+// The plan's pure helpers, in Node: months are counted in Arabic, and the emergency fund is shown as the domain
+// computed it, naming the minor unit behind a rounding residue.
 async function planHelpers({ assert }) {
   const src = (p) => pathToFileURL(path.join(__dirname, '..', '..', '..', 'src', p)).href;
   const { emergencyShown, monthsText } = await import(src('ui/views/plan.js'));
@@ -516,12 +583,13 @@ async function planHelpers({ assert }) {
     ['6 شهور', 'شهرين', 'شهر', '12 شهر', '1.5 شهر', 'شهر', '0.3 شهر'], 'months are counted in Arabic');
   assert.ok(state.accounts.some((a) => a.currency === 'SAR'), 'the demo holds riyals');
   const ctx = { state, today: day };
-  const em = (gap) => ({ status: 'building', target: 3750000, current: 3750000 - gap, gap });
-  const snapped = emergencyShown(ctx, em(2));
-  assert.deepEqual([snapped.status, snapped.gap, snapped.residue, snapped.minorName], ['complete', 0, 2, 'هللة'], 'a 2-piaster gap from riyal rounding is complete');
-  assert.equal(emergencyShown(ctx, em(5000)).status, 'building', 'a real gap stays building');
-  const poundsOnly = { ...state, accounts: state.accounts.filter((a) => a.currency !== 'SAR'), holdings: [], debts: [], goals: [] };
-  assert.equal(emergencyShown({ state: poundsOnly, today: day }, em(2)).status, 'building', 'pounds only: no currency rounding to forgive');
+  const em = (gap, residue = 0, residueCurrency = null) => ({
+    status: gap > 0 ? 'building' : 'complete', target: 3750000, current: 3750000 - gap - residue, gap, residue, residueCurrency,
+  });
+  const snapped = emergencyShown(ctx, em(0, 2, 'SAR'));
+  assert.deepEqual([snapped.status, snapped.gap, snapped.residue, snapped.minorName], ['complete', 0, 2, 'هللة'], 'a 2-piaster residue from riyal rounding');
+  const real = emergencyShown(ctx, em(5000));
+  assert.deepEqual([real.status, real.gap, real.residue, real.minorName], ['building', 5000, 0, ''], 'a real gap stays building');
 }
 
 async function saudi({ page, h, assert }) {
@@ -618,6 +686,7 @@ module.exports = {
     await firstMonth(ctx);
     await narrowPlan(ctx);
     await roundingResidue(ctx);
+    await dayCounts(ctx);
     await hiddenAmounts(ctx);
     await inClaude(ctx);
     // Last, so a domain that predates SPEC 13 does not hide the other steps.

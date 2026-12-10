@@ -539,7 +539,12 @@ test('computeZakat: a business share counts only its zakatable assets; shares sa
     assert.match(item.note, /معيار أيوفي للزكاة \(35\)/);
     assert.match(item.note, /121 \(13\/3\)/);
     assert.match(item.note, /دار الإفتاء المصرية \(فتوى 8767\)/);
-    assert.match(item.note, /على رأي دار الإفتاء اجعلها 0%/);
+    // fatwa 8767 limits zakat on the profit only to a non-commercial company's shares not bought for trade; a commercial
+    // company's shares are zakated at market value, so 0% is offered for the first only
+    assert.match(item.note, /أسهم الشركة غير التجارية \(الخدمية والإنتاجية والصناعية\) التي لم تشترها للتجارة لا زكاة في أصلها/);
+    assert.match(item.note, /أما أسهم الشركة التجارية فتُزكّى زكاة عروض التجارة بقيمتها السوقية/);
+    assert.match(item.note, /على رأي دار الإفتاء اجعلها 0% في أسهم الشركة غير التجارية/);
+    assert.doesNotMatch(item.note, /أن الأسهم غير التجارية/);
     assert.doesNotMatch(item.note, /3\/4|3\/13|120/);
     assert.deepEqual(item.claimIds, [...ZAKAT_SHARES_CLAIMS]);
     assert.deepEqual(item.sourceIds, ['aaoifi-ss35', 'iifa-121', 'ifta-fatwa-8767', 'iifa-28']);

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fixture, egp } from './_helpers.js';
+import { fixture, egp, sar, sarRates } from './_helpers.js';
 import { TODAY, OPENED, addR, addF, moneyHolding, deepFreeze } from './_investFixtures.js';
 import {
   investReadiness, buildAdvice, getAdvice, pickDashboardAdvice,
@@ -168,6 +168,31 @@ test('F with half an emergency fund: partial, blocking; with none: todo', () => 
   assert.equal(ritem(z, 'emergency').data.gap, 8400000);
   assert.deepEqual(ritem(z, 'emergency').action.params, { mode: 'manual', amount: 8400000 });
   assert.ok(ids(z).includes('emergency-first'));
+});
+
+test('F with a fund short only by currency rounding: complete for readiness, advice, insights and the plan', () => {
+  // 5 piasters short of 84,000 EGP with riyals in use (one halala is 14.33 piasters): rounding, not money to put aside
+  const f = fixture({ today: TODAY, settings: { fxRates: sarRates() } });
+  addF(f, { savings: egp(84000) - 5 });
+  f.account({ type: 'wallet', name: 'محفظة ريال', currency: 'SAR', openingBalance: sar(100), openingDate: '2026-08-01' });
+  const a = getAdvice(f.state, TODAY);
+  const em = ritem(a, 'emergency');
+  assert.deepEqual([em.status, em.blocking, em.action, em.data.gap], ['ok', false, null, 0]);
+  assert.equal(a.readiness.ready, true);
+  assert.ok(!ids(a).includes('emergency-first'), ids(a).join(', '));
+  assert.ok(ids(a).includes('contribution'), 'ready: the monthly amount is offered');
+  const d = getDerived(f.state, TODAY);
+  assert.ok(!d.insights.some((x) => x.id === 'emergency-fund'), 'no "still short" insight');
+  assert.ok(!d.plan.actions.some((x) => x.step === 'emergency'), 'the allocation plan puts nothing in the fund');
+  assertInvariants(f.state, a);
+
+  // the same 5 piasters with pounds only are still missing
+  const p = fixture({ today: TODAY });
+  addF(p, { savings: egp(84000) - 5 });
+  const b = getAdvice(p.state, TODAY);
+  assert.equal(ritem(b, 'emergency').status, 'partial');
+  assert.deepEqual(ritem(b, 'emergency').action.params, { mode: 'manual', amount: 5 });
+  assert.ok(ids(b).includes('emergency-first'));
 });
 
 test('an empty state: liquidity and emergency unknown, not ready, asks for expenses', () => {

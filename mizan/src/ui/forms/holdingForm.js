@@ -346,8 +346,10 @@ export function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
     setLabelText(fZakat, assetClass === 'business' ? 'نسبة الأموال الزكوية من قيمة حصتك %' : 'نسبة الزكاة %');
     const shares = assetClass === 'stock' || assetClass === 'equity_fund';
     const hint = shares
-      // the two views on shares held long term, with their verified sources; 100% is Mizan's precaution
-      ? `لو شايل الأسهم أو الصندوق للاقتناء طويل الأجل ففي زكاتها رأيين: على نصيبك من الأصول الزكوية للشركة (اسأل الشركة أو الصندوق عن النسبة)، أو في الربح بس (وساعتها خليها ${pct(0, 0)}). لو مش متأكد سيبها ${pct(100, 0)}، ودي احتياط من ميزان.`
+      // the two views on shares held long term, with their verified sources; profit only applies under each view's own
+      // condition (a non-commercial company in fatwa 8767, no zakatable assets in SS 35 and IIFA 121); 100% is
+      // Mizan's precaution
+      ? `لو شايل الأسهم أو الصندوق للاقتناء طويل الأجل ففي زكاتها رأيين: على نصيبك من الأصول الزكوية للشركة (اسأل الشركة أو الصندوق عن النسبة)، أو في الربح بس لو الشركة مش تجارية أو ما عندهاش أصول زكوية (وساعتها خليها ${pct(0, 0)}). لو مش متأكد سيبها ${pct(100, 0)}، ودي احتياط من ميزان.`
       : assetClass === 'real_estate' ? `السكن أو الإيجار: لا زكاة في قيمة العقار، والزكاة في الإيجار اللي وفّرته بس (${pct(0, 0)}). العقار اللي اشتريته بنية التجارة بيتزكّى بقيمته السوقية (${pct(100, 0)}) حتى لو لسه ما عرضتهوش للبيع. تقدر تعدّل النسبة.`
         : assetClass === 'business' ? `لازم تكتب النسبة: بس الأموال الزكوية في المشروع هي اللي بتتحسب (النقد والديون المرجوة والبضاعة)، من غير المعدات والمباني والأثاث والسيارات. لو المشروع بيخرج الزكاة عنك اكتب ${digitize('0')}.`
           : 'النسبة اللي بتدخل في وعاء الزكاة من قيمة الاستثمار.';
