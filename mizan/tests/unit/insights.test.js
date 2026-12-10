@@ -165,7 +165,7 @@ test('zakat due: danger once the hawl is reached; paid zakat clears it', () => {
   assert.ok(due);
   assert.equal(due.severity, 'danger');
   assert.equal(due.action.route, 'zakat');
-  assert.match(due.message, /متأخرة 8 يوم/);
+  assert.match(due.message, /متأخرة 8 أيام/);
   f.tx({ type: 'zakat', amount: egp(100000), accountId: bank.id, hawlKey: '2026-12-01', date: '2026-12-08' });
   assert.equal(byId(run(f), 'zakat-due'), undefined);
 });
@@ -581,4 +581,32 @@ test('rebalance and non-target: the same holdings as the rebalancing plan', () =
   addSmall('islamic_deposit', 200000); addSmall('money_market', 50000); addSmall('sukuk', 200000); addSmall('gold', 200000); addSmall('equity_fund', 350000);
   addSmall('stock', 30000);
   assert.equal(byId(run(small.f), 'non-target'), undefined);
+});
+
+test('counts read as Arabic: one, the dual alone, 3 to 10 plural, 11 and up singular', () => {
+  // the zakat-due insight counts the days late; the recurring insight counts the pending operations
+  const late = (days) => {
+    const { f, bank } = healthy({ zakatCalendar: 'gregorian', hawlStartDate: '2025-12-01' }); // due 2026-12-01
+    f.tx({ type: 'income', amount: egp(200000), accountId: bank.id, categoryId: 'inc_business', date: '2026-02-01' });
+    return byId(run(f, `2026-12-${String(1 + days).padStart(2, '0')}`), 'zakat-due').message;
+  };
+  assert.match(late(1), /\(متأخرة يوم واحد\)/);
+  assert.match(late(2), /\(متأخرة يومين\)/);
+  assert.match(late(3), /\(متأخرة 3 أيام\)/);
+  assert.match(late(12), /\(متأخرة 12 يوم\)/);
+  const { f, bank } = healthy();
+  const rule = (name) => f.recurring({
+    name, frequency: 'monthly', startDate: '2026-12-01', template: { type: 'expense', amount: egp(100), accountId: bank.id, categoryId: 'exp_food' },
+  });
+  rule('نت');
+  assert.match(byId(run(f), 'recurring-pending').message, /فيه عملية واحدة جه معادها/);
+  rule('كهربا');
+  assert.match(byId(run(f), 'recurring-pending').message, /فيه عمليتين جه معادها/);
+  const none = healthy({ estimatedMonthlyExpenses: egp(10000) });
+  none.emergency; // a full fund: no emergency insight; an empty one names the months target
+  const empty = fixture({ today: TODAY, settings: { estimatedMonthlyExpenses: egp(10000), emergencyMonths: 2 } });
+  empty.account({ type: 'bank', name: 'بنك', openingBalance: egp(12000), openingDate: '2026-01-01' });
+  const em = run(empty).find((i) => i.id.startsWith('emergency'));
+  assert.ok(em, ids(run(empty)).join());
+  assert.match(em.message, /\(شهرين مصاريف\)/);
 });
