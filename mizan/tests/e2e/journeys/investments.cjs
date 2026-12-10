@@ -1,6 +1,8 @@
-// Investments + zakat journey: holding form, buy/sell/profit, price, metal prices, details sheet, delete + undo,
-// zakat hawl, payment, closing the hawl, purification, a Saudi-riyal case, zakat and purification owed in pounds and
-// riyals (SPEC 13.4), and the same screens in fake-Claude mode.
+// Investments + zakat journey: holding form (class cards, units, linked sources), buy/sell/profit, price, metal prices,
+// details sheet, delete + undo (holding and transaction), zakat hawl, payment (overdraft note), closing the hawl (its
+// warnings), purification, a Saudi-riyal case, zakat and purification owed in pounds and riyals (SPEC 13.4), closing
+// without a metal price and below the nisab, the prices' date and currency, a sale from the advice plan, the drift card,
+// and the same screens in fake-Claude mode.
 const SAR_NOTE = '// needs SPEC 13 domain';
 
 async function sarSupported(h) {
@@ -81,6 +83,25 @@ async function core({ page, h, assert }) {
   assert.equal(cert.openingCost, 1000000);
   await h.expectText('شهادة البركة');
 
+  // ---- holding form: foreign currency is a hedge with no return of its own; the unit list has no legacy unit; the
+  // conditions, the two views on shares' zakat and the prohibited list link their verified sources
+  await h.click('استثمار جديد');
+  const fcCard = await h.modal().locator('.hf-class[data-value="foreign_currency"]').innerText();
+  assert.ok(fcCard.includes('مفيش عائد') && !fcCard.includes('عائد متوقع'), `foreign currency card: ${fcCard}`);
+  await h.click('.hf-class[data-value="foreign_currency"]');
+  const units = await h.modal().locator('select[name="unit"] option').evaluateAll((els) => els.map((o) => o.value));
+  assert.ok(!units.includes('egp') && units.includes('money') && units.includes('sar'), `units of a pound holding: ${units}`);
+  assert.equal(await h.modal().locator('select[name="unit"]').inputValue(), 'usd');
+  await h.click('تغيير النوع');
+  await h.click('.hf-class[data-value="stock"]');
+  assert.ok(await h.modal().locator('.hf-zakat-hint .source-links a.source-link').count() >= 3, 'the shares zakat hint links its sources');
+  assert.match(await h.modal().locator('.hf-zakat-hint').innerText(), /رأيين[\s\S]*احتياط من ميزان/);
+  assert.ok(await h.modal().locator('.hf-checklist .source-links').count() >= 2, 'stock conditions link their sources');
+  await h.click('تغيير النوع');
+  await h.click('.hf-class[data-value="other"]');
+  assert.equal(await h.modal().locator('.hf-prohibited li .source-links').count(), 3, 'margin, derivatives and deferred gold link their sources');
+  await closeTop(h);
+
   // ---- gold holding with the auto price + buy with implied price
   await h.click('استثمار جديد');
   await fillHolding(h, { name: 'سبائك ذهب', cls: 'gold' });
@@ -106,6 +127,16 @@ async function core({ page, h, assert }) {
   await h.fill('amount', '6000');
   await h.expectText('ربح محقق');
   await closeTop(h);
+  // delete the buy from the details sheet, then undo it from the toast
+  await h.click('.modal .inv-tx');
+  await h.modal().getByRole('button', { name: 'حذف', exact: true }).click();
+  await h.click('احذف');
+  await h.expectToast('اتحذفت العملية');
+  st = await h.state();
+  assert.ok(!st.transactions.some((t) => t.holdingId === gold.id), 'the buy is deleted');
+  await h.click('تراجع');
+  st = await h.state();
+  assert.ok(st.transactions.some((t) => t.holdingId === gold.id && t.type === 'buy'), 'undo brings the buy back');
   await closeTop(h);
   await h.click('شهادة البركة');
   await h.click('تسجيل أرباح');
@@ -159,12 +190,23 @@ async function core({ page, h, assert }) {
   assert.equal(st.settings.hawlStartDate, '2025-11-01');
   await h.expectText('حان موعد الزكاة');
   await h.click('اقفل الحول');
+  // the price was saved today, not on the day the hawl completed: the confirmation shows that warning and a reminder
+  // that a closed hawl is final, above the figures
+  const closing = h.modal();
+  await closing.locator('.zk-confirm-warn[data-code="stale_price"]').waitFor({ state: 'visible', timeout: 5000 });
+  assert.match(await closing.locator('.zk-confirm-warn').innerText(), /السعر محتاج تحديث/);
+  assert.match(await closing.locator('.zk-confirm-text').innerText(), /هنثبّت حساب الزكاة/);
+  assert.match(await closing.locator('.zk-confirm-tail').innerText(), /تنبيه: سعر المعدن المستخدم مش من يوم تمام الحول/);
   await h.click('.modal-danger, .modal .btn-primary');
   await h.expectToast('اتقفل الحول');
   await h.click('بعدين');
   await h.expectText('سجل الحولات');
   await h.click('.zk-record button');
+  // more than the account holds: said under the amount before saving (an overdraft is allowed, not hidden)
+  await h.fill('amount', '9000000');
+  await waitText(page, '.modal .zk-overdraw', /هيبقى بالسالب/);
   await h.fill('amount', '1');
+  assert.equal((await h.modal().locator('.zk-overdraw').innerText()).trim(), '', 'no overdraft note within the balance');
   await h.submit();
   await h.expectToast('اتسجلت دفعة الزكاة');
   st = await h.state();
@@ -191,6 +233,13 @@ async function saudi({ page, h, assert }) {
   assert.ok(bank);
   await h.dispatch({ type: 'holding/add', holding: { name: 'صندوق ريال', assetClass: 'money_market', currency: 'SAR', unit: 'unit', price: 1000 } });
   await h.goto('investments');
+  // a riyal holding is not offered 'ريال سعودي' as a unit: the currency's own unit (the first option) is the same thing
+  await h.click('استثمار جديد');
+  await h.click('.hf-class[data-value="money_market"]');
+  await h.fill('currency', 'SAR');
+  const units = await h.modal().locator('select[name="unit"] option').evaluateAll((els) => els.map((o) => `${o.value}:${o.textContent}`));
+  assert.ok(units[0].startsWith('money:') && units[0].includes('ريال') && !units.some((u) => /^(sar|egp):/.test(u)), `units of a riyal holding: ${units}`);
+  await closeTop(h);
   await h.click('صندوق ريال');
   await h.click('شراء المزيد');
   // only SAR accounts are offered
@@ -301,14 +350,171 @@ async function twoCurrencies({ openApp, assert }) {
   await h.shot('zakat-two-currencies.png');
 }
 
+/** innerText without the bidi isolates money and pct put around numbers. */
+const plain = (s) => String(s).replace(/[⁦-⁩]/g, '').replace(/\s+/g, ' ').trim();
+
+/** An ISO day `n` days after `iso` (UTC arithmetic, no time zone shift). */
+const addDays = (iso, n) => new Date(Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10) + n)).toISOString().slice(0, 10);
+
+// ---- closing a hawl without a metal price, then below the nisab (a fresh app). Closing asks for the price first and
+// opens the price form on the day the hawl completed; an unreadable price and a future day are refused; the prices are
+// saved as that day's. The confirmation says the hawl ends there and that the balances are not of that day; the close is
+// undone from its toast only while nothing else changed. With riyals supported, the prices' currency is then switched
+// with a price typed in the new currency, and back with none typed (converted at the rate).
+async function metalPrices({ openApp, assert }, { sar }) {
+  const { page, h } = await openApp();
+  await h.finishOnboarding();
+  // first recorded after the hawl completed (2026-10-01): the balances of 2026-11-15 stand for that day
+  await h.dispatch({ type: 'account/add', account: { name: 'بنك مصر', type: 'bank', openingBalance: 60000000, openingDate: '2026-11-15' } });
+  await h.dispatch({ type: 'settings/update', patch: { hawlStartDate: '2025-10-01', zakatCalendar: 'gregorian', nisabBasis: 'gold' } });
+  const day = '2026-10-01';
+
+  await h.goto('zakat');
+  await h.expectText('سعر المعدن ناقص');
+  await h.click('اقفل الحول');
+  await h.expectText('أدخل سعر الذهب أو الفضة الأول');
+  assert.equal(await page.locator('.confirm-message').count(), 0, 'no confirmation that the close would refuse');
+  await h.modal().getByRole('button', { name: 'سجّل السعر' }).click();
+  const form = page.locator('.modal', { has: page.locator('[data-name="metalPricesUpdatedAt"]') });
+  await form.waitFor({ state: 'visible', timeout: 5000 });
+  const dateField = form.locator('[data-name="metalPricesUpdatedAt"] input');
+  assert.equal(await dateField.inputValue(), day, 'the price form opens on the day the hawl completed');
+  const today = await dateField.getAttribute('max');
+  assert.match(await form.innerText(), /أسعار يوم/);
+  await h.shot('metal-prices-day.png');
+  // a price typed but unreadable is refused, not skipped as if empty: nothing is saved
+  await h.fill('gold24', '7200');
+  await h.fill('silver', 'abc');
+  await h.submit();
+  assert.equal(await form.locator('.field[data-field="silver"] .field-error').innerText(), 'اكتب رقمًا صحيحًا');
+  let st = await h.state();
+  assert.ok(!(st.settings.metalPrices && st.settings.metalPrices.gold24 > 0), 'nothing saved');
+  // prices of a day after today are refused
+  await h.fill('silver', '90');
+  await h.fill('metalPricesUpdatedAt', addDays(today, 10));
+  await h.submit();
+  assert.equal(await form.locator('.field[data-field="metalPricesUpdatedAt"] .field-error').innerText(), 'تاريخ الأسعار مينفعش يكون بعد النهارده');
+  await h.fill('metalPricesUpdatedAt', day);
+  await h.submit();
+  await h.expectToast('اتحدّثت أسعار الذهب والفضة');
+  st = await h.state();
+  assert.equal(st.settings.metalPrices.gold24, 720000);
+  assert.equal(st.settings.metalPrices.silver, 9000);
+  assert.equal(st.settings.metalPricesUpdatedAt.slice(0, 10), day, 'saved as the prices of the day the hawl completed');
+
+  // the price is that day's: no price warning; the balances are of their first record, said in the warning and subtitle
+  await waitText(page, 'main', /الأرصدة من أول تسجيل/);
+  const main = await h.mainText();
+  assert.ok(!main.includes('السعر محتاج تحديث') && !main.includes('سعر المعدن ناقص'), 'no price warning');
+  assert.ok(main.includes('والأرصدة بتاريخ'), 'the breakdown names the balances date');
+
+  // 600,000 ج.م against a nisab of 85 g x 7,200 = 612,000 ج.م: no zakat, the hawl ends there
+  await h.click('اقفل الحول');
+  const confirm = page.locator('.modal', { hasText: 'والحول بينتهي هنا' });
+  await confirm.waitFor({ state: 'visible', timeout: 5000 });
+  assert.deepEqual(await confirm.locator('.zk-confirm-warn').evaluateAll((els) => els.map((e) => e.dataset.code)), ['no_data_before_valuation']);
+  assert.match(await confirm.locator('.zk-confirm-text').innerText(), /600,000[\s\S]*أقل من النصاب[\s\S]*612,000[\s\S]*مفيش زكاة/);
+  assert.match(await confirm.locator('.zk-confirm-tail').innerText(), /تنبيه: الأرصدة المستخدمة مش من يوم تمام الحول/);
+  await h.shot('zakat-close-below-nisab.png');
+  await confirm.getByRole('button', { name: 'اقفل الحول' }).click();
+  await h.expectToast('اتقفل الحول');
+  st = await h.state();
+  assert.equal(st.zakatRecords.length, 1);
+  assert.equal(st.settings.hawlStartDate, null, 'below the nisab no new hawl starts');
+  // undone from the toast right away: the hawl is open again
+  await h.click('تراجع');
+  st = await h.state();
+  assert.equal(st.zakatRecords.length, 0, 'undo reopens the hawl');
+  assert.equal(st.settings.hawlStartDate, '2025-10-01');
+  // closed again, then anything else changed: the close is no longer undone
+  await h.click('اقفل الحول');
+  await confirm.waitFor({ state: 'visible', timeout: 5000 });
+  await confirm.getByRole('button', { name: 'اقفل الحول' }).click();
+  await h.expectToast('اتقفل الحول');
+  await h.dispatch({ type: 'fx/setRate', currency: 'SAR', rate: 13, date: today });
+  await h.click('تراجع');
+  await h.expectToast('مقدرناش نتراجع');
+  st = await h.state();
+  assert.equal(st.zakatRecords.length, 1, 'the close stays');
+  if (!sar) return;
+
+  // ---- the prices' currency switched with a price typed in riyals: the rest converted at today's rate
+  await h.goto('investments');
+  await h.click('تحديث أسعار الذهب والفضة');
+  await h.fill('currency', 'SAR');
+  const g24 = h.modal().locator('[data-name="gold24"] input');
+  assert.equal(await g24.inputValue(), '', 'a switch empties the prices: an old number is never saved as riyals');
+  assert.equal(await g24.getAttribute('placeholder'), '553.85', '7,200 ج.م at 13 ج.م a riyal');
+  await h.expectText('غيّرت العملة');
+  await h.fill('gold24', '460');
+  await h.submit();
+  await h.expectToast('اتحدّثت أسعار الذهب والفضة');
+  st = await h.state();
+  assert.equal(st.settings.metalPricesCurrency, 'SAR');
+  assert.equal(st.settings.metalPrices.gold24, 46000, 'the price typed in riyals');
+  assert.ok(Math.abs(st.settings.metalPrices.silver - 9000 / 13) < 0.01, `silver converted: ${st.settings.metalPrices.silver}`);
+  assert.equal(st.settings.metalPricesUpdatedAt.slice(0, 10), today);
+  // back to pounds with nothing typed: every price converted, said in the toast
+  await h.click('تحديث أسعار الذهب والفضة');
+  await h.fill('currency', 'EGP');
+  await h.submit();
+  await h.expectToast('الأسعار بقت بـجنيه');
+  st = await h.state();
+  assert.equal(st.settings.metalPricesCurrency, 'EGP');
+  assert.equal(Math.round(st.settings.metalPrices.gold24), 598000, '460 ر.س at 13');
+  assert.equal(Math.round(st.settings.metalPrices.silver), 9000);
+}
+
+// ---- a sale from the advice balance plan (a fresh app) comes with the quantity its amount buys at the current price;
+// a long-term class the target leaves out shows its share on the investments screen, without a target
+async function sellAndDrift({ openApp, assert }) {
+  const { page, h } = await openApp();
+  await h.finishOnboarding();
+  await h.dispatch({ type: 'account/add', account: { name: 'حساب البنك', type: 'bank', openingBalance: 5000000, openingDate: '2026-01-01' } });
+  await h.dispatch({ type: 'account/add', account: { name: 'مدخرات', type: 'savings', openingBalance: 10000000, openingDate: '2026-01-01' } });
+  await h.dispatch({ type: 'settings/update', patch: { estimatedMonthlyExpenses: 1000000 } });
+  const add = (holding) => h.dispatch({ type: 'holding/add', holding: { openingDate: '2026-01-01', priceDate: '2026-12-01', ...holding } });
+  await add({ assetClass: 'gold', name: 'ذهب', unit: 'gram', openingQuantity: 10, price: 400000, openingCost: 3000000 });
+  await add({ assetClass: 'equity_fund', name: 'صندوق أسهم', unit: 'unit', openingQuantity: 300, price: 10000, openingCost: 3000000 });
+  await add({ assetClass: 'sukuk', name: 'صكوك', unit: 'unit', openingQuantity: 200, price: 10000, openingCost: 2000000 });
+  await add({ assetClass: 'islamic_deposit', name: 'شهادة إسلامية', unit: 'money', openingQuantity: 10000, price: 100, openingCost: 1000000, liquidity: 'locked' });
+
+  await h.goto('advice');
+  await page.locator('.advice-tabs .tab:nth-child(2)').click();
+  await h.fill('allowSells', true);
+  await h.click('سجّل البيع');
+  // gold is 40% of 100,000 ج.م against a 20% target: 20,000 ج.م to sell, 5 grams at 4,000 ج.م a gram
+  assert.equal(await h.modal().locator('[data-name="amount"] input').inputValue(), '20000');
+  assert.equal(await h.modal().locator('[data-name="quantity"] input').inputValue(), '5');
+  await h.submit();
+  await h.expectToast('اتسجل البيع');
+  const st = await h.state();
+  assert.ok(st.transactions.some((t) => t.type === 'sell' && t.quantity === 5 && t.amount === 2000000), 'sold 5 grams for 20,000');
+
+  await add({ assetClass: 'foreign_currency', name: 'دولارات', unit: 'usd', openingQuantity: 100, price: 5000, openingCost: 500000 });
+  await h.goto('investments');
+  const fx = page.locator('.inv-drift-row[data-cls="foreign_currency"]');
+  const fxText = plain(await fx.innerText());
+  assert.ok(fxText.includes('الحالي') && fxText.includes('برا التوزيع المستهدف') && !fxText.includes('، المستهدف'), `outside the target: ${fxText}`);
+  assert.equal(await fx.getAttribute('data-in-target'), 'false');
+  assert.equal(await fx.locator('.inv-drift-target').count(), 0, 'no target mark');
+  const gold = plain(await page.locator('.inv-drift-row[data-cls="gold"]').innerText());
+  assert.ok(/الحالي \d+%، المستهدف 20%/.test(gold), `a target class: ${gold}`);
+  await fx.scrollIntoViewIfNeeded();
+  await h.shot('investments-drift.png');
+}
+
 module.exports = {
   name: 'investments',
   async run(ctx) {
     await core(ctx);
-    if (await sarSupported(ctx.h)) {
+    const sar = await sarSupported(ctx.h);
+    if (sar) {
       await saudi(ctx);
       await twoCurrencies(ctx);
     } else console.log(`investments journey: Saudi riyal steps skipped ${SAR_NOTE}`);
+    await metalPrices(ctx, { sar });
+    await sellAndDrift(ctx);
     // fake-Claude mode: the screens and a form work the same; exports are not used here.
     const app = await ctx.openApp({ claude: true });
     await app.h.finishOnboarding();
