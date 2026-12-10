@@ -31,13 +31,14 @@
 .budget-guide-label { font-weight: 600; }
 .budget-guide-goal { font-weight: 700; font-size: 1.05rem; }
 @media (max-width: 480px) { .budget-guide { grid-template-columns: 1fr; } .budget-guide-col { grid-template-columns: 1fr auto; align-items: center; } }
-.budget-sug-row { display: flex; align-items: center; gap: var(--space-3); min-height: 44px; border-block-end: 1px solid var(--border); }
+.budget-sug-row { display: flex; align-items: center; gap: var(--space-2); min-height: 44px; border-block-end: 1px solid var(--border); }
 .budget-sug-name { flex: 1; min-width: 0; }
 .budget-sug-old { text-decoration: line-through; font-size: 0.85rem; }
-.budget-sug-old, .budget-sug-new { min-width: 5.5em; text-align: end; }
+.budget-sug-old, .budget-sug-new { min-width: 4.5em; text-align: center; font-size: 0.85rem; }
+.budget-sug-new { font-size: 0.95rem; }
 .budget-sug-arrow { flex: none; color: var(--text-3, var(--text-2)); }
 .budget-sug-head { min-height: 0; padding-block-end: var(--space-1); font-size: 0.8rem; color: var(--text-2); font-weight: 600; }
-.budget-sug-head .budget-sug-old { text-decoration: none; font-size: inherit; }
+.budget-sug-head .budget-sug-old, .budget-sug-head .budget-sug-new { text-decoration: none; font-size: inherit; }
 .budget-sug-head .emoji, .budget-sug-head .budget-sug-arrow { width: 1.15em; height: 1px; }
 .budget-sug-head .budget-sug-arrow { width: 16px; }
 .budget-sug-total { display: flex; justify-content: space-between; font-weight: 700; padding-block: var(--space-2); }

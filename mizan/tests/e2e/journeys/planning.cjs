@@ -264,7 +264,8 @@ async function onDemo({ page, h, assert }) {
   await h.finishOnboarding();
   await h.goto('budget');
   await noBadText(page, assert, 'demo budget');
-  await h.expectText('قاعدة ٥٠/٣٠/٢٠');
+  await h.expectText('قاعدة 50/30/20'); // follows the digit setting (Latin by default), never hard-coded Arabic-Indic
+  assert.ok(!/[\u0660-\u0669]/.test(await page.locator('main#main').innerText()), 'budget: no Arabic-Indic digits with Latin digits');
   await h.shot('budget-demo.png');
   await clickSel(page, h, '[aria-label="تعديل ميزانية أكل وبقالة"]');
   await h.fill('budgetAmount', '7000');
