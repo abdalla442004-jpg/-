@@ -1,5 +1,8 @@
 // Derived data (SPEC §6.13): one object per (state, asOf) with lazy, cached getters, so a view
-// only pays for what it reads and shared computations (liquidity, zakat...) run once.
+// only pays for what it reads and shared computations (liquidity, zakat...) run once. Each derive object has a memo
+// (memo.js) that is active while one of its getters computes: the balances, positions, debt balances, zakat, debts,
+// purification, portfolio, goals and liquidity that several getters (and the modules they call) need are computed
+// once for the pass and shared, and the monthly summaries read only their month's transactions.
 import { monthKey } from '../core/dates.js';
 import { fxStatus } from '../core/fx.js';
 import {
@@ -16,14 +19,18 @@ import { computeBudget } from './budget.js';
 import { pendingRecurring, upcomingRecurring } from './recurring.js';
 import { computeInsights } from './insights.js';
 import { cashflowSeries } from './reports.js';
+import { createMemo, withMemo } from './memo.js';
 
-/** Defines `name` as a getter that computes once, then replaces itself with the plain value. */
-function lazy(obj, name, compute) {
+/**
+ * Defines `name` as a getter that computes once (with `memo` as the active scope, see memo.js), then replaces itself
+ * with the plain value.
+ */
+function lazyIn(memo, obj, name, compute) {
   Object.defineProperty(obj, name, {
     configurable: true,
     enumerable: true,
     get() {
-      const value = compute();
+      const value = withMemo(memo, compute);
       Object.defineProperty(obj, name, { value, writable: false, configurable: true, enumerable: true });
       return value;
     },
@@ -32,6 +39,8 @@ function lazy(obj, name, compute) {
 
 export function derive(state, asOf) {
   const d = { asOf };
+  const memo = createMemo(state); // one per derive object: a later derive of the same state starts fresh
+  const lazy = (obj, name, compute) => lazyIn(memo, obj, name, compute);
   lazy(d, 'balances', () => accountBalances(state, asOf));
   lazy(d, 'positions', () => holdingPositions(state, asOf));
   lazy(d, 'debtBalances', () => debtBalances(state, asOf));

@@ -12,6 +12,7 @@ import { baseCurrency, itemCurrency, toBase } from '../core/fx.js';
 import { roundMinor, roundQty, percentOf } from '../core/money.js';
 import { diffDays, isValidISO } from '../core/dates.js';
 import { activeGoalIds, holdingPositions, resolveHoldingBucket, sortTransactions } from './ledger.js';
+import { memoized } from './memo.js';
 
 const DEFAULT_RISK_PROFILE = 'balanced';
 const MATURITY_WINDOW_DAYS = 60;
@@ -443,6 +444,11 @@ function computeMaturities(items) {
  * currency (`currency`).
  */
 export function computePortfolio(state, asOf) {
+  // one result per (state, asOf) within a derive pass (memo.js): read it, never change it
+  return memoized(state, `computePortfolio|${asOf}`, () => portfolioAt(state, asOf));
+}
+
+function portfolioAt(state, asOf) {
   const settings = state?.settings || {};
   const base = baseCurrency(settings);
   const positions = holdingPositions(state, asOf);

@@ -24,6 +24,7 @@ import { computeZakat } from './zakat.js';
 import { computePurification } from './purification.js';
 import { upcomingRecurring } from './recurring.js';
 import { expectedReturnFor } from './portfolio.js';
+import { memoized } from './memo.js';
 
 /** Obligations due within this many days of asOf (or already overdue) are protected. */
 export const OBLIGATION_WINDOW_DAYS = 30;
@@ -428,6 +429,11 @@ function emergencyFund(ctx, accounts, balances, avg) {
  * obligation items and idle.byAccount rows keep their native `amount` and add amountBase.
  */
 export function computeLiquidity(state, asOf) {
+  // one result per (state, asOf) within a derive pass (memo.js): read it, never change it
+  return memoized(state, `computeLiquidity|${asOf}`, () => liquidityAt(state, asOf));
+}
+
+function liquidityAt(state, asOf) {
   const ctx = makeContext(state, asOf);
   const { settings } = ctx;
   const avgExpenses = averageMonthlyExpenses(state, asOf); // base currency: flows at their own dates

@@ -3,6 +3,7 @@ import { diffDays, diffMonths } from '../core/dates.js';
 import { roundMinor } from '../core/money.js';
 import { baseCurrency, convert, itemCurrency, toBase } from '../core/fx.js';
 import { accountBalances, holdingPositions } from './ledger.js';
+import { memoized } from './memo.js';
 
 export function horizonFor(monthsLeft) {
   if (monthsLeft <= 12) return 'short';
@@ -44,6 +45,11 @@ function cmpGoals(a, b) {
  * `valueInGoal`. currentBase / remainingBase / targetBase are the same figures in the base currency.
  */
 export function computeGoals(state, asOf) {
+  // one result per (state, asOf) within a derive pass (memo.js): read it, never change it
+  return memoized(state, `computeGoals|${asOf}`, () => goalsAt(state, asOf));
+}
+
+function goalsAt(state, asOf) {
   const settings = state.settings;
   const balances = accountBalances(state, asOf);
   const positions = holdingPositions(state, asOf);

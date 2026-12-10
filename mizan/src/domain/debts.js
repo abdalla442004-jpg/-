@@ -3,6 +3,7 @@ import { addDays, addMonths, compareISO, parseISO } from '../core/dates.js';
 import { allocateProportional } from '../core/money.js';
 import { baseCurrency, itemCurrency, toBase } from '../core/fx.js';
 import { debtBalances } from './ledger.js';
+import { memoized } from './memo.js';
 
 const DUE_SOON_DAYS = 30;
 
@@ -121,6 +122,11 @@ function nextDueOrder(a, b) {
 }
 
 export function computeDebts(state, asOf) {
+  // one result per (state, asOf) within a derive pass (memo.js): read it, never change it
+  return memoized(state, `computeDebts|${asOf}`, () => debtsAt(state, asOf));
+}
+
+function debtsAt(state, asOf) {
   const balances = debtBalances(state, asOf);
   const soonLimit = addDays(asOf, DUE_SOON_DAYS);
   const settings = state.settings;

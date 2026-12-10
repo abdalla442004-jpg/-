@@ -292,6 +292,9 @@ async function smartEntry({ page, h, assert }) {
   await page.waitForSelector('.assistant-draft');
   assert.equal(await page.locator('.assistant-entry-title').innerText(), 'لقيت 3 معاملات، راجعهم قبل الحفظ');
   assert.equal(await page.locator('.assistant-entry .alert-warning .alert-message').innerText(), 'في عنصرين مقدرناش نفهمهم فاتجاهلناهم.');
+  // close the warning toast left by the undo step above, so the screenshot shows the sheet's title
+  await page.evaluate(() => document.querySelectorAll('.toast .toast-close').forEach((b) => b.click()));
+  await page.waitForFunction(() => !document.querySelector('.toast'), null, { timeout: 5000 });
   await h.shot('smart-entry-counts-mobile.png');
   await h.click('حفظ الكل');
   await page.waitForSelector('.assistant-draft-error');

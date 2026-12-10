@@ -35,6 +35,7 @@ import {
 } from './ledger.js';
 import { computeDebts } from './debts.js';
 import { computePurification } from './purification.js';
+import { memoized } from './memo.js';
 
 const STALE_PRICE_DAYS = 7;
 const DEDUCTION_WINDOW_DAYS = 365;
@@ -957,6 +958,11 @@ function zakatWarnings(settings, nisab, hawl, aboveNisab, asOf, fx = { estimated
  * remainingBase (one hawl counted once).
  */
 export function computeZakat(state, asOf) {
+  // one result per (state, asOf) within a derive pass (memo.js): read it, never change it
+  return memoized(state, `computeZakat|${asOf}`, () => zakatAt(state, asOf));
+}
+
+function zakatAt(state, asOf) {
   const settings = state?.settings || {};
   const base = baseCurrency(settings);
   const hawl = hawlInfo(state, asOf);

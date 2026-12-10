@@ -8,6 +8,11 @@
 //   - flows (income, expenses, giving, profit, averages) at the rate of each transaction's own date.
 // A transaction's `amount` is in the currency of its account (accountId); a transfer's `toAmount` in the currency
 // of toAccountId.
+//
+// Within one derive pass (memo.js) the balances, positions, debt balances, net worth, first dates and the average
+// expenses of the derive's state are computed once per date and shared by every module that asks for them, and a
+// one-month summary reads only that month's transactions (bucketed once per pass). Results are the same as a plain
+// call; outside a derive pass every call computes from scratch.
 
 import { TX_TYPES, PRICE_SOURCES } from '../core/constants.js';
 import { CURRENCY_CODES } from '../core/currencies.js';
@@ -16,6 +21,7 @@ import { roundMinor, roundQty } from '../core/money.js';
 import {
   monthKey, monthStart, monthEnd, addMonthKey, daysInMonth, diffDays, isValidISO,
 } from '../core/dates.js';
+import { memoized, inMemo } from './memo.js';
 
 export const END_OF_TIME = '9999-12-31';
 
@@ -60,6 +66,10 @@ export function txAccountDeltas(tx) {
 
 /** { [accountId]: balance } as of a date (inclusive), each in its account's currency. Includes archived accounts. */
 export function accountBalances(state, asOf = END_OF_TIME) {
+  return memoized(state, `accountBalances|${asOf}`, () => balancesAt(state, asOf));
+}
+
+function balancesAt(state, asOf) {
   const bal = {};
   for (const a of state.accounts || []) {
     bal[a.id] = (a.openingDate || '') <= asOf ? (a.openingBalance || 0) : 0;
@@ -174,15 +184,20 @@ const SAME_DAY_RANK = { buy: 0, profit: 1, sell: 2 };
  * events: chronological cash flows for return math [{ date, amount }] (negative = money in).
  */
 export function holdingPositions(state, asOf = END_OF_TIME) {
+  return memoized(state, `holdingPositions|${asOf}`, () => positionsAt(state, asOf));
+}
+
+function positionsAt(state, asOf) {
   const out = {};
   const byHolding = new Map();
   for (const h of state.holdings || []) byHolding.set(h.id, []);
-  for (const tx of sortTransactions(state.transactions || [])) {
+  // only the trades are sorted (chronologically, like sortTransactions on the whole list), not every transaction
+  const trades = [];
+  for (const tx of state.transactions || []) {
     if (tx.date > asOf) continue;
-    if ((tx.type === 'buy' || tx.type === 'sell' || tx.type === 'profit') && byHolding.has(tx.holdingId)) {
-      byHolding.get(tx.holdingId).push(tx);
-    }
+    if ((tx.type === 'buy' || tx.type === 'sell' || tx.type === 'profit') && byHolding.has(tx.holdingId)) trades.push(tx);
   }
+  for (const tx of sortTransactions(trades)) byHolding.get(tx.holdingId).push(tx);
   // Stable sort: within one day and type the createdAt order is kept.
   for (const list of byHolding.values()) {
     list.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : SAME_DAY_RANK[a.type] - SAME_DAY_RANK[b.type]));
@@ -265,6 +280,10 @@ export function holdingPositions(state, asOf = END_OF_TIME) {
  * repaid = repay_in/repay_out transactions, outstanding = principal - repaid. All in the debt `currency`.
  */
 export function debtBalances(state, asOf = END_OF_TIME) {
+  return memoized(state, `debtBalances|${asOf}`, () => debtBalancesAt(state, asOf));
+}
+
+function debtBalancesAt(state, asOf) {
   const out = {};
   for (const d of state.debts || []) {
     out[d.id] = {
@@ -295,6 +314,10 @@ export function debtBalances(state, asOf = END_OF_TIME) {
  * of converted byCurrency rows.
  */
 export function netWorth(state, asOf = END_OF_TIME) {
+  return memoized(state, `netWorth|${asOf}`, () => netWorthAt(state, asOf));
+}
+
+function netWorthAt(state, asOf) {
   const settings = state.settings;
   const base = baseCurrency(settings);
   const bal = accountBalances(state, asOf);
@@ -349,6 +372,37 @@ export function txGroup(tx) {
 }
 
 /**
+ * Transactions grouped by the month of their date (Map 'YYYY-MM' -> list, each list in the order of `txs`), or null
+ * when a date is not a string (then nothing is bucketed and callers scan the whole list, as before).
+ */
+function bucketByMonth(txs) {
+  const byMonth = new Map();
+  for (const tx of txs) {
+    if (typeof tx.date !== 'string') return null;
+    const key = tx.date.slice(0, 7);
+    const list = byMonth.get(key);
+    if (list) list.push(tx); else byMonth.set(key, [tx]);
+  }
+  return byMonth;
+}
+
+/**
+ * The transactions a range can contain: when [from, to] lies within one month, that month's bucket (any string date
+ * between two dates of one month starts with that month), else the whole list. A bucket keeps the order of the list,
+ * so a summary adds up the same transactions in the same order.
+ */
+function rangeList(byMonth, all, from, to) {
+  if (!byMonth || !isValidISO(from) || !isValidISO(to) || from.slice(0, 7) !== to.slice(0, 7)) return all;
+  return byMonth.get(from.slice(0, 7)) || [];
+}
+
+/** The state's transactions by month, built once per derive pass (null outside one: summaries scan the list). */
+function stateMonths(state) {
+  if (!inMemo(state)) return null;
+  return memoized(state, 'transactionsByMonth', () => bucketByMonth(state.transactions || []));
+}
+
+/**
  * Totals for a date range (inclusive), in the base currency (`currency`): flow rule, each transaction is
  * converted from its account currency at the rate of its own date.
  * - income excludes categories flagged `dispose` (riba interest to be given away) -> disposeIncome
@@ -356,6 +410,11 @@ export function txGroup(tx) {
  * totalIn = income + investIncome ; totalOut = expenses + zakat + charity ; net = totalIn - totalOut
  */
 export function summarizeRange(state, from, to) {
+  return summarizeList(state, rangeList(stateMonths(state), state.transactions || [], from, to), from, to);
+}
+
+/** summarizeRange over `txs` (the state's transactions or a part of them that holds every one in range). */
+function summarizeList(state, txs, from, to) {
   const disposeCats = new Set((state.categories || []).filter((c) => c.dispose).map((c) => c.id));
   const currencies = accountCurrencies(state);
   const r = {
@@ -365,7 +424,7 @@ export function summarizeRange(state, from, to) {
     expenses: 0, zakat: 0, charity: 0, purification: 0,
     byCategory: {}, incomeByCategory: {}, count: 0,
   };
-  for (const tx of state.transactions || []) {
+  for (const tx of txs) {
     if (tx.date < from || tx.date > to) continue;
     r.count += 1;
     if (!SUMMARY_TYPES.has(tx.type)) continue;
@@ -408,6 +467,10 @@ export function monthlySummary(state, key) {
 
 /** Earliest date with any recorded activity (transaction), or null. */
 export function firstActivityDate(state) {
+  return memoized(state, 'firstActivityDate', () => earliestTxDate(state));
+}
+
+function earliestTxDate(state) {
   let first = null;
   for (const tx of state.transactions || []) if (!first || tx.date < first) first = tx.date;
   return first;
@@ -419,6 +482,10 @@ export function firstActivityDate(state) {
  * accountBalances); null when nothing is recorded.
  */
 export function firstRecordedDate(state) {
+  return memoized(state, 'firstRecordedDate', () => earliestRecordedDate(state));
+}
+
+function earliestRecordedDate(state) {
   let first = null;
   const see = (date) => {
     const d = isValidISO(date) ? date : '';
@@ -446,24 +513,28 @@ export function firstRecordedDate(state) {
  * Returns { amount, monthsUsed, source: 'history'|'estimate'|'partial'|'none', months: [keys], currency }.
  */
 export function averageMonthlyExpenses(state, asOf, months) {
+  return memoized(state, `averageMonthlyExpenses|${asOf}|${months}`, () => averageExpensesAt(state, asOf, months));
+}
+
+function averageExpensesAt(state, asOf, months) {
   const window = Math.max(1, months || state.settings?.avgMonthsWindow || 3);
   const estimate = state.settings?.estimatedMonthlyExpenses || 0;
   const currency = baseCurrency(state.settings);
   const curKey = monthKey(asOf);
   const first = firstActivityDate(state);
   const goalAccounts = new Set((state.accounts || []).filter((a) => a.goalId).map((a) => a.id));
-  // the same state with only the regular transactions (accounts and settings kept for the currency conversion)
-  const regular = {
-    ...state,
-    transactions: (state.transactions || []).filter((tx) => !tx.goalId && !goalAccounts.has(tx.accountId)),
-  };
+  // only the regular transactions count (accounts, categories and settings of the state for the conversion),
+  // bucketed by month once so each month's summary reads only its own transactions
+  const regular = (state.transactions || []).filter((tx) => !tx.goalId && !goalAccounts.has(tx.accountId));
+  const byMonth = bucketByMonth(regular);
+  const summary = (from, to) => summarizeList(state, rangeList(byMonth, regular, from, to), from, to);
   const spend = (s) => s.expenses + s.charity;
   const used = [];
   let total = 0;
   for (let i = 1; i <= window; i += 1) {
     const key = addMonthKey(curKey, -i);
     if (first && key === monthKey(first) && Number(first.slice(8, 10)) > 5) continue;
-    const s = summarizeRange(regular, monthStart(key), monthEnd(key));
+    const s = summary(monthStart(key), monthEnd(key));
     if (s.expenses <= 0) continue;
     used.push(key);
     total += spend(s);
@@ -474,7 +545,7 @@ export function averageMonthlyExpenses(state, asOf, months) {
     return { amount, monthsUsed: used.length, source: 'history', months: used, currency };
   }
   if (estimate > 0) return { amount: estimate, monthsUsed: 0, source: 'estimate', months: [], currency };
-  const cur = summarizeRange(regular, monthStart(curKey), asOf);
+  const cur = summary(monthStart(curKey), asOf);
   const start = first && first > monthStart(curKey) ? first : monthStart(curKey);
   const tracked = diffDays(start, asOf) + 1;
   if (cur.expenses > 0 && tracked >= 7) {

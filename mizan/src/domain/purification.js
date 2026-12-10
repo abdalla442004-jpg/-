@@ -12,6 +12,7 @@ import { CURRENCY_CODES } from '../core/currencies.js';
 import { baseCurrency, convert, itemCurrency, toBase } from '../core/fx.js';
 import { percentOf } from '../core/money.js';
 import { END_OF_TIME, accountCurrencies, holdingPositions, sortTransactions } from './ledger.js';
+import { memoized } from './memo.js';
 
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 
@@ -178,6 +179,11 @@ function settleDisposals(state, asOf, due) {
  *   plus any over-disposal, valued like total, so remaining = max(0, total - paid).
  */
 export function computePurification(state, asOf = END_OF_TIME) {
+  // one result per (state, asOf) within a derive pass (memo.js): read it, never change it
+  return memoized(state, `computePurification|${asOf}`, () => purificationAt(state, asOf));
+}
+
+function purificationAt(state, asOf) {
   const settings = state.settings || {};
   const baseCode = baseCurrency(settings);
   const items = [...interestItems(state, asOf), ...holdingItems(state, asOf)];
