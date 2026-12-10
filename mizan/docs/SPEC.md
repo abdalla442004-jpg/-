@@ -234,9 +234,20 @@ suggestHawlStart(state, asOf) → ISO|null           // earliest snapshot date (
                                                    // net (the computeZakat base) >= nisab, else asOf if today's net >= nisab, else null
 ```
 `below_nisab` wording: hawl due → no zakat for this hawl; hawl not set → the hawl starts on the day the wealth reaches the
-nisab; running hawl → states the applied Hanafi view (nisab at the start and end of the hawl) and the majority view (the
-hawl lapses whenever the wealth falls below the nisab and restarts when it reaches it again). A record built below the
-nisab notes that the hawl lapses and a new one starts only when the wealth reaches the nisab again.
+nisab; running hawl → gives the two known views without naming who holds them, because no verified page states who
+holds which (§15.0; see the queue in §15.2): first, the nisab counts at the start and the end of the hawl, so a fall
+below it in between does not break the hawl; second, the hawl lapses whenever the wealth falls below the nisab and
+restarts when it reaches it again. It says that Mizan applies the first, so there is no zakat if the wealth is still
+below the nisab on the due date, and that whoever follows the second should change the hawl start date. The learn
+screen says the same. A record built below the nisab notes that the hawl lapses and a new one starts only when the
+wealth reaches the nisab again.
+- **Who holds a view.** A zakat text names a school of law or the majority only when it cites a verified claim whose
+  quote names them (§15.0): the personal-jewelry notes (`ZAKAT_JEWELRY_OPTIONS` in constants.js, cited by
+  `ZAKAT_JEWELRY_CLAIMS`: Dar al-Ifta fatwa 8848) and the note on real estate bought for trade (`ZAKAT_TRADE_GOODS_CLAIMS`
+  in zakat.js: Dar al-Ifta fatwa 6851). Their items carry `claimIds` and `sourceIds` like the stock and fund items
+  (`ZAKAT_SHARES_CLAIMS`), the zakat screen links those sources under the note, and the settings screen links fatwa 8848
+  under the jewelry choice. Every other zakat text, every warning included, names no school (tests/unit/zakat.test.js
+  and tests/unit/sources.test.js check both).
 - **Valuation and wealth dates.** Balances, rates, the nisab and the deduction window are read on `valuationDate`
   (a hawl closed after its due date still uses the due date). When nothing at all is recorded on or before it
   (`firstRecordedDate(state)` in ledger.js is later: e.g. onboarding with a past hawl start while the opening balances
@@ -680,7 +691,12 @@ next step. Never show raw ids or English to the user.
 - Zakat: nisab = 85 g of 24K gold (default) or 595 g silver; rate 2.5% per Hijri year (2.577% when the user chooses the
   Gregorian year); all cash and cash-like holdings are zakatable, except riba interest and impermissible profit waiting
   to be given away (not owned: deducted from the base, always); trade/investment gold & silver at market value;
-  personal jewelry per the user's madhhab setting (default: exempt, majority view); stocks/funds by `zakatablePct`
+  personal jewelry per the user's setting (default: exempt; the two views and who holds each as Dar al-Ifta fatwa 8848
+  names them: the majority of jurists (the Malikis, the Shafi'is in their most evident view, the Hanbalis in the
+  apparent position of the school) exempt it, the Hanafis, with a saying of al-Shafi'i and a narration from Ahmad,
+  levy zakat on it at the nisab; the fatwa chooses no zakat on a woman's jewelry worn for adornment, and zakat at the
+  nisab when it is held for trade, purely for saving or for investment; the learn screen gives that choice, and the
+  option notes rank neither view); stocks/funds by `zakatablePct`
   (default 100% as a precaution; for long-term holdings the user may lower it to the company's zakatable-asset ratio,
   IIFA resolutions 28 (4/3) and 121 (13/3) (a footnote on the Academy's page for 28 points to a resolution 120 (13/3) on
   the same subject; the page Mizan verified is numbered 121) and AAOIFI SS 35 4/2/4; Dar al-Ifta fatwa 8767 levies zakat
@@ -689,7 +705,10 @@ next step. Never show raw ids or English to the user.
   zakat itself); a business share by its
   zakatable assets only (cash, stock at market value, collectible receivables, minus its near debts; no zakat on
   equipment and premises); real estate bought with the intent to trade (resell for profit) at market value (100%) even
-  before it is offered for sale, personal-use/rental real estate 0% (rent saved is already cash); collectible
+  before it is offered for sale, every hawl (the majority view in Dar al-Ifta fatwa 6851: the Hanafis, Shafi'is and
+  Hanbalis levy it yearly on a trader who holds goods waiting for the price to rise, the Malikis only after the sale and
+  for one year, and the fatwa chooses the Maliki view; the zakat item note states both, the fatwa's choice and the rule
+  Mizan keeps, and tells the user to ask a scholar), personal-use/rental real estate 0% (rent saved is already cash); collectible
   receivables included; debts due within the year, negative balances (overdraft, card) and unpaid zakat of earlier hawls
   deducted (setting); zakat is due only if net ≥ nisab on the hawl date; a hawl that ends below the nisab lapses and a
   new one starts when the wealth reaches the nisab again.
@@ -1062,10 +1081,12 @@ Hidden when `sample` resolves null or a call rejects `not_granted`/`sampling_dis
 >
 > **Sources status (read first).** The user asked for advice "وفقًا لمصدر موثوق" (based on a trusted source). The
 > design run could not open any source page, so the registry first shipped empty. A **verification pass on 2026-12-09**
-> opened the pages and copied each quote verbatim: `SOURCES` now holds **34 sources** and `CLAIMS` **44 claims** (FINRA,
-> Vanguard, Egypt's الهيئة العامة للرقابة المالية, Saudi Arabia's هيئة السوق المالية and وزارة المالية, AAOIFI Shari'ah
-> Standards 17, 21 and 35, IIFA resolutions 28, 63, 84, 121 and 178, six Dar al-Ifta fatwas, and the MSCI Islamic index
-> methodology). Five claims failed and stay out (15.1 queue). Guide tips (15.2) and advice items (`ADVICE_CLAIMS` in
+> opened the pages and copied each quote verbatim, and a pass on 2026-12-10 added Dar al-Ifta fatwas 8848 (personal
+> jewelry) and 6851 (a trader who holds goods waiting for the price to rise), which name who holds each view: `SOURCES`
+> now holds **36 sources** and `CLAIMS` **46 claims** (FINRA, Vanguard, Egypt's الهيئة العامة للرقابة المالية, Saudi
+> Arabia's هيئة السوق المالية and وزارة المالية, AAOIFI Shari'ah Standards 17, 21 and 35, IIFA resolutions 28, 63, 84, 121
+> and 178, eight Dar al-Ifta fatwas, and the MSCI Islamic index methodology). Five claims failed and stay out (15.1
+> queue). Guide tips (15.2) and advice items (`ADVICE_CLAIMS` in
 > `src/core/adviceSources.js`) now cite claims; an item is `provenance: 'source'` only when the quotes support all of it.
 > Mizan's own thresholds (rebalance band, concentration limits, horizons, review months, model portfolios) stay Mizan
 > defaults, because no opened source gives them. Some advice still has no source, and `SOURCES_PENDING_NOTE` says so.
@@ -1151,8 +1172,17 @@ Hidden when `sample` resolves null or a call rejects `not_granted`/`sampling_dis
     only source is Vanguard, and start-investing cites it as context only.
   - FINRA's interest examples (a credit-card rate, interest-bearing accounts) are never shown.
   - Dar al-Ifta fatwas that differ from §11 are reported neutrally next to the rule Mizan keeps: fatwa 5075 (the
-    margin-financing contract described in its question), and 820, 4001 and 5018 (wrought gold on deferred payment or
-    bought online). Copy names the view Mizan applies and why, and tells the user to ask a scholar they trust.
+    margin-financing contract described in its question), 820, 4001 and 5018 (wrought gold on deferred payment or
+    bought online), and 6851 (a trader who holds goods waiting for the price to rise owes zakat only after the sale, for
+    one year: the Maliki view, which the fatwa chooses; reported in the zakat note on real estate bought for trade).
+    Copy names the view Mizan applies and why, and tells the user to ask a scholar they trust. Fatwa 6851 answers a
+    question on shares bought and held for a rise, while fatwa 8767 zakats shares bought to be sold when their price
+    rises as trade goods at market value at the end of the hawl; Mizan's note on shares cites 8767 only.
+  - Schools of law and the majority (الحنفية، المالكية، الشافعية، الحنابلة، جمهور الفقهاء) are named only in a text that
+    cites a verified claim whose quote names them, and only as the quote does: today the personal-jewelry notes and the
+    learn screen's jewelry paragraph (fatwa 8848) and the trade real-estate note (fatwa 6851). Where no verified page
+    names who holds a view (the continuity of the hawl, zakat al-fitr), the copy gives the views without their holders,
+    or says only that scholars differ, and labels Mizan's choice as Mizan's.
   - IIFA 63 forbids currency trades with deferred delivery and allows spot trades under the known sarf conditions;
     currency rules cite 63, because IIFA 84 covers gold and silver.
   - Purification: SS 21 3/4/6/4 computes the prohibited income per share times the shares held at the end of the
@@ -1185,8 +1215,8 @@ Hidden when `sample` resolves null or a call rejects `not_granted`/`sampling_dis
 ```js
 export const SOURCE_KINDS = { sharia: { label: 'جهة شرعية' }, regulator: { label: 'جهة رقابية' },
   research: { label: 'أبحاث ودراسات' }, provider: { label: 'مقدّم خدمة' } };
-export const SOURCES = Object.freeze([...]);   // 34 sources, from the verification pass of 2026-12-09
-export const CLAIMS = Object.freeze([...]);    // 44 claims (15.2 lists them by tip and rule)
+export const SOURCES = Object.freeze([...]);   // 36 sources, from the verification passes of 2026-12-09 and 2026-12-10
+export const CLAIMS = Object.freeze([...]);    // 46 claims (15.2 lists them by tip and rule)
 // Source: { id, name (Arabic), publisher, title, number: string|null, year: number|null, url (https://…),
 //           kind (SOURCE_KINDS key), lang: 'ar'|'en', checkedAt (ISO date) }
 // Claim:  { id, sourceId, summary (Arabic, what Mizan takes from it), quote (verbatim from the opened page),
@@ -1211,8 +1241,10 @@ export function validateRegistry(sources = SOURCES, claims = CLAIMS) → string[
   2026-12-09 verified 44 claims (15.2 lists them). Every claim id of the earlier queue was replaced by a verified claim
   with its own id, except the rows below, which still failed. Re-run a check when its page can be read. A second check
   the same day re-read every claim against its page: it lengthened eleven quotes (footnotes, and the clauses a summary
-  relied on), dropped one fragment no summary needed, narrowed several summaries and tips, and changed no id; the last
-  three rows come from it.
+  relied on), dropped one fragment no summary needed, narrowed several summaries and tips, and changed no id; the
+  rows on IIFA 77 and 87, on credit cards and on scholars' positions come from it. The pass of 2026-12-10 looked for
+  pages that name who holds which view in the zakat texts: it verified 2 claims (Dar al-Ifta fatwas 8848 and 6851)
+  and added the last row.
 
 | claim (failed or not reached) | would back | why it failed |
 |---|---|---|
@@ -1228,6 +1260,7 @@ export function validateRegistry(sources = SOURCES, claims = CLAIMS) → string[
 | IIFA resolutions 77 (8/8) and 87 (9/4) (not reached) | `sharia-stocks` (whether the academy later tolerated small ratios) | resolution 63's footnote [2] points to them; the academy site search found no page for either |
 | IIFA resolution on credit cards (not reached) | `PROHIBITED_INSTRUMENTS` credit-card reason | resolution 63 deferred the question and its footnote [3] points to 96 (10/4); no page opened, so no number is cited |
 | Scholars' positions on purifying capital gains, and on bank certificates (not reached) | `sharia-purify`, `sharia-certificates`, the purification hints | no verified page states them; the copy names no position |
+| Who holds which view on the continuity of the hawl when the wealth falls below the nisab during it (not reached, 2026-12-10) | the running-hawl `below_nisab` message (§6.2) and the learn screen's hawl paragraph | no Dar al-Ifta fatwa page found that names the holders (fatwas 2140, 8087 and 8115 on the conditions and nisab of zakat, and 4084 and 7503 on paying it early, were opened; none says who holds which view on this question); www.islamweb.net and www.aliftaa.jo were refused (403); the AAOIFI SS 35 PDF returns 404; the IIFA site search found no resolution on it. The copy gives both views without naming who holds them and says which one Mizan applies |
 
   When a claim is verified, the content agent adds the source and the claim, sets the tip's `claimIds` (its
   `sourceIds` always equal `sourceIdsForClaims(claimIds)`), and switches its `provenance` to `'source'` only if the
@@ -1311,9 +1344,12 @@ export function findTip(id) → { section, tip } | null
 | `saudi`: لو فلوسك بالريال | `saudi-options` | ask banks and providers for Sharia-compliant products and check the licence; Sah described only from the Ministry of Finance pages, as dated announcements (the 2024 launch, the February 2025 ijara change), with no rate; the return can change per issue, and the user checks that issues continue | mizan_guidance | `local:cma-deal-only-authorised`, `local:sah-launch-gov-savings-sukuk`, `local:sah-ijara-structure-2025` |
 |  | `saudi-currency` | if you will spend the money in pounds later, the exchange rate is a risk too; Mizan shows both currencies (§13) | mizan_guidance | – |
 
-- **Verified registry** (pass of 2026-12-09; quotes copied from the opened pages, `checkedAt` 2026-12-09). Claims
-  that no tip or rule cites yet (zakat on shares: `sharia:aaoifi-ss35-zakah-shares-funds`, `sharia:iifa-28-zakah-shares`,
-  `sharia:iifa-121-zakah-income-shares`, `sharia:ifta-8767-zakah-shares`) are there for the zakat and learn screens.
+- **Verified registry** (pass of 2026-12-09; quotes copied from the opened pages, `checkedAt` 2026-12-09; the two
+  fatwas of the 2026-12-10 pass have `checkedAt` 2026-12-10). Claims that no tip or rule cites yet are there for the
+  zakat, settings and learn screens: zakat on shares (`sharia:aaoifi-ss35-zakah-shares-funds`,
+  `sharia:iifa-28-zakah-shares`, `sharia:iifa-121-zakah-income-shares`, `sharia:ifta-8767-zakah-shares`), personal
+  jewelry (`sharia:ifta-8848-jewelry-zakat`: the jewelry option notes and items, the settings choice and the learn
+  screen) and real estate bought for trade (`sharia:ifta-6851-trade-goods-mutarabbis`: its zakat item note; §6.2, §11).
 
 | source id | publisher | no., year | claims | tips | advice rules |
 |---|---|---|---|---|---|
@@ -1342,6 +1378,8 @@ export function findTip(id) → { section, tip } | null
 | `ifta-fatwa-5018` | دار الإفتاء المصرية | 5018, 2020 | `sharia:ifta-5018-gold-online` | `sharia-prohibited` | – |
 | `ifta-fatwa-5075` | دار الإفتاء المصرية | 5075, 2019 | `sharia:ifta-5075-margin` | `sharia-prohibited` | – |
 | `ifta-fatwa-8767` | دار الإفتاء المصرية | 8767, 2025 | `sharia:ifta-8767-zakah-shares` | – | – |
+| `ifta-fatwa-8848` | دار الإفتاء المصرية | 8848, 2025 | `sharia:ifta-8848-jewelry-zakat` | – | – |
+| `ifta-fatwa-6851` | دار الإفتاء المصرية | 6851, 2021 | `sharia:ifta-6851-trade-goods-mutarabbis` | – | – |
 | `aaoifi-ss21` | AAOIFI | 21, 2004 | `sharia:aaoifi-ss21-screening-thresholds`, `sharia:aaoifi-ss21-purification`, `sharia:aaoifi-ss21-margin-short-sale-derivatives`, `sharia:aaoifi-ss21-bonds-prohibited` | `sharia-stocks`, `before-zakat-purify`, `sharia-purify`, `sharia-prohibited`, `sharia-no-riba` | `exit-noncompliant` (stocks and equity funds: screening thresholds; sukuk and money-market: bonds prohibited), `review-holdings`, `purify-first`, `screen-stocks`, and the policy `zakat` section (purification) |
 | `aaoifi-ss17` | AAOIFI | 17, 2003 | `sharia:aaoifi-ss17-sukuk-vs-bonds` | `build-expected` | – |
 | `aaoifi-ss35` | AAOIFI | 35, 2008 | `sharia:aaoifi-ss35-zakah-shares-funds` | – | – |

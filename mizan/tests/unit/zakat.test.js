@@ -7,8 +7,10 @@ import { convert } from '../../src/core/fx.js';
 import { buildInstallments } from '../../src/domain/debts.js';
 import {
   nisabInfo, zakatRate, hawlInfo, computeZakat, buildZakatRecord, zakatPaidFor, suggestHawlStart, ZAKAT_SHARES_CLAIMS,
+  ZAKAT_TRADE_GOODS_CLAIMS,
 } from '../../src/domain/zakat.js';
-import { claimById, sourceById } from '../../src/core/sources.js';
+import { ZAKAT_JEWELRY_OPTIONS, ZAKAT_JEWELRY_CLAIMS } from '../../src/core/constants.js';
+import { claimById, sourceById, sourceIdsForClaims } from '../../src/core/sources.js';
 
 // 24K gold at 6,000 EGP/g -> nisab = 85 g = 510,000 EGP
 const PRICES = { gold24: egp(6000), gold21: egp(5250), gold18: egp(4500), silver: egp(75) };
@@ -24,6 +26,11 @@ function zf(settings = {}, today = '2026-12-09') {
 
 const byId = (z, id) => z.items.find((it) => it.id === id);
 const codes = (z) => z.warnings.map((w) => w.code);
+
+// How a zakat text would name a school of law or the majority ("الحنفية" holds "حنفي", "المالكية" holds "مالكي", and
+// "الشافعي" is in "الشافعية"). A text that names one must cite a verified claim whose quote names it (SPEC §15.0).
+const SCHOOL_TERMS = Object.freeze(['حنفي', 'حنيفة', 'مالكي', 'الشافعي', 'الحنابلة', 'حنبلي', 'الإمام أحمد', 'جمهور', 'مذهب']);
+const SCHOOL_NAMES = new RegExp(SCHOOL_TERMS.join('|'));
 
 function deepFreeze(o) {
   if (o && typeof o === 'object' && !Object.isFrozen(o)) {
@@ -265,9 +272,13 @@ test('computeZakat: holdings by zakatablePct, real estate and jewelry notes, lab
   assert.equal(jewelry.label, 'شبكة (ذهب)');
   assert.equal(jewelry.value, egp(157500));
   assert.equal(jewelry.pct, 0);
-  assert.equal(jewelry.zakatable, 0, 'personal jewelry exempt by default (majority view)');
-  assert.match(jewelry.note, /جمهور الفقهاء/);
-  assert.match(jewelry.note, /الحنفية/);
+  assert.equal(jewelry.zakatable, 0, 'personal jewelry exempt by default (Mizan\'s default, settings.zakatJewelry)');
+  // both views with who holds each, as Dar al-Ifta fatwa 8848 names them, and the item cites it
+  assert.match(jewelry.note, /جمهور الفقهاء \(المالكية، والشافعية في الأظهر، والحنابلة في ظاهر المذهب\)/);
+  assert.match(jewelry.note, /رأي الحنفية، وقول للإمام الشافعي ورواية عن الإمام أحمد/);
+  assert.match(jewelry.note, /ويمكنك اختيار الرأي الثاني من الإعدادات/);
+  assert.deepEqual(jewelry.claimIds, ['sharia:ifta-8848-jewelry-zakat']);
+  assert.deepEqual(jewelry.sourceIds, ['ifta-fatwa-8848']);
 
   const flat = byId(z, s.flat.id);
   assert.equal(flat.label, 'شقة التجمع (عقار)');
@@ -278,6 +289,7 @@ test('computeZakat: holdings by zakatablePct, real estate and jewelry notes, lab
   assert.match(flat.note, /الإيجار المدخر/);
   assert.match(flat.note, /اجعل نسبة الزكاة 100%/);
   assert.doesNotMatch(flat.note, /معروض للبيع/);
+  assert.equal(flat.claimIds, undefined, 'the note on real estate not held for trade names no view and cites nothing');
 
   const stock = byId(z, s.stock.id);
   assert.equal(stock.pct, 40);
@@ -292,13 +304,16 @@ test('computeZakat: holdings by zakatablePct, real estate and jewelry notes, lab
   assert.equal(byId(z, s.sold.id), undefined, 'nothing held');
 });
 
-test('computeZakat: personal jewelry counts when the user follows the Hanafi view', () => {
+test('computeZakat: personal jewelry counts when the user picks the view that it is zakatable', () => {
   const s = fullScenario({ zakatJewelry: 'zakatable' });
   const z = computeZakat(s.f.state, s.f.today);
   const jewelry = byId(z, s.jewelry.id);
   assert.equal(jewelry.pct, 100);
   assert.equal(jewelry.zakatable, egp(157500));
   assert.match(jewelry.note, /حسب اختيارك/);
+  assert.ok(jewelry.note.includes(ZAKAT_JEWELRY_OPTIONS.zakatable.note) && jewelry.note.includes(ZAKAT_JEWELRY_OPTIONS.exempt.note));
+  assert.deepEqual(jewelry.claimIds, ['sharia:ifta-8848-jewelry-zakat']);
+  assert.deepEqual(jewelry.sourceIds, ['ifta-fatwa-8848']);
   assert.equal(z.totals.investments, egp(157000 + 157500));
 });
 
@@ -480,18 +495,21 @@ test('computeZakat: warnings for an unset hawl and wealth below the nisab', () =
   assert.match(z.warnings[1].message, /يبدأ حولك من اليوم الذي تبلغ فيه أموالك النصاب/);
 });
 
-test('computeZakat: below the nisab mid-hawl, the message names both views on the hawl', () => {
+test('computeZakat: below the nisab mid-hawl, the message gives both views on the hawl without naming who holds them', () => {
   const f = zf(); // running, due 2026-12-21
   f.account({ type: 'cash', openingBalance: egp(1000), openingDate: '2026-01-01' });
   const z = computeZakat(f.state, f.today);
   assert.equal(z.hawl.status, 'running');
   assert.deepEqual(codes(z), ['below_nisab']);
   const msg = z.warnings[0].message;
-  assert.match(msg, /الحنفية/);
-  assert.match(msg, /أول الحول وآخره/);
-  assert.match(msg, /جمهور الفقهاء/);
-  assert.match(msg, /ينقطع الحول/);
-  assert.match(msg, /عدّل تاريخ بداية الحول/);
+  // no verified page names who holds which view (src/core/sources.js), so the message names no school (SPEC §6.2)
+  assert.doesNotMatch(msg, SCHOOL_NAMES);
+  assert.match(msg, /رأيان معروفان عند العلماء/);
+  assert.match(msg, /الأول أن العبرة ببلوغ النصاب في أول الحول وآخره، فلا ينقطع الحول بنقص المال في أثنائه/);
+  assert.match(msg, /والثاني أن الحول ينقطع متى نقص المال عن النصاب/);
+  // Mizan's choice is labelled as Mizan's, and the user who follows the other view is told what to do
+  assert.match(msg, /وميزان يأخذ بالرأي الأول/);
+  assert.match(msg, /فإن أخذت بالرأي الثاني فعدّل تاريخ بداية الحول/);
 });
 
 test('computeZakat: real estate held for sale is zakatable at market value', () => {
@@ -504,6 +522,62 @@ test('computeZakat: real estate held for sale is zakatable at market value', () 
   assert.equal(item.zakatable, egp(300000));
   assert.match(item.note, /بنية التجارة/);
   assert.match(item.note, /عروض التجارة/);
+  // who holds each view on a trader who waits for the price to rise, and the view Dar al-Ifta chose, as fatwa 6851
+  // states them; Mizan keeps the yearly zakat and says so, and the item cites the fatwa (SPEC §11, §15.0)
+  assert.match(item.note, /يرى الجمهور من الحنفية والشافعية والحنابلة أن عليه الزكاة لكل سنة بقيمته وإن لم يُبَع/);
+  assert.match(item.note, /ويرى المالكية أنه لا زكاة عليه إلا بعد البيع، فإذا باعه زكّاه لسنة واحدة/);
+  assert.match(item.note, /واختارت دار الإفتاء المصرية رأي المالكية في فتواها 6851/);
+  assert.match(item.note, /وميزان يأخذ برأي الجمهور فيحسب زكاته كل حول بقيمته السوقية، فاسأل عالمًا تثق فيه/);
+  assert.deepEqual(item.claimIds, [...ZAKAT_TRADE_GOODS_CLAIMS]);
+  assert.deepEqual(item.claimIds, ['sharia:ifta-6851-trade-goods-mutarabbis']);
+  assert.deepEqual(item.sourceIds, ['ifta-fatwa-6851']);
+});
+
+test('who holds a view: a zakat text names a school or the majority only when it cites a claim whose quote names it', () => {
+  const cited = [];
+  const check = (where, text, claimIds) => {
+    const named = SCHOOL_TERMS.filter((t) => String(text).includes(t));
+    if (!named.length) return;
+    assert.ok(Array.isArray(claimIds) && claimIds.length > 0, `${where}: names ${named.join('، ')} and cites a claim`);
+    const quotes = claimIds.map((id) => {
+      const c = claimById(id);
+      assert.ok(c, `${where}: ${id} is in the registry`);
+      return c.quote;
+    });
+    for (const t of named) assert.ok(quotes.some((q) => q.includes(t)), `${where}: «${t}» is in a quote it cites`);
+    cited.push(...claimIds);
+  };
+  // the settings options (each note names who holds its view), with frozen citations
+  for (const [key, o] of Object.entries(ZAKAT_JEWELRY_OPTIONS)) {
+    check(`jewelry option ${key}`, `${o.label} ${o.note}`, o.claimIds);
+    assert.deepEqual(o.claimIds, [...ZAKAT_JEWELRY_CLAIMS], key);
+    assert.deepEqual(o.sourceIds, sourceIdsForClaims(ZAKAT_JEWELRY_CLAIMS), key);
+    assert.ok(Object.isFrozen(o.claimIds) && Object.isFrozen(o.sourceIds), key);
+  }
+  // every item note and warning of breakdowns with each kind of holding, account and debt, under both jewelry choices
+  for (const zakatJewelry of ['exempt', 'zakatable']) {
+    const s = fullScenario({ zakatJewelry });
+    const opening = { openingQuantity: 1, openingDate: '2025-01-01' };
+    s.f.holding({ ...opening, name: 'أرض للتجارة', assetClass: 'real_estate', zakatablePct: 100, price: egp(300000), openingCost: egp(250000) });
+    s.f.holding({ ...opening, name: 'محل', assetClass: 'real_estate', zakatablePct: 50, price: egp(300000), openingCost: egp(250000) });
+    s.f.holding({ ...opening, name: 'ورشة', assetClass: 'business', price: egp(200000), openingCost: egp(200000) });
+    s.f.holding({ ...opening, name: 'صندوق', assetClass: 'equity_fund', zakatablePct: 0, price: egp(10), openingCost: egp(10) });
+    s.f.holding({ ...opening, name: 'خاتم فضة', assetClass: 'silver', isPersonalJewelry: true, openingQuantity: 50, openingCost: egp(4000) });
+    s.f.holding({ ...opening, name: 'سهم بلا سعر', assetClass: 'stock', openingQuantity: 10, openingCost: egp(500) });
+    const z = computeZakat(s.f.state, s.f.today);
+    for (const it of z.items) check(`${zakatJewelry}: ${it.label}`, it.note || '', it.claimIds);
+    for (const w of z.warnings) assert.doesNotMatch(w.message, SCHOOL_NAMES, `${zakatJewelry}: ${w.code}`);
+  }
+  // the below-nisab warning, in each hawl state (running, due, not set), names no school: no verified page does
+  for (const hawlStartDate of ['2026-01-01', '2025-12-20', null]) {
+    const f = zf({ hawlStartDate });
+    f.account({ type: 'cash', openingBalance: egp(1000), openingDate: '2026-01-01' });
+    const z = computeZakat(f.state, f.today);
+    assert.ok(codes(z).includes('below_nisab'), String(hawlStartDate));
+    for (const w of z.warnings) assert.doesNotMatch(w.message, SCHOOL_NAMES, `${hawlStartDate}: ${w.code}`);
+  }
+  // the texts that name who holds a view are the jewelry notes (fatwa 8848) and trade real estate (fatwa 6851)
+  assert.deepEqual([...new Set(cited)].sort(), ['sharia:ifta-6851-trade-goods-mutarabbis', 'sharia:ifta-8848-jewelry-zakat']);
 });
 
 test('computeZakat: a business share counts only its zakatable assets; shares say how to set the percentage', () => {

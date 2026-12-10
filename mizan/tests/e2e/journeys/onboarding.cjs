@@ -243,7 +243,7 @@ const LEARN_REFS = {
   invest: ['aaoifi-ss17', 'aaoifi-ss21', 'iifa-63', 'iifa-84', 'iifa-178', 'ifta-fatwa-3397', 'ifta-fatwa-5075',
     'ifta-fatwa-820', 'ifta-fatwa-4001', 'ifta-fatwa-5018'],
   prohibited: ['aaoifi-ss21', 'iifa-63', 'iifa-84', 'iifa-178', 'ifta-fatwa-5075', 'ifta-fatwa-820', 'ifta-fatwa-4001', 'ifta-fatwa-5018'],
-  zakat: ['aaoifi-ss35', 'iifa-28', 'iifa-121', 'ifta-fatwa-8767'],
+  zakat: ['aaoifi-ss35', 'iifa-28', 'iifa-121', 'ifta-fatwa-8767', 'ifta-fatwa-8848'],
   purify: ['aaoifi-ss21'],
   currencies: ['iifa-63', 'iifa-84'],
 };
@@ -300,6 +300,16 @@ async function learnGuideFlow({ page, h, assert }) {
   const zakatText = await page.locator('#learn-zakat').innerText();
   assert.ok(zakatText.includes('على نصاب الفضة حسب اختيارك') && zakatText.includes('595 جرام فضة)'), `nisab basis wording (${zakatText.slice(0, 400)})`);
   assert.ok(zakatText.includes('يفضل الحول شغّال') && !/بـ(الفضة|الذهب)|جرام الفضة\)|وفضل الحول/.test(zakatText), 'no broken phrases in the zakat section');
+  // Who holds a view (SPEC 15.0): a paragraph that names a school or the majority cites fatwa 8848, which names them.
+  // The hawl's continuity names no one (no verified page does) and labels the view Mizan applies as Mizan's.
+  const SCHOOLS = /حنفي|حنيفة|مالكي|الشافعي|الحنابلة|حنبلي|الإمام أحمد|جمهور|مذهب/;
+  const blocks = await page.locator('main p, main li').allInnerTexts();
+  const naming = blocks.filter((t) => SCHOOLS.test(t));
+  assert.ok(naming.length === 1 && naming[0].includes('(فتوى 8848)') && naming[0].includes('دار الإفتاء المصرية اختارت للفتوى'),
+    `learn: who holds a view only where fatwa 8848 is cited (${naming.join(' | ')})`);
+  const hawlText = blocks.find((t) => t.includes('يفضل الحول شغّال')) || '';
+  assert.ok(!SCHOOLS.test(hawlText) && hawlText.includes('رأيين معروفين عند العلماء') && hawlText.includes('وميزان ماشي على الرأي الأول'),
+    `hawl: both views, no holders, Mizan's choice labelled (${hawlText})`);
   const purify = await page.locator('#learn-purify').innerText();
   assert.ok(purify.includes('ميزان بيعامل الفائدة الثابتة') && purify.includes('خلاف معروف بين العلماء المعاصرين') && purify.includes('اختيار ميزان'), 'bank interest as riba is labelled as Mizan\'s choice');
   assert.ok(!purify.includes('هي ربا، وليست دخلًا'), 'no unlabelled ruling on bank interest');

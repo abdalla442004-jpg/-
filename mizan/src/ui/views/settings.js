@@ -12,15 +12,17 @@ import {
   field, input, select, toggle, segmented, chips, quantityInput, amountInput, dateInput, currencySelect, formActions, setErrors,
 } from '../components/form.js';
 import { openModal } from '../components/modal.js';
+import { sourceLinks } from '../components/sourceLinks.js';
 import { undoAction } from '../components/toast.js';
 import { openCategoryForm } from '../forms/categoryForm.js';
 import { openRecurringForm } from '../forms/recurringForm.js';
 import { openMetalPricesForm } from '../forms/investTxForm.js';
 import {
-  APP_VERSION, APP_TAGLINE, SHARIA_DISCLAIMER, ASSET_CLASSES, RISK_PROFILES, RISK_QUESTIONS, ZAKAT_JEWELRY_OPTIONS,
+  APP_VERSION, APP_TAGLINE, SHARIA_DISCLAIMER, ASSET_CLASSES, RISK_PROFILES, RISK_QUESTIONS, ZAKAT_JEWELRY_OPTIONS, ZAKAT_JEWELRY_CLAIMS,
   TX_TYPES, FALLBACK_CATEGORY, DEFAULT_EXPECTED_RETURNS, ZAKAT_RATE_HIJRI, ZAKAT_RATE_GREGORIAN, NISAB_GOLD_GRAMS, NISAB_SILVER_GRAMS,
 } from '../../core/constants.js';
 import { CURRENCIES, FX_STALE_DAYS, isCurrencyCode } from '../../core/currencies.js';
+import { sourcesFor, sourceIdsForClaims } from '../../core/sources.js';
 import { rateFor, fxStatus } from '../../core/fx.js';
 import { formatMoney, normalizeDigits } from '../../core/money.js';
 import { formatDate, todayISO } from '../../core/dates.js';
@@ -431,6 +433,17 @@ function zakatCard(ctx) {
     if (v === (s.hawlStartDate || null)) return;
     save(ctx, { hawlStartDate: v }, hawlField);
   });
+  // Each jewelry note names who holds its view as Dar al-Ifta fatwa 8848 names them (ZAKAT_JEWELRY_CLAIMS), so the
+  // field links that fatwa under its hint (SPEC §15.0). The links stay outside the option buttons.
+  const jewelryField = field({
+    label: 'الحُلي المستعمل (الذهب اللي بتلبسه)', name: 'zakatJewelry', hint: 'اختلاف فقهي معتبر. اختار الرأي اللي بتتبعه أو اللي أفتاك بيه عالم تثق فيه.',
+    control: optionCards({
+      name: 'zakatJewelry', value: s.zakatJewelry, onChange: (v) => save(ctx, { zakatJewelry: v }),
+      options: Object.entries(ZAKAT_JEWELRY_OPTIONS).map(([value, o]) => ({ value, label: o.label, note: o.note })),
+    }),
+  });
+  const jewelrySources = sourceLinks(sourcesFor(sourceIdsForClaims(ZAKAT_JEWELRY_CLAIMS)), { compact: true });
+  if (jewelrySources) jewelryField.insertBefore(jewelrySources, jewelryField.querySelector('.field-error'));
   return settingsCard('zakat', {
     title: 'الزكاة', subtitle: 'اختياراتك الفقهية بنحسب على أساسها', icon: 'coins',
     children: h('div.form',
@@ -456,13 +469,7 @@ function zakatCard(ctx) {
           ],
         }),
       }),
-      field({
-        label: 'الحُلي المستعمل (الذهب اللي بتلبسه)', name: 'zakatJewelry', hint: 'اختلاف فقهي معتبر. اختار الرأي اللي بتتبعه أو اللي أفتاك بيه عالم تثق فيه.',
-        control: optionCards({
-          name: 'zakatJewelry', value: s.zakatJewelry, onChange: (v) => save(ctx, { zakatJewelry: v }),
-          options: Object.entries(ZAKAT_JEWELRY_OPTIONS).map(([value, o]) => ({ value, label: o.label, note: o.note })),
-        }),
-      }),
+      jewelryField,
       field({
         name: 'zakatDeductDebts', hint: 'بنخصم الأقساط والديون اللي هتسددها خلال سنة من الوعاء الزكوي.',
         control: toggle({ name: 'zakatDeductDebts', checked: s.zakatDeductDebts, label: 'اخصم الديون المستحقة خلال سنة', onChange: (v) => save(ctx, { zakatDeductDebts: v }) }),

@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
 import {
   SOURCE_KINDS, SOURCES, CLAIMS, sourceById, sourcesFor, claimById, sourceIdsForClaims, validateRegistry,
 } from '../../src/core/sources.js';
@@ -7,7 +10,10 @@ import {
   ADVICE_CLAIMS, EXIT_CLAIMS_BY_CLASS, SINGLE_STOCK_CLAIMS, SCREEN_CONTEXT_CLAIMS, SCREEN_CONTEXT_NOTE, SCREEN_THRESHOLD_CLAIMS,
   adviceCitations, claimsForAdvice, screenCitations,
 } from '../../src/core/adviceSources.js';
-import { ASSET_CLASSES, PROHIBITED_INSTRUMENTS, SHARIA_DISCLAIMER } from '../../src/core/constants.js';
+import {
+  ASSET_CLASSES, PROHIBITED_INSTRUMENTS, SHARIA_DISCLAIMER, ZAKAT_JEWELRY_OPTIONS, ZAKAT_JEWELRY_CLAIMS,
+} from '../../src/core/constants.js';
+import { ZAKAT_TRADE_GOODS_CLAIMS } from '../../src/domain/zakat.js';
 import { findUnverifiedTerms, hasUnnegatedGuarantee } from './_investTerms.js';
 
 const src = (over = {}) => ({
@@ -283,4 +289,67 @@ test('constants: each condition and prohibited instrument names a body only when
   for (const n of ['17', '21', '35']) assert.ok(sourceById(`aaoifi-ss${n}`), `SS ${n}`);
   for (const n of ['28', '63', '84', '121', '178']) assert.ok(sourceById(`iifa-${n}`), `IIFA ${n}`);
   assert.ok(SHARIA_DISCLAIMER.includes('(17 و21 و35)') && SHARIA_DISCLAIMER.includes('(28 و63 و84 و121 و178)'));
+});
+
+test('Dar al-Ifta fatwas 8848 (jewelry) and 6851 (a trader who waits for a rise): who holds each view, as quoted', () => {
+  const jewelry = sourceById('ifta-fatwa-8848');
+  const trade = sourceById('ifta-fatwa-6851');
+  for (const [s, number, year, page] of [[jewelry, '8848', 2025, '22484'], [trade, '6851', 2021, '17585']]) {
+    assert.equal(s.publisher, 'دار الإفتاء المصرية');
+    assert.equal(s.kind, 'sharia');
+    assert.equal(s.lang, 'ar');
+    assert.equal(s.number, number);
+    assert.equal(s.year, year);
+    assert.equal(s.checkedAt, '2026-12-10');
+    assert.ok(s.url.startsWith(`https://www.dar-alifta.org/ar/`) && s.url.includes(`/${page}/`), s.url);
+    assert.ok(s.name.startsWith('دار الإفتاء المصرية: '), s.name);
+  }
+  const j = claimById('sharia:ifta-8848-jewelry-zakat');
+  assert.equal(j.sourceId, 'ifta-fatwa-8848');
+  for (const part of [
+    'وممن ذهب إلى وجوب الزكاة فيه: الحنفية، وقول للإمام الشافعي، ورواية عن الإمام أحمد',
+    'ليس من ذهب ولا فضة حلي ولا غيره يبلغ ما يجب فيه الزكاة إلا وجب فيه الزكاة',
+    'بينما ذهب جمهور الفقهاء من المالكية، والشافعية في الأظهر، والحنابلة في ظاهر المذهب، إلى عدم وجوب الزكاة فيه',
+    'المختار للفتوى هو: عدم وجوب الزكاة في حلي المرأة المتخذ بقصد الزينة',
+    'فإذا اتخذ الحلي من أجل التجارة أو محض الادخار أو الاستثمار وجبت فيه الزكاة إذا بلغ النصاب الشرعي',
+  ]) assert.ok(j.quote.includes(part), part);
+  const t = claimById('sharia:ifta-6851-trade-goods-mutarabbis');
+  assert.equal(t.sourceId, 'ifta-fatwa-6851');
+  for (const part of [
+    'ربما أشتري الأسهم وأنتظر فترة طويلة حتى يرتفع سعر الأسهم ثم أبيعها',
+    'شراء السلعة ثم حبسها عن البيع انتظارًا لارتفاع السوق',
+    'فيرى الجمهور من الحنفية والشافعية والحنابلة',
+    'فعليه الزكاة لكل سنة بقيمتها، وإن لم تُبَع بالفعل، وهذا قول بعض المالكية أيضًا',
+    'بينما يرى المالكية أَنَّ التاجر الـمُتربِّص لا زكاة عليه في عروضه إلَّا بعد البيع، فإذا باعها زَكَّاها لسنة واحدة',
+    'الذي نختاره للفتوى هو قول المالكية',
+  ]) assert.ok(t.quote.includes(part), part);
+  // the fatwa answers a question on shares and chooses a view other than Mizan's rule: the summary says both
+  assert.match(t.summary, /أسهم/);
+  assert.match(t.summary, /ده مختلف عن قاعدة ميزان/);
+  // the texts that state these views cite them
+  assert.deepEqual([...ZAKAT_JEWELRY_CLAIMS], ['sharia:ifta-8848-jewelry-zakat']);
+  assert.deepEqual([...ZAKAT_TRADE_GOODS_CLAIMS], ['sharia:ifta-6851-trade-goods-mutarabbis']);
+  for (const o of Object.values(ZAKAT_JEWELRY_OPTIONS)) assert.deepEqual(o.sourceIds, ['ifta-fatwa-8848']);
+});
+
+test('who holds a view: only the registry, and texts that cite fatwa 8848 or 6851, name a school or the majority', () => {
+  // "الحنفية" holds "حنفي", "المالكية" holds "مالكي", and "الشافعي" is in "الشافعية"
+  const SCHOOL_NAMES = /حنفي|حنيفة|مالكي|الشافعي|الحنابلة|حنبلي|الإمام أحمد|جمهور|مذهب/;
+  const root = fileURLToPath(new URL('../../src/', import.meta.url));
+  const hits = [];
+  for (const f of readdirSync(root, { recursive: true }).filter((x) => /\.(js|css|html)$/.test(x))) {
+    const file = f.split(path.sep).join('/');
+    readFileSync(path.join(root, f), 'utf8').split('\n').forEach((line, i) => {
+      if (SCHOOL_NAMES.test(line)) hits.push({ file, line, where: `src/${file}:${i + 1}` });
+    });
+  }
+  const notes = Object.values(ZAKAT_JEWELRY_OPTIONS).map((o) => o.note);
+  for (const { file, line, where } of hits) {
+    if (file === 'core/sources.js') continue; // the registry: quotes and summaries of the verified pages
+    if (file === 'core/constants.js') assert.ok(notes.some((n) => line.includes(n)), `${where}: only the jewelry notes (fatwa 8848)`);
+    else if (file === 'domain/zakat.js') assert.ok(line.includes('في فتواها 6851'), `${where}: only the trade real-estate note`);
+    else if (file === 'ui/views/learn.js') assert.ok(line.includes('(فتوى 8848)'), `${where}: only the jewelry paragraph`);
+    else assert.fail(`${where} names a school or the majority without citing a claim: ${line.trim().slice(0, 140)}`);
+  }
+  for (const file of ['core/constants.js', 'domain/zakat.js', 'ui/views/learn.js']) assert.ok(hits.some((x) => x.file === file), file);
 });

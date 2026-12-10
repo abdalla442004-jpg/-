@@ -186,7 +186,7 @@ test('Sharia texts: trade intent for real estate; only verified citations; sukuk
   assert.doesNotMatch(ASSET_CLASSES.equity_fund.conditions.join(' '), /5 سنوات/);
 });
 
-test('Sharia texts: foreign currency earns nothing of its own; the jewelry notes name a school and rank neither view', () => {
+test('Sharia texts: foreign currency earns nothing of its own; the jewelry notes cite who holds each view and rank neither', () => {
   // the class says it has no return of its own, so its default expected return is 0 wherever a default is read
   const fx = ASSET_CLASSES.foreign_currency;
   assert.match(fx.desc, /لا عائد ذاتي لها/);
@@ -198,13 +198,18 @@ test('Sharia texts: foreign currency earns nothing of its own; the jewelry notes
     if (/لا عائد ذاتي|بلا عائد|بدون عائد|مفيش عائد/.test(c.desc)) assert.equal(c.expectedReturn, 0, `${key}: ${c.desc}`);
   }
 
-  // personal jewelry: Mizan's default is exempt (the majority view, SPEC §11); each note gives the school and its view,
-  // and no verified page ranks the two, so neither is called the cautious or the stronger one
+  // personal jewelry: Mizan's default is exempt (SPEC §11); each note gives who holds its view and the view as Dar
+  // al-Ifta fatwa 8848 states them, and cites it. Neither note calls its view the cautious or the stronger one, and the
+  // fatwa's own choice is not in the notes (the learn screen gives it)
   assert.equal(DEFAULT_SETTINGS.zakatJewelry, 'exempt');
-  assert.match(ZAKAT_JEWELRY_OPTIONS.exempt.note, /^رأي جمهور الفقهاء/);
-  assert.equal(ZAKAT_JEWELRY_OPTIONS.zakatable.note, 'رأي الحنفية: تجب الزكاة في الحُلي إذا بلغ النصاب.');
+  assert.equal(ZAKAT_JEWELRY_OPTIONS.exempt.note,
+    'رأي جمهور الفقهاء (المالكية، والشافعية في الأظهر، والحنابلة في ظاهر المذهب): لا زكاة في حُلي المرأة من الذهب والفضة الذي تتخذه للزينة.');
+  assert.equal(ZAKAT_JEWELRY_OPTIONS.zakatable.note,
+    'رأي الحنفية، وقول للإمام الشافعي ورواية عن الإمام أحمد: تجب الزكاة في حُلي المرأة من الذهب والفضة إذا بلغ النصاب.');
   for (const [key, o] of Object.entries(ZAKAT_JEWELRY_OPTIONS)) {
-    assert.doesNotMatch(`${o.label} ${o.note}`, /أحوط|الأرجح|الراجح|الأصح|الأقوى|المعتمد|وعليه الفتوى/, key);
+    assert.doesNotMatch(`${o.label} ${o.note}`, /أحوط|الأرجح|الراجح|الأصح|الأقوى|المعتمد|وعليه الفتوى|المختار للفتوى|دار الإفتاء/, key);
+    assert.deepEqual(o.claimIds, ['sharia:ifta-8848-jewelry-zakat'], key);
+    assert.deepEqual(o.sourceIds, ['ifta-fatwa-8848'], key);
   }
 });
 

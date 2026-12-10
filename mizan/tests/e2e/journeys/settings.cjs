@@ -161,7 +161,16 @@ async function basics({ page, h, assert, shotsDir }) {
   assert.ok(zakatText.includes('ما اتكلمش عن الأرباح الرأسمالية') && zakatText.includes('اسأل عالم تثق فيه'), 'capital-gains hint: the standard is silent, the choice is yours');
   assert.ok(!/عند (?:كثير من |بعض )?العلماء|الأشهر في الفتاوى/.test(zakatText), `no position attributed to scholars or fatwas:\n${zakatText}`);
   const [{ findUnverifiedTerms }, { sourcesFor }] = await Promise.all([esm('tests/unit/_investTerms.js'), esm('src/core/sources.js')]);
-  assert.deepEqual(findUnverifiedTerms(zakatText, sourcesFor(['aaoifi-ss21'])).map(String), [], 'the zakat card names only the standard its hint relies on');
+  assert.deepEqual(findUnverifiedTerms(zakatText, sourcesFor(['aaoifi-ss21', 'ifta-fatwa-8848'])).map(String), [],
+    'the zakat card names only the standard its hint relies on and the fatwa its jewelry notes cite');
+  // the jewelry notes name who holds each view as Dar al-Ifta fatwa 8848 names them, and the field links that fatwa
+  const jewelryField = page.locator('[data-field="zakatJewelry"]');
+  const jewelryText = await jewelryField.innerText();
+  assert.ok(jewelryText.includes('رأي جمهور الفقهاء (المالكية، والشافعية في الأظهر، والحنابلة في ظاهر المذهب)')
+    && jewelryText.includes('رأي الحنفية، وقول للإمام الشافعي ورواية عن الإمام أحمد'), `jewelry notes:\n${jewelryText}`);
+  const jewelryLinks = await jewelryField.locator('a.source-link').evaluateAll((els) => els.map((a) => a.getAttribute('href')));
+  assert.deepEqual(jewelryLinks, sourcesFor(['ifta-fatwa-8848']).map((x) => x.url), 'the jewelry field links fatwa 8848');
+  assert.equal(await jewelryField.locator('button a').count(), 0, 'the link stays outside the option buttons');
 
   // categories: add (validation), edit, delete + undo
   await h.click('تصنيف جديد');
