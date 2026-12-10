@@ -46,6 +46,7 @@
 /* an amount never wraps away from its currency ("245,000" on one line, "ج.م" on the next) */
 .zk-record .sensitive, .zk-cur-sub .sensitive { white-space: nowrap; }
 .zk-method-list { margin: 0; padding-inline-start: 1.2em; display: flex; flex-direction: column; gap: 8px; line-height: 1.7; font-size: 0.9375rem; }
+.zk-method-list .source-links { margin-block-start: 4px; }
 .zk-record .list-trailing { align-items: flex-end; gap: 6px; }
 
 /* Forms */
@@ -64,3 +65,14 @@
 .zk-suggest { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); padding: var(--space-3); border-radius: var(--radius); background: var(--gold-soft); }
 .zk-due-line { font-size: 0.9375rem; padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--surface-2); }
 .zk-due-line:empty { display: none; }
+
+/* Closing a hawl whose metal price or balances are not of the hawl's day: the confirmation (centred text) lists those
+   warnings first, as start-aligned tinted blocks, then the usual text and a reminder that a close is final. */
+.confirm-message .zk-confirm-warn { display: block; text-align: start; margin-block-end: var(--space-2); padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--warning-soft); border: 1px solid color-mix(in srgb, var(--warning) 28%, transparent); color: var(--text); font-size: 0.875rem; line-height: 1.65; }
+.confirm-message .zk-confirm-warn strong { display: block; color: var(--warning-fg); }
+.confirm-message .zk-confirm-text { display: block; }
+.confirm-message .zk-confirm-tail { display: block; margin-block-start: var(--space-2); color: var(--warning-fg); font-weight: 700; font-size: 0.9375rem; }
+
+/* Paying zakat from an account that would go below zero: the transaction form's hint (.transactions-overdraft, which
+   stays in the layout flow only when it has text), set apart from the amount's live preview. */
+.zk-overdraw:not(:empty) { margin-block-start: 4px; }

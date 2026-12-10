@@ -6,12 +6,15 @@ import {
   field, input, textarea, amountInput, quantityInput, dateInput, select, segmented, toggle, readForm, setErrors, currencySelect,
 } from '../components/form.js';
 import { alertBox, badge, details } from '../components/widgets.js';
-import { pct, currencyName } from '../format.js';
+import { sourceLinks } from '../components/sourceLinks.js';
+import { pct, currencyName, digitize } from '../format.js';
 import {
   ASSET_CLASSES, UNITS, LIQUIDITY_LEVELS, SHARIA_STATUS, PROHIBITED_INSTRUMENTS,
 } from '../../core/constants.js';
-import { isCurrencyCode } from '../../core/currencies.js';
+import { isCurrencyCode, CURRENCIES } from '../../core/currencies.js';
+import { sourcesFor, sourceIdsForClaims } from '../../core/sources.js';
 import { isValidISO } from '../../core/dates.js';
+import { ZAKAT_SHARES_CLAIMS } from '../../domain/zakat.js';
 import {
   formModal, applyError, setSelectOptions, isMoneyUnit, currencyOf, unitLabel, openMetalPricesForm,
 } from './investTxForm.js';
@@ -20,10 +23,22 @@ const RISK_LABELS = { 1: 'مخاطرة منخفضة جدًا', 2: 'مخاطرة 
 const SHARIA_NOTES = {
   compliant: 'الاستثمار ده متوافق مع الشريعة حسب فحصك أنت. لو في أي شك راجع هيئة الرقابة الشرعية للجهة اللي بتستثمر فيها.',
   review: 'محتاج مراجعة شرعية قبل ما تكمل فيه. هنفضل نذكّرك بيه في شاشة الاستثمارات لحد ما تتأكد وتغيّر الحالة.',
-  noncompliant: 'غير متوافق: الأحوط تخرج منه وتتخلص من كل أرباحه المحققة (بنية التطهير) وتكتفي برأس مالك.',
+  noncompliant: 'غير متوافق حسب قواعد ميزان: اخرج منه في أقرب فرصة، وتخلّص من أرباحه المحققة بنية التطهير (مش الصدقة)، واكتفِ برأس مالك.',
 };
 const PURIFY_CLASSES = ['stock', 'equity_fund', 'business', 'other'];
 const SHORT_RISKY = 2; // emergency money should stay at this risk level or lower
+
+/**
+ * What a class card says about its return (also the investments screen's starters): foreign currency has none of its
+ * own, it is a hedge against the base currency falling; a compliant class its expected return; else nothing (null).
+ */
+export function classReturnNote(key, c, base) {
+  if (key === 'foreign_currency') return `مفيش عائد: ده تحوّط من نزول ال${(CURRENCIES[base] || CURRENCIES.EGP).short}، مش استثمار`;
+  return c.status === 'compliant' ? `عائد متوقع ~${pct(c.expectedReturn, 0)}` : null;
+}
+
+/** Compact links to the verified sources of a condition or a prohibited item (null when it names no outside body). */
+const sourcesOf = (ids) => (ids && ids.length ? sourceLinks(sourcesFor(ids), { compact: true }) : null);
 
 /** openHoldingForm(ctx, { holding, prefill: { assetClass, bucket, goalId, name, currency }, onSaved }) */
 export function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
@@ -46,6 +61,7 @@ export function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
   const cardEls = new Map();
   const picker = h('div.hf-picker', { role: 'radiogroup', attrs: { 'aria-label': 'نوع الاستثمار' } });
   for (const [key, c] of Object.entries(ASSET_CLASSES)) {
+    const ret = classReturnNote(key, c, base);
     const el = h('button.hf-class', {
       type: 'button', role: 'radio', dataset: { value: key }, style: { '--hf-color': c.color },
       onClick: () => choose(key),
@@ -55,8 +71,8 @@ export function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
       h('span.hf-class-title', c.label),
       h('span.hf-class-meta',
         h('span', RISK_LABELS[c.risk] || ''), h('span.hf-dot', '·'), h('span', LIQUIDITY_LEVELS[c.liquidity].label),
-        c.status === 'compliant' ? h('span.hf-dot', '·') : null,
-        c.status === 'compliant' ? h('span', `عائد متوقع ~${pct(c.expectedReturn, 0)}`) : null),
+        ret ? h('span.hf-dot', '·') : null,
+        ret ? h('span', ret) : null),
       h('span.hf-class-desc', c.desc)));
     cardEls.set(key, el);
     picker.appendChild(el);
@@ -72,7 +88,7 @@ export function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
   const conditions = h('div.hf-conditions');
 
   // ----- controls ----------------------------------------------------------------------------
-  const nameCtl = input({ name: 'name', value: editing ? holding.name : (prefill.name || ''), placeholder: 'مثال: صندوق البركة النقدي', maxLength: 80 });
+  const nameCtl = input({ name: 'name', value: editing ? holding.name : (prefill.name || ''), placeholder: 'مثال: صندوق نقدي إسلامي', maxLength: 80 });
   const instCtl = input({ name: 'institution', value: src.institution || '', placeholder: 'البنك أو الشركة (اختياري)', maxLength: 80 });
   const curCtl = currencySelect({ name: 'currency', value: cur, disabled: hasTxs, onChange: (c) => { cur = c; paintCurrency(); } });
   const unitCtl = select({ name: 'unit', options: [], onChange: () => paint() });
@@ -163,14 +179,16 @@ export function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
   const fPurify = field({ label: 'نسبة التطهير %', control: purifyCtl, name: 'purificationPct', hint: 'نسبة الإيراد غير المشروع في الشركة أو الصندوق (بتتعلن في تقارير الفحص الشرعي). بنحسب منها اللي لازم تتخلص منه من الأرباح.' });
   const fPurifyUnknown = field({ label: '', control: purifyUnknownCtl, name: 'purifyUnknown', hint: 'لو معرفتش النسبة، هنفكرك تحددها أول ما يوصلك ربح من الاستثمار ده.' });
   const fPurpose = field({ label: 'الغرض من العقار', control: purposeCtl, name: 'realEstatePurpose' });
-  const zakatHint = h('p.field-hint');
+  const zakatHint = h('div.field-hint.hf-zakat-hint');
   const fZakat = field({ label: 'نسبة الزكاة %', control: zakatPctCtl, name: 'zakatablePct' });
   const fJewelry = field({ label: '', control: jewelryCtl, name: 'isPersonalJewelry' });
   const fNotes = field({ label: 'ملاحظات', control: notesCtl, name: 'notes' });
 
   const prohibited = details({
     summary: 'استثمارات مش بنرشحها أبدًا (راجعها قبل ما تكمل)',
-    children: h('ul.hf-prohibited', PROHIBITED_INSTRUMENTS.map((p) => h('li', h('strong', p.name), h('span', ` — ${p.reason}`), p.alternative ? h('span.hf-alt', `البديل: ${p.alternative}`) : null))),
+    // an item whose reason names a standard, a resolution or a fatwa links its verified sources under it
+    children: h('ul.hf-prohibited', PROHIBITED_INSTRUMENTS.map((p) => h('li', h('strong', p.name), h('span', ` — ${p.reason}`),
+      p.alternative ? h('span.hf-alt', `البديل: ${p.alternative}`) : null, sourcesOf(p.sourceIds)))),
   });
   const otherWarn = h('div.hf-other', alertBox({
     tone: 'warning', title: 'استثمار آخر: لازم تراجعه شرعيًا',
@@ -206,13 +224,20 @@ export function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
     summary.scrollIntoView && summary.scrollIntoView({ block: 'nearest' });
   }
 
-  function unitOptions() {
-    return Object.keys(UNITS).map((k) => ({ value: k, label: isMoneyUnit(k) ? currencyName(cur) : UNITS[k].label }));
+  /**
+   * Units offered: not the legacy ones (old data's 'egp' is 'money' now), unless it is the unit already chosen; and not
+   * 'ريال' in a riyal holding, where it is the same as the currency's own unit (the first option).
+   */
+  function unitOptions(keep) {
+    return Object.keys(UNITS)
+      .filter((k) => k === keep || (!UNITS[k].legacy && !(k === 'sar' && cur === 'SAR')))
+      .map((k) => ({ value: k, label: isMoneyUnit(k) ? currencyName(cur) : UNITS[k].label }));
   }
 
   function applyClassDefaults() {
     const c = cls();
-    setSelectOptions(unitCtl, unitOptions(), normUnit(editing && holding.assetClass === assetClass ? holding.unit : c.unit));
+    const unit = normUnit(editing && holding.assetClass === assetClass ? holding.unit : c.unit);
+    setSelectOptions(unitCtl, unitOptions(unit), unit);
     liquidityCtl.value = editing && holding.assetClass === assetClass ? holding.liquidity : c.liquidity;
     const same = editing && holding.assetClass === assetClass;
     // business: no silent 100%, the user has to enter the zakatable share
@@ -242,7 +267,7 @@ export function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
   function paintCurrency() {
     for (const c of [openCostCtl, priceCtl]) c.setCurrency(cur, { silent: true });
     const unit = unitCtl.value;
-    setSelectOptions(unitCtl, unitOptions(), unit);
+    setSelectOptions(unitCtl, unitOptions(editing && unit === normUnit(holding.unit) ? unit : null), unit);
     paint();
   }
 
@@ -266,7 +291,9 @@ export function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
       changeBtn);
     conditions.replaceChildren(...[
       c.contract ? h('p.hf-contract', h('strong', 'نوع العقد: '), c.contract) : null,
-      h('ul.hf-checklist', c.conditions.map((t) => h('li', icon('check', { size: 16 }), h('span', t)))),
+      // a condition that names a standard, a resolution or a fatwa links its verified sources right under it
+      h('ul.hf-checklist', c.conditions.map((t, i) => h('li', icon('check', { size: 16 }),
+        h('div.hf-check-text', h('span', t), sourcesOf(c.conditionSourceIds && c.conditionSourceIds[i]))))),
       c.examples && c.examples.length ? h('p.small.muted', `أمثلة: ${c.examples.join(' • ')}`) : null,
     ].filter(Boolean));
     otherWarn.hidden = assetClass !== 'other';
@@ -315,16 +342,21 @@ export function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
     const jewelry = metalOf() && jewelryCtl.checked;
     fZakat.hidden = jewelry;
     setLabelText(fZakat, assetClass === 'business' ? 'نسبة الأموال الزكوية من قيمة حصتك %' : 'نسبة الزكاة %');
-    zakatHint.hidden = jewelry;
-    zakatHint.textContent = assetClass === 'stock' || assetClass === 'equity_fund'
-      ? 'لو شايل الأسهم أو الصندوق للاحتفاظ طويل الأجل، ممكن تحسب الزكاة على نسبة الأصول الزكوية في الشركة بس (غالبًا بين 25% و50%). اسأل الجهة عن النسبة، وسيبها 100% احتياطًا لو معندكش.'
-      : assetClass === 'real_estate' ? 'السكن أو الإيجار: لا زكاة في قيمة العقار، والزكاة في الإيجار اللي وفّرته بس (0%). العقار اللي اشتريته بنية التجارة بيتزكّى بقيمته السوقية (100%) حتى لو لسه ما عرضتهوش للبيع. تقدر تعدّل النسبة.'
-        : assetClass === 'business' ? 'لازم تكتب النسبة: بس الأموال الزكوية في المشروع هي اللي بتتحسب (النقد والديون المرجوة والبضاعة)، من غير المعدات والمباني والأثاث والسيارات. لو المشروع بيخرج الزكاة عنك اكتب 0.'
-        : 'النسبة اللي بتدخل في وعاء الزكاة من قيمة الاستثمار.';
-    if (jewelry) {
-      zakatHint.hidden = false;
-      zakatHint.textContent = 'الحُلي المستعمل: الجمهور لا زكاة فيه والحنفية يوجبونها. بنتبع اختيارك في إعدادات الزكاة.';
-    }
+    const shares = assetClass === 'stock' || assetClass === 'equity_fund';
+    const hint = shares
+      // the two views on shares held long term, with their verified sources; 100% is Mizan's precaution
+      ? `لو شايل الأسهم أو الصندوق للاقتناء طويل الأجل ففي زكاتها رأيين: على نصيبك من الأصول الزكوية للشركة (اسأل الشركة أو الصندوق عن النسبة)، أو في الربح بس (وساعتها خليها ${pct(0, 0)}). لو مش متأكد سيبها ${pct(100, 0)}، ودي احتياط من ميزان.`
+      : assetClass === 'real_estate' ? `السكن أو الإيجار: لا زكاة في قيمة العقار، والزكاة في الإيجار اللي وفّرته بس (${pct(0, 0)}). العقار اللي اشتريته بنية التجارة بيتزكّى بقيمته السوقية (${pct(100, 0)}) حتى لو لسه ما عرضتهوش للبيع. تقدر تعدّل النسبة.`
+        : assetClass === 'business' ? `لازم تكتب النسبة: بس الأموال الزكوية في المشروع هي اللي بتتحسب (النقد والديون المرجوة والبضاعة)، من غير المعدات والمباني والأثاث والسيارات. لو المشروع بيخرج الزكاة عنك اكتب ${digitize('0')}.`
+          : 'النسبة اللي بتدخل في وعاء الزكاة من قيمة الاستثمار.';
+    zakatHint.replaceChildren(...[
+      h('span', jewelry
+        // the disputed case names no school: Mizan follows the user's own choice
+        ? 'الحُلي المستعمل: في زكاته خلاف معروف بين العلماء، وميزان بيتبع اختيارك في إعدادات الزكاة.'
+        : hint),
+      shares && !jewelry ? sourcesOf(sourceIdsForClaims(ZAKAT_SHARES_CLAIMS)) : null,
+    ].filter(Boolean));
+    zakatHint.hidden = false;
     // bucket
     const bucket = bucketCtl.value;
     fGoal.hidden = bucket !== 'goal';
@@ -423,7 +455,8 @@ export function openHoldingForm(ctx, { holding, prefill = {}, onSaved } = {}) {
     title: editing ? 'تعديل الاستثمار' : 'استثمار جديد', form, size: 'lg', submitLabel: editing ? 'حفظ التعديلات' : 'إضافة الاستثمار',
   });
   if (picked) {
-    setSelectOptions(unitCtl, unitOptions(), normUnit(editing ? holding.unit : cls().unit));
+    const unit = normUnit(editing ? holding.unit : cls().unit);
+    setSelectOptions(unitCtl, unitOptions(unit), unit);
     if (!editing) applyClassDefaults();
     if (!editing && assetClass === 'other') shariaCtl.value = 'review';
     expectedPlaceholder();

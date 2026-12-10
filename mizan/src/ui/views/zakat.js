@@ -9,19 +9,22 @@ import {
   pageHeader, card, badge, button, alertBox, amountText, kv, progressBar, details, emptyState,
 } from '../components/widgets.js';
 import { confirmDialog } from '../components/modal.js';
-import { money, pct, date as fmtDate, hijri, currencyName, num } from '../format.js';
+import { undoAction } from '../components/toast.js';
+import { sourceLinks } from '../components/sourceLinks.js';
+import { money, pct, date as fmtDate, hijri, currencyName, num, digitize } from '../format.js';
 import {
   SHARIA_DISCLAIMER, ZAKAT_RATE_GREGORIAN, ZAKAT_RATE_HIJRI, NISAB_GOLD_GRAMS, NISAB_SILVER_GRAMS, ZAKAT_JEWELRY_OPTIONS,
 } from '../../core/constants.js';
 import { isCurrencyCode } from '../../core/currencies.js';
+import { sourcesFor, sourceIdsForClaims } from '../../core/sources.js';
 import { baseCurrency, fxStatus } from '../../core/fx.js';
 import { diffDays, toHijri } from '../../core/dates.js';
-import { buildZakatRecord } from '../../domain/zakat.js';
+import { buildZakatRecord, ZAKAT_SHARES_CLAIMS } from '../../domain/zakat.js';
 import {
   openZakatPayForm, openHawlForm, openZakatRateForm, zakatRatesToConfirm, zakatCurrencyRows, zakatCurrencyList,
   showsCurrencies, zakatOf, purifyPrefill,
 } from '../forms/zakatForms.js';
-import { openMetalPricesForm, freshD } from '../forms/investTxForm.js';
+import { openMetalPricesForm, freshD, formModal } from '../forms/investTxForm.js';
 import { openTxForm } from '../forms/txForm.js';
 import { openHoldingForm } from '../forms/holdingForm.js';
 
@@ -36,18 +39,38 @@ const STATUS = {
   running: { label: 'الحول شغّال', tone: 'primary' },
   due: { label: 'حان موعد الزكاة', tone: 'success' },
 };
-const METHOD = [
-  `النصاب: ${NISAB_GOLD_GRAMS} جرام ذهب عيار 24 (الأصل) أو ${NISAB_SILVER_GRAMS} جرام فضة، تختار من الإعدادات. بنحسبه من سعر الجرام اللي سجلته.`,
-  `المقدار: ${ZAKAT_RATE_HIJRI}% عن السنة الهجرية، و${ZAKAT_RATE_GREGORIAN}% لو بتحسب بالسنة الميلادية.`,
-  'الحول: سنة كاملة من يوم ما أموالك تبلغ النصاب. الزكاة بتتحسب على أموالك في يوم تمام الحول.',
-  'بتدخل في الوعاء: كل النقدية في الحسابات، والاستثمارات بقيمتها السوقية مضروبة في نسبة الزكاة، والديون المرجو سدادها لك.',
-  `الحُلي الشخصي: ${ZAKAT_JEWELRY_OPTIONS.exempt.note} ${ZAKAT_JEWELRY_OPTIONS.zakatable.note}`,
-  'الأسهم والصناديق: للمتاجرة بقيمتها السوقية، وللاقتناء طويل الأجل بحصتك من الأصول الزكوية للشركة (أو الأرباح الموزعة بس لو مفيش أصول زكوية)، و0% لو الشركة أو الصندوق بيخرج الزكاة عنك.',
-  'العقار: اللي اشتريته بنية التجارة (إعادة البيع والربح) بقيمته السوقية كل حول حتى لو لسه ما عرضتهوش للبيع. وللسكن أو الإيجار لا زكاة في قيمته، والزكاة في الإيجار اللي وفّرته بس.',
-  'الديون اللي عليك وتستحق خلال 12 شهر بتتخصم من الوعاء (حسب إعدادك)، ومعاها الأرصدة بالسالب وزكاة الحولات السابقة اللي لسه ما اتدفعتش (لو خصم الديون شغّال).',
-  'فلوس التطهير (فوائد ربوية وأرباح غير مشروعة) لسه ما اتخلصتش منها: مش ملكك فمفيهاش زكاة، وبتتخصم من الوعاء دايمًا، ولازم تخرجها كاملة في وجوه الخير.',
-  'النصاب بيتفحص في يوم تمام الحول: لو الصافي أقل منه مفيش زكاة عن الحول ده.',
-];
+/**
+ * How the zakat is computed, one line each. Built at render time: the digits follow the setting, the jewelry line
+ * names the user's choice, and the line on shares carries its sources (the outside bodies it names, src/core/sources.js).
+ */
+function methodLines(settings) {
+  const jewelry = ZAKAT_JEWELRY_OPTIONS[settings.zakatJewelry] || ZAKAT_JEWELRY_OPTIONS.exempt;
+  const shareSources = sourceLinks(sourcesFor(sourceIdsForClaims(ZAKAT_SHARES_CLAIMS)), { compact: true });
+  return [
+    digitize(`النصاب: ${NISAB_GOLD_GRAMS} جرام ذهب عيار 24 أو ${NISAB_SILVER_GRAMS} جرام فضة، حسب اختيارك في الإعدادات. بنحسبه من سعر الجرام اللي سجلته.`),
+    `المقدار: ${pct(ZAKAT_RATE_HIJRI, 1)} عن السنة الهجرية، و${pct(ZAKAT_RATE_GREGORIAN, 3)} لو بتحسب بالسنة الميلادية.`,
+    'الحول: سنة كاملة من يوم ما أموالك تبلغ النصاب. الزكاة بتتحسب على أموالك في يوم تمام الحول.',
+    'بتدخل في الوعاء: كل النقدية في الحسابات، والاستثمارات بقيمتها السوقية مضروبة في نسبة الزكاة، والديون المرجو سدادها لك.',
+    `الحُلي الشخصي: في زكاته خلاف معروف بين العلماء، وميزان بيمشي على اختيارك في الإعدادات (دلوقتي: ${jewelry.label}).`,
+    [
+      h('span', `الأسهم والصناديق: للمتاجرة بقيمتها السوقية. وللاقتناء فيها رأيين: بنصيبك من الأصول الزكوية للشركة (أيوفي ومجمع الفقه)، أو في الربح بس (دار الإفتاء المصرية). وميزان بيبدأ بـ${pct(100, 0)} من القيمة احتياطًا، وتقدر تغيّر نسبة الزكاة في كل استثمار، و${pct(0, 0)} لو الشركة أو الصندوق بيطلّع الزكاة عنك.`),
+      shareSources,
+    ],
+    'العقار: اللي اشتريته بنية التجارة (إعادة البيع والربح) بقيمته السوقية كل حول حتى لو لسه ما عرضتهوش للبيع. وللسكن أو الإيجار لا زكاة في قيمته، والزكاة في الإيجار اللي وفّرته بس.',
+    digitize('الديون اللي عليك وتستحق خلال 12 شهر بتتخصم من الوعاء (حسب إعدادك)، ومعاها الأرصدة بالسالب وزكاة الحولات السابقة اللي لسه ما اتدفعتش (لو خصم الديون شغّال).'),
+    'فلوس التطهير (فوائد ربوية وأرباح غير مشروعة) لسه ما اتخلصتش منها: مش ملكك فمفيهاش زكاة، وبتتخصم من الوعاء دايمًا، ولازم تخرجها كاملة في وجوه الخير.',
+    'النصاب بيتفحص في يوم تمام الحول: لو الصافي أقل منه مفيش زكاة عن الحول ده، والحول بينتهي لحد ما أموالك توصل للنصاب تاني.',
+  ];
+}
+
+const WARNING_TONES = {
+  missing_price: 'warning', stale_price: 'warning', hawl_not_set: 'warning', below_nisab: 'info', fx_estimated: 'warning', fx_stale: 'warning',
+  no_data_before_valuation: 'warning',
+};
+const WARNING_TITLES = {
+  missing_price: 'سعر المعدن ناقص', stale_price: 'السعر محتاج تحديث', hawl_not_set: 'الحول مش محدد', below_nisab: 'تحت النصاب',
+  fx_estimated: 'سعر الصرف تقريبي', fx_stale: 'سعر الصرف قديم', no_data_before_valuation: 'الأرصدة من أول تسجيل',
+};
 
 const sens = (text) => h('span.sensitive', text);
 const plural = (n) => (n === 1 ? 'يوم' : n === 2 ? 'يومين' : n >= 3 && n <= 10 ? `${num(n, 0)} أيام` : `${num(n, 0)} يوم`);
@@ -70,19 +93,16 @@ function warningsBox(ctx, z) {
     return codes.length ? { label: 'سجّل سعر يوم التقييم', onClick: () => openZakatRateForm(ctx, { date: z.valuationDate, codes }) } : undefined;
   };
   const actions = {
-    missing_price: () => ({ label: 'سجّل السعر', onClick: () => openMetalPricesForm(ctx) }),
-    stale_price: () => ({ label: 'حدّث السعر', onClick: () => openMetalPricesForm(ctx) }),
+    // the price form opens on the valuation day: the day the hawl completed, whose price the zakat is valued at
+    missing_price: () => ({ label: 'سجّل السعر', onClick: () => openMetalPricesForm(ctx, { date: z.valuationDate }) }),
+    stale_price: () => ({ label: 'حدّث السعر', onClick: () => openMetalPricesForm(ctx, { date: z.valuationDate }) }),
     hawl_not_set: () => ({ label: 'حدد بداية الحول', onClick: () => openHawlForm(ctx) }),
+    no_data_before_valuation: () => ({ label: 'راجع الحسابات', onClick: () => ctx.navigate('accounts') }),
     fx_estimated: rateAction,
     fx_stale: rateAction,
   };
-  const tones = { missing_price: 'warning', stale_price: 'warning', hawl_not_set: 'warning', below_nisab: 'info', fx_estimated: 'warning', fx_stale: 'warning' };
-  const titles = {
-    missing_price: 'سعر المعدن ناقص', stale_price: 'السعر محتاج تحديث', hawl_not_set: 'الحول مش محدد', below_nisab: 'تحت النصاب',
-    fx_estimated: 'سعر الصرف تقريبي', fx_stale: 'سعر الصرف قديم',
-  };
   return z.warnings.map((w) => alertBox({
-    tone: tones[w.code] || 'info', title: titles[w.code], message: w.message, action: actions[w.code] ? actions[w.code](w) : undefined,
+    tone: WARNING_TONES[w.code] || 'info', title: WARNING_TITLES[w.code], message: w.message, action: actions[w.code] ? actions[w.code](w) : undefined,
   }));
 }
 
@@ -121,10 +141,10 @@ function nisabCard(ctx, z) {
   return card({
     title: 'النصاب', icon: 'scale', cls: 'zk-card',
     subtitle: n.basis === 'silver' ? 'محسوب على الفضة' : 'محسوب على الذهب عيار 24',
-    actions: button('أسعار المعادن', { variant: 'soft', size: 'sm', onClick: () => openMetalPricesForm(ctx) }),
+    actions: button('أسعار الذهب والفضة', { variant: 'soft', size: 'sm', onClick: () => openMetalPricesForm(ctx) }),
     children: h('div.stack',
       n.missingPrice
-        ? alertBox({ tone: 'warning', title: 'سعر الجرام مش مسجل', message: 'من غير سعر الجرام مش هنعرف النصاب ولا الزكاة المستحقة.', action: { label: 'سجّل السعر', onClick: () => openMetalPricesForm(ctx) } })
+        ? alertBox({ tone: 'warning', title: 'سعر الجرام مش مسجل', message: 'من غير سعر الجرام مش هنعرف النصاب ولا الزكاة المستحقة.', action: { label: 'سجّل السعر', onClick: () => openMetalPricesForm(ctx, { date: z.valuationDate }) } })
         : null,
       h('div.kv-list',
         kv('الأساس', n.basis === 'silver' ? 'الفضة' : 'الذهب'),
@@ -194,7 +214,10 @@ function breakdownCard(ctx, z) {
 
   return card({
     title: 'وعاء الزكاة', icon: 'coins', cls: 'zk-card zk-breakdown',
-    subtitle: `القيم في يوم ${fmtDate(z.valuationDate)}`,
+    // balances read on another day than the valuation (nothing recorded on or before it): both days are named
+    subtitle: z.wealthDate && z.wealthDate !== z.valuationDate
+      ? `القيم في يوم ${fmtDate(z.valuationDate)}، والأرصدة بتاريخ ${fmtDate(z.wealthDate)}`
+      : `القيم في يوم ${fmtDate(z.valuationDate)}`,
     children: h('div.stack',
       groups.some(Boolean) ? h('div.zk-groups', groups) : emptyState({ icon: 'wallet', title: 'مفيش فلوس تتحسب', message: 'ضيف حساباتك واستثماراتك وهنحسب الوعاء تلقائي.' }),
       multi ? h('p.small.muted.zk-fx-note', 'الفلوس بعملة تانية بتتقيّم بسعر الصرف في يوم الحول. ', h('button.zk-link', { type: 'button', onClick: () => ctx.navigate('settings', { section: 'fx' }) }, 'حدّث سعر الصرف')) : null,
@@ -315,7 +338,7 @@ function purificationCard(ctx, pur) {
 function fitrNote() {
   return alertBox({
     tone: 'gold', title: 'زكاة الفطر',
-    message: 'إحنا في رمضان: زكاة الفطر واجبة على كل مسلم عن نفسه وعمّن يعوله، وتُخرج قبل صلاة العيد. مقدارها صاع من طعام أو قيمته نقدًا. وهي غير زكاة المال، وملهاش علاقة بالنصاب والحول.',
+    message: 'إحنا في رمضان: زكاة الفطر واجبة على كل مسلم عن نفسه وعمّن تلزمه نفقته، وتُخرج قبل صلاة العيد. وفي إخراجها طعامًا أو نقدًا خلاف معروف بين العلماء، فاسأل عن مقدارها للسنة دي من جهة رسمية أو عالم تثق فيه. وهي غير زكاة المال، وملهاش علاقة بالنصاب والحول.',
   });
 }
 
@@ -324,7 +347,7 @@ function methodologyCard(ctx) {
     summary: 'إزاي بنحسب الزكاة؟',
     cls: 'zk-method',
     children: h('div.stack',
-      h('ul.zk-method-list', METHOD.map((t) => h('li', t))),
+      h('ul.zk-method-list', methodLines(ctx.state.settings).map((t) => h('li', t))),
       h('p.small.muted', SHARIA_DISCLAIMER),
       h('div', button('اقرأ الدليل الكامل', { variant: 'ghost', size: 'sm', icon: 'book', onClick: () => ctx.navigate('learn') }))),
   });
@@ -354,22 +377,65 @@ function duesByCurrencyText(record, base) {
   return order.filter((c) => isCurrencyCode(c) && by[c] > 0).map((c) => `${money(by[c], { currency: c })} ${zakatOf(c)}`);
 }
 
+/** Warnings that make the figures of a close doubtful: the metal price or the balances are not of the hawl's day. */
+const CLOSE_CHECKS = ['no_data_before_valuation', 'stale_price'];
+
+/** The reminder under the close confirmation for the checks found (a closed hawl is not reopened). */
+function closeCheckTail(codes) {
+  const price = codes.includes('stale_price');
+  const balances = codes.includes('no_data_before_valuation');
+  if (price && balances) return 'تنبيه: سعر المعدن أو الأرصدة المستخدمة مش من يوم تمام الحول. راجعهم قبل ما تقفل لأن الحول مش بيتفتح تاني بعد القفل.';
+  if (price) return 'تنبيه: سعر المعدن المستخدم مش من يوم تمام الحول. راجعه قبل ما تقفل لأن الحول مش بيتفتح تاني بعد القفل.';
+  return 'تنبيه: الأرصدة المستخدمة مش من يوم تمام الحول. راجعها قبل ما تقفل لأن الحول مش بيتفتح تاني بعد القفل.';
+}
+
+/**
+ * Closing needs the nisab: without a metal price it is unknown (zakat/closeHawl refuses then), so say why and offer
+ * to record the price, for the day the hawl completed, instead of a confirmation that would fail.
+ */
+function askForMetalPrice(ctx, valuationDate) {
+  const body = h('div.stack',
+    alertBox({
+      tone: 'warning', title: 'سعر المعدن ناقص',
+      message: 'أدخل سعر الذهب أو الفضة الأول: من غير السعر مش هنعرف أموالك بلغت النصاب ولا لأ، ولا الزكاة المستحقة.',
+    }),
+    h('div', button('سجّل السعر', { variant: 'primary', icon: 'coins', onClick: () => { modal.close(); openMetalPricesForm(ctx, { date: valuationDate }); } })));
+  const modal = formModal({ title: 'اقفل الحول', form: h('form', body), noSubmit: true, size: 'sm' });
+  return modal;
+}
+
 async function closeHawl(ctx) {
+  const z0 = freshD(ctx).zakat;
+  if (z0.nisab.missingPrice || !(z0.nisab.value > 0)) { askForMetalPrice(ctx, z0.valuationDate); return; }
   if (!(await confirmValuationRates(ctx))) return;
   const state = ctx.store.getState();
+  const z = freshD(ctx).zakat; // after the rates step: the warnings below are those of the figures being saved
   const record = buildZakatRecord(state, ctx.today, { now: new Date().toISOString(), today: ctx.today });
+  if (!(record.nisab > 0)) { askForMetalPrice(ctx, z.valuationDate); return; }
   const base = isCurrencyCode(record.currency) ? record.currency : baseCurrency(state.settings);
   const parts = duesByCurrencyText(record, base);
   const several = parts.length > 1;
   const dueText = several ? `${money(record.due, { currency: base })} (${parts.join(' و')})` : money(record.due, { currency: base });
-  const message = record.due > 0
-    ? `هنثبّت حساب الزكاة لحول ${fmtDate(record.hawlEnd)}: صافي أموالك ${money(record.net, { currency: base })} والزكاة المستحقة ${dueText}. وهيبدأ حول جديد من نفس التاريخ.`
-    : `هنقفل حول ${fmtDate(record.hawlEnd)}. صافي أموالك ${money(record.net, { currency: base })} وده أقل من النصاب أو سعر المعدن ناقص، فمفيش زكاة مستحقة. وهيبدأ حول جديد من نفس التاريخ.`;
+  const net = money(record.net, { currency: base });
+  // below the nisab the hawl ends (zakat/closeHawl leaves no next hawl): a new one starts once the nisab is reached
+  const text = record.net < record.nisab
+    ? `هنقفل حول ${fmtDate(record.hawlEnd)}. صافي أموالك ${net} وده أقل من النصاب (${money(record.nisab, { currency: base })})، فمفيش زكاة عن الحول ده. والحول بينتهي هنا: أول ما أموالك توصل للنصاب تاني، حدّد بداية حول جديد من صفحة الزكاة.`
+    : `هنثبّت حساب الزكاة لحول ${fmtDate(record.hawlEnd)}: صافي أموالك ${net} والزكاة المستحقة ${dueText}. وهيبدأ حول جديد من نفس التاريخ.`;
+  // a price or balances not of the hawl's day: their warnings first, and a reminder that a close is final
+  const checks = (z.warnings || []).filter((w) => CLOSE_CHECKS.includes(w.code));
+  const message = checks.length
+    ? [
+      ...checks.map((w) => h('span.zk-confirm-warn', { dataset: { code: w.code } }, h('strong', WARNING_TITLES[w.code]), ' ', w.message)),
+      h('span.zk-confirm-text', text),
+      h('span.zk-confirm-tail', closeCheckTail(checks.map((w) => w.code))),
+    ]
+    : text;
   const ok = await confirmDialog({ title: 'اقفل الحول', message, confirmLabel: 'اقفل الحول' });
   if (!ok) return;
   const res = ctx.dispatch({ type: 'zakat/closeHawl', record });
   if (!res.ok) { ctx.toast(res.error, { type: 'danger' }); return; }
-  ctx.toast('اتقفل الحول', { type: 'success', action: { label: 'تراجع', onClick: () => ctx.store.undo() } });
+  // right after the dispatch: undoes the close only while nothing else changed (a payment made since stays)
+  ctx.toast('اتقفل الحول', { type: 'success', action: undoAction(ctx.store) });
   if (record.due > 0) {
     const pay = await confirmDialog({
       title: 'تدفع الزكاة دلوقتي؟',

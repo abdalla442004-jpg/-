@@ -129,6 +129,15 @@
 .dashboard-zakat-num { font-size: 2rem; line-height: 1; color: var(--primary-fg); }
 .dashboard-zakat-due { display: flex; flex-direction: column; gap: 2px; padding: var(--space-3); border-radius: var(--radius-sm); background: var(--surface-2); }
 .dashboard-zakat-due .amount { font-weight: 700; }
+/* zakat of an earlier hawl still owed: its own row above the current hawl, never added into the estimate */
+.dashboard-zakat-overdue {
+  display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap;
+  padding: var(--space-3); border-radius: var(--radius-sm);
+  background: var(--danger-soft); border-inline-start: 4px solid var(--danger); color: var(--text);
+}
+.dashboard-zakat-overdue-main { flex: 1 1 160px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.dashboard-zakat-overdue-title { color: var(--danger); } /* 5.5:1 on --danger-soft (light), 5.7:1 (dark) */
+.dashboard-zakat-overdue .amount { font-weight: 700; }
 
 /* currencies */
 .dashboard-cur-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }

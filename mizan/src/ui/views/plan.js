@@ -217,7 +217,7 @@ function liquidityPicture(ctx, liq) {
   // 2. operating target
   let targetHint;
   if (liq.needsEstimate) targetHint = 'لسه مش عارفين متوسط مصاريفك، فمش قادرين نحدد المبلغ ده بدقة.';
-  else if (hasPayday) targetHint = `فاضل ${digitize(String(op.daysToPayday))} يوم على القبض (يوم ${digitize(String(payday))} من الشهر)، فبنسيب لك مصاريف الفترة دي بس سائلة، مش شهر كامل.`;
+  else if (hasPayday) targetHint = `فاضل ${digitize(String(op.daysToPayday))} ${op.daysToPayday >= 3 && op.daysToPayday <= 10 ? 'أيام' : 'يوم'} على القبض (يوم ${digitize(String(payday))} من الشهر)، فبنسيب لك مصاريف الفترة دي بس سائلة، مش شهر كامل.`;
   else targetHint = 'ماحددتش يوم قبض، فبنسيب لك مصاريف شهر كامل سائلة علشان تطمّن.';
   const cycleLine = hasPayday
     ? `نسبة الفترة الباقية = ${digitize(String(op.daysToPayday))} يوم ÷ طول دورة القبض = ${pct(op.cycleFraction * 100, 0)}`

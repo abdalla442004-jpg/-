@@ -7,10 +7,11 @@ import {
 } from '../components/form.js';
 import { openModal, confirmDialog } from '../components/modal.js';
 import { alertBox, button } from '../components/widgets.js';
-import { money, pct, qty as fmtQty, currencyName, date as fmtDate, relative } from '../format.js';
-import { UNITS, PRICE_SOURCES } from '../../core/constants.js';
+import { undoAction } from '../components/toast.js';
+import { money, pct, qty as fmtQty, currencyName, date as fmtDate, relative, minorToInput, digitize } from '../format.js';
+import { UNITS, PRICE_SOURCES, NISAB_GOLD_GRAMS, NISAB_SILVER_GRAMS } from '../../core/constants.js';
 import { isCurrencyCode, CURRENCIES } from '../../core/currencies.js';
-import { baseCurrency } from '../../core/fx.js';
+import { baseCurrency, convertPrice } from '../../core/fx.js';
 import { roundMinor, percentOf } from '../../core/money.js';
 import { diffDays, isValidISO } from '../../core/dates.js';
 import { getDerived } from '../../domain/derive.js';
@@ -96,7 +97,28 @@ const pctLabel = (n) => pct(n, Math.abs(n) >= 10 ? 0 : 1);
 const KIND_LABELS = { buy: 'شراء', sell: 'بيع', profit: 'تسجيل أرباح' };
 const KIND_TITLES = { buy: 'شراء استثمار', sell: 'بيع أو استرداد', profit: 'تسجيل أرباح' };
 
-/** openInvestTxForm(ctx, { holdingId, type: 'buy'|'sell'|'profit', tx, prefill: { amount, accountId, date }, onSaved }) */
+// Decimals a quantity of each unit is usually traded in: a sale prefilled with an amount suggests that many.
+const UNIT_DECIMALS = { share: 0, property: 0, gram: 3, usd: 2, eur: 2, sar: 2, unit: 4 };
+
+/**
+ * The quantity worth `amount` at the position's price (a sale the advice screen prefills with an amount), rounded to
+ * what the unit trades in (more decimals when the position already has them) and the whole position at most; null
+ * without a price or when it rounds to nothing (the user types it then).
+ */
+function quantityForAmount(pos, amount, unit) {
+  if (!pos || !(pos.price > 0) || !(pos.quantity > 0) || !(amount > 0)) return null;
+  const q = amount / pos.price;
+  if (q >= pos.quantity * (1 - 1e-6)) return pos.quantity;
+  const held = (String(pos.quantity).split('.')[1] || '').length;
+  const dec = Math.min(6, Math.max(UNIT_DECIMALS[unit] ?? 4, held));
+  const rounded = Math.round(q * 10 ** dec) / 10 ** dec;
+  return rounded > 0 ? Math.min(rounded, pos.quantity) : null;
+}
+
+/**
+ * openInvestTxForm(ctx, { holdingId, type: 'buy'|'sell'|'profit', tx, prefill: { amount, quantity, accountId, date },
+ * onSaved }). A sale prefilled with an amount only gets the quantity that amount buys at the current price.
+ */
 export function openInvestTxForm(ctx, { holdingId, type = 'buy', tx, prefill = {}, onSaved } = {}) {
   const state0 = ctx.store.getState();
   const holding = state0.holdings.find((x) => x.id === (tx ? tx.holdingId : holdingId));
@@ -113,7 +135,7 @@ export function openInvestTxForm(ctx, { holdingId, type = 'buy', tx, prefill = {
     onChange: (v) => { kind = v; sellAll = false; paintKind(); refresh(); },
   });
   const amountCtl = amountInput({ name: 'amount', currency: cur, value: tx ? tx.amount : prefill.amount, autofocus: true });
-  const qtyCtl = quantityInput({ name: 'quantity', unit: uLabel, value: tx && !moneyUnit ? tx.quantity : undefined });
+  const qtyCtl = quantityInput({ name: 'quantity', unit: uLabel, value: moneyUnit ? undefined : (tx ? tx.quantity : prefill.quantity) });
   const allBtn = button('الكل', {
     variant: 'soft', size: 'sm', cls: 'inv-all-btn',
     onClick: () => {
@@ -276,8 +298,9 @@ export function openInvestTxForm(ctx, { holdingId, type = 'buy', tx, prefill = {
     if (!ok) return;
     const res = ctx.dispatch({ type: 'tx/delete', id: tx.id });
     if (!res.ok) { applyError(ctx, form, res); return; }
+    const undo = undoAction(ctx.store); // right after the dispatch: it undoes only while nothing else changed since
     modal.close();
-    ctx.toast('اتحذفت العملية', { action: { label: 'تراجع', onClick: () => ctx.store.undo() } });
+    ctx.toast('اتحذفت العملية', { action: undo });
     if (onSaved) onSaved(null);
   }
 
@@ -287,6 +310,10 @@ export function openInvestTxForm(ctx, { holdingId, type = 'buy', tx, prefill = {
     title: editing ? `تعديل: ${KIND_TITLES[kind] || 'عملية'}` : KIND_TITLES[kind], form, size: 'md',
     extra: editing ? h('button.btn.btn-danger-soft.btn-lg', { type: 'button', onClick: remove }, 'حذف') : null,
   });
+  if (!editing && kind === 'sell' && !moneyUnit && !(prefill.quantity > 0)) {
+    const q = quantityForAmount(positionAt(dateCtl.value), prefill.amount, holding.unit);
+    if (q) qtyCtl.setValue(q);
+  }
   refreshAccounts();
   paintKind();
   return modal;
@@ -311,10 +338,10 @@ export function openPriceForm(ctx, holdingArg) {
   if (metal) {
     const body = h('div.stack',
       alertBox({
-        tone: 'info', title: 'سعر الاستثمار ده بيتحسب من أسعار المعادن',
-        message: 'عشان تغيّر قيمته حدّث سعر الجرام من أسعار المعادن، وكل استثمارات الذهب والفضة هتتحدث مرة واحدة.',
+        tone: 'info', title: 'سعر الاستثمار ده بيتحسب من سعر جرام الذهب أو الفضة',
+        message: 'عشان تغيّر قيمته حدّث سعر الجرام، وكل استثمارات الذهب والفضة هتتحدث مرة واحدة.',
       }),
-      h('div', button('تحديث أسعار المعادن', { variant: 'primary', onClick: () => { modal.close(); openMetalPricesForm(ctx); } })));
+      h('div', button('تحديث أسعار الذهب والفضة', { variant: 'primary', onClick: () => { modal.close(); openMetalPricesForm(ctx); } })));
     const modal = openModal({ title: `تحديث السعر: ${holding.name}`, body, size: 'sm' });
     return modal;
   }
@@ -373,26 +400,52 @@ const METALS = [
   { key: 'silver', label: 'الفضة (نقية)' },
 ];
 
-/** openMetalPricesForm(ctx): prices per gram typed by the user (the app is offline). */
-export function openMetalPricesForm(ctx) {
+/**
+ * openMetalPricesForm(ctx, { date }): prices per gram typed by the user (the app is offline). `date` (ISO, not after
+ * today; default today) is the day the prices are for: the zakat screen passes the day the hawl completed, whose
+ * price the zakat is valued at (SPEC §6.2). The day in the form is saved as metalPricesUpdatedAt with the prices
+ * typed; a currency switch alone converts the saved prices and keeps their date (settings/update).
+ */
+export function openMetalPricesForm(ctx, { date } = {}) {
   const settings = ctx.store.getState().settings;
   const prices = settings.metalPrices || {};
   const savedCur = isCurrencyCode(settings.metalPricesCurrency) ? settings.metalPricesCurrency : 'EGP';
+  const savedValue = (k) => (prices[k] > 0 ? Math.round(prices[k]) : undefined);
+  const day = isValidISO(date) && date < ctx.today ? date : ctx.today;
   const ctls = {};
-  const curSel = currencySelect({ name: 'currency', value: savedCur, onChange: (c) => { for (const k of Object.keys(ctls)) ctls[k].setCurrency(c); refresh(); } });
+  // After a currency switch the fields are emptied: only a price typed in the new currency is sent, and settings/update
+  // converts every saved price left empty at today's rate, so an old number is never stored as the new currency. The
+  // placeholder shows what an empty field becomes. Switching back to the saved currency restores the saved prices.
+  const typed = new Set();
+  const curSel = currencySelect({
+    name: 'currency', value: savedCur,
+    onChange: (c) => {
+      typed.clear();
+      for (const m of METALS) {
+        const ctl = ctls[m.key];
+        ctl.setCurrency(c);
+        ctl.setValue(c === savedCur ? savedValue(m.key) : null);
+        const est = c === savedCur ? null : convertPrice(prices[m.key], savedCur, c, settings, ctx.today);
+        ctl.input.placeholder = est > 0 ? minorToInput(Math.round(est)) : '0';
+      }
+      refresh();
+    },
+  });
   for (const m of METALS) {
-    ctls[m.key] = amountInput({ name: m.key, currency: savedCur, value: prices[m.key] > 0 ? Math.round(prices[m.key]) : undefined, autofocus: m.key === 'gold24' });
+    ctls[m.key] = amountInput({ name: m.key, currency: savedCur, value: savedValue(m.key), autofocus: m.key === 'gold24' });
+    ctls[m.key].input.addEventListener('input', () => typed.add(m.key));
   }
   const fillBtn = button('', { variant: 'soft', size: 'sm', cls: 'inv-fill-btn', onClick: () => {
     const g24 = ctls.gold24.getValue();
     if (!g24) return;
     ctls.gold21.setValue(roundMinor((g24 * 21) / 24));
     ctls.gold18.setValue(roundMinor((g24 * 18) / 24));
+    typed.add('gold21'); typed.add('gold18');
     refresh();
   } });
-  fillBtn.replaceChildren(h('span.btn-label', 'احسب عيار 21 و18 من عيار 24'));
+  fillBtn.replaceChildren(h('span.btn-label', digitize('احسب عيار 21 و18 من عيار 24')));
   const fillBox = h('div.inv-fill-box', { hidden: true },
-    h('p.field-hint', 'سعر عيار 21 = سعر 24 × 21 ÷ 24، وعيار 18 = سعر 24 × 18 ÷ 24. تقدر تعدّلهم بعدها لو سعر السوق مختلف.'), fillBtn);
+    h('p.field-hint', digitize('سعر عيار 21 = سعر 24 × 21 ÷ 24، وعيار 18 = سعر 24 × 18 ÷ 24. تقدر تعدّلهم بعدها لو سعر السوق مختلف.')), fillBtn);
 
   const updated = String(settings.metalPricesUpdatedAt || '').slice(0, 10);
   const age = isValidISO(updated) ? diffDays(updated, ctx.today) : null;
@@ -403,17 +456,28 @@ export function openMetalPricesForm(ctx) {
       ? 'ميزان شغال بدون إنترنت، فالأسعار بتتكتب من عندك. ابحث عن سعر الجرام النهاردة من تاجر أو موقع أسعار الذهب واكتبه هنا.'
       : `آخر تحديث ${fmtDate(updated)} (${relative(updated, ctx.today)}). ميزان شغال بدون إنترنت، فالأسعار بتتكتب من عندك.`,
   });
+  // opened for a past day (the day the hawl completed): the prices typed are recorded as that day's
+  const dayNote = day < ctx.today ? alertBox({
+    tone: 'info', title: `أسعار يوم ${fmtDate(day)}`,
+    message: 'اكتب سعر الجرام في اليوم ده. ولو السعر اللي معاك من يوم تاني، غيّر «تاريخ السعر» تحت عشان يتسجل بتاريخه الصح.',
+  }) : null;
   const currencyNote = h('p.field-hint.inv-cur-note', { hidden: true });
+  const dateCtl = dateInput({ name: 'metalPricesUpdatedAt', value: day, max: ctx.today });
 
   const form = h('form.form.inv-form', { noValidate: true, onSubmit: (e) => { e.preventDefault(); save(); } },
     status,
+    dayNote,
     field({ label: 'عملة الأسعار', control: curSel, name: 'currency', hint: 'سعر الجرام بالعملة دي. الاستثمارات بعملة تانية بتتحول بسعر الصرف.' }),
     currencyNote,
-    field({ label: 'عيار 24 (للجرام)', control: ctls.gold24, name: 'gold24', hint: 'ده الأساس: النصاب (85 جرام) بيتحسب منه لو اخترت الذهب.' }),
+    field({ label: digitize('عيار 24 (للجرام)'), control: ctls.gold24, name: 'gold24', hint: digitize(`ده الأساس: النصاب (${NISAB_GOLD_GRAMS} جرام) بيتحسب منه لو اخترت الذهب.`) }),
     fillBox,
-    field({ label: 'عيار 21 (للجرام)', control: ctls.gold21, name: 'gold21' }),
-    field({ label: 'عيار 18 (للجرام)', control: ctls.gold18, name: 'gold18' }),
-    field({ label: 'الفضة (للجرام)', control: ctls.silver, name: 'silver', hint: 'لو بتحسب النصاب بالفضة (595 جرام) اكتب سعر الجرام النقي.' }));
+    field({ label: digitize('عيار 21 (للجرام)'), control: ctls.gold21, name: 'gold21' }),
+    field({ label: digitize('عيار 18 (للجرام)'), control: ctls.gold18, name: 'gold18' }),
+    field({ label: 'الفضة (للجرام)', control: ctls.silver, name: 'silver', hint: digitize(`لو بتحسب النصاب بالفضة (${NISAB_SILVER_GRAMS} جرام) اكتب سعر الجرام النقي.`) }),
+    field({
+      label: 'تاريخ السعر', control: dateCtl, name: 'metalPricesUpdatedAt',
+      hint: 'اليوم اللي الأسعار دي بتاعته. ميزان بيحسب الزكاة بسعر يوم تمام الحول، فلو بتسجّل سعر اليوم ده اختار تاريخه.',
+    }));
 
   function refresh() {
     const g24 = ctls.gold24.getValue();
@@ -424,28 +488,44 @@ export function openMetalPricesForm(ctx) {
     fillBox.hidden = !(g24 && (g21 !== e21 || g18 !== e18));
     const changed = curSel.value !== savedCur;
     currencyNote.hidden = !changed;
-    currencyNote.textContent = changed ? 'غيّرت العملة: اكتب كل الأسعار من جديد بالعملة الجديدة.' : '';
+    currencyNote.textContent = changed ? 'غيّرت العملة: اكتب الأسعار اللي تعرفها بالعملة الجديدة، واللي تسيبه فاضي هنحوّله من سعره القديم بسعر الصرف.' : '';
   }
   form.addEventListener('input', refresh);
 
   function save() {
     const v = readForm(form);
+    const errs = {};
+    // a price typed but unreadable ("abc", three decimals, 0) is refused, not skipped as if the field were empty
+    for (const m of METALS) {
+      if (ctls[m.key].input.value.trim() && ctls[m.key].getValue() === null) errs[m.key] = 'اكتب رقمًا صحيحًا';
+    }
+    const pricesDay = v.metalPricesUpdatedAt || ctx.today; // left empty: today
+    if (!isValidISO(pricesDay)) errs.metalPricesUpdatedAt = 'اختار التاريخ';
+    else if (pricesDay > ctx.today) errs.metalPricesUpdatedAt = 'تاريخ الأسعار مينفعش يكون بعد النهارده';
+    if (Object.keys(errs).length) { setErrors(form, errs); return; }
     const changedCur = v.currency !== savedCur;
     const patchPrices = {};
     for (const m of METALS) {
+      if (changedCur && !typed.has(m.key)) continue; // left to settings/update, which converts the saved price
       if (v[m.key]) patchPrices[m.key] = v[m.key];
-      else if (changedCur) patchPrices[m.key] = 0;
     }
-    if (!Object.keys(patchPrices).length || !Object.values(patchPrices).some((x) => x > 0)) {
+    const converts = changedCur && METALS.some((m) => prices[m.key] > 0);
+    if (!Object.values(patchPrices).some((x) => x > 0) && !converts) {
       setErrors(form, { gold24: 'اكتب سعر واحد على الأقل' });
       return;
     }
-    const patch = { metalPrices: patchPrices };
+    const patch = {};
+    if (Object.keys(patchPrices).length) {
+      patch.metalPrices = patchPrices;
+      // the day of the prices typed (settings/update stamps today without it); never sent alone: it would be stored
+      // as the date of prices that were not re-entered
+      if (pricesDay !== ctx.today) patch.metalPricesUpdatedAt = pricesDay;
+    }
     if (changedCur) patch.metalPricesCurrency = v.currency;
     const res = ctx.dispatch({ type: 'settings/update', patch });
-    if (!res.ok) { applyError(ctx, form, res); return; }
+    if (!res.ok) { applyError(ctx, form, res, { metalPricesCurrency: 'currency' }); return; }
     modal.close();
-    ctx.toast('اتحدّثت أسعار المعادن', { type: 'success' });
+    ctx.toast(patch.metalPrices ? 'اتحدّثت أسعار الذهب والفضة' : `الأسعار بقت بـ${currencyName(v.currency)}، اتحوّلت بسعر الصرف`, { type: 'success' });
   }
   const modal = formModal({ title: 'أسعار الذهب والفضة', form, size: 'md', submitLabel: 'حفظ الأسعار' });
   refresh();

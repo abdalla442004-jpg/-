@@ -45,6 +45,7 @@
 .inv-bucket { display: flex; flex-direction: column; gap: 6px; }
 .inv-drift-row { display: flex; flex-direction: column; gap: 6px; }
 .inv-drift-off { color: var(--warning); font-weight: 700; }
+.inv-drift-out { font-weight: 600; }
 .inv-drift-bar { position: relative; height: 10px; border-radius: 999px; background: var(--chart-track, var(--surface-3)); }
 .inv-drift-fill { position: absolute; inset-block: 0; inset-inline-start: 0; border-radius: 999px; background: var(--inv-c, var(--primary)); }
 .inv-drift-target { position: absolute; inset-block: -4px; width: 3px; margin-inline-start: -1px; border-radius: 2px; background: var(--text); opacity: 0.75; }
@@ -114,12 +115,18 @@
 .hf-checklist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .hf-checklist li { display: flex; align-items: flex-start; gap: 8px; font-size: 0.875rem; line-height: 1.6; }
 .hf-checklist .icon { flex: none; color: var(--success); margin-block-start: 3px; }
+/* a condition and, under it, the verified sources it names (compact source links) */
+.hf-check-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.hf-check-text > span { overflow-wrap: anywhere; }
 .hf-details { display: flex; flex-direction: column; gap: var(--space-4); }
 .hf-details[hidden] { display: none; }
 .hf-box { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-3); border-radius: var(--radius); background: var(--surface-2); }
 .hf-box[hidden] { display: none; }
 .hf-prohibited { margin: 0; padding-inline-start: 1.2em; display: flex; flex-direction: column; gap: 8px; font-size: 0.8125rem; line-height: 1.6; }
 .hf-alt { display: block; color: var(--success); font-weight: 600; }
+.hf-prohibited .source-links { margin-block-start: 2px; }
+/* the zakat hint of a holding: the text, then (shares and funds) the sources of the two views it names */
+.hf-zakat-hint { display: flex; flex-direction: column; gap: 4px; line-height: 1.6; }
 .hf-other { display: flex; flex-direction: column; gap: var(--space-3); }
 .hf-other[hidden] { display: none; }
 .hf-warn { color: var(--warning); font-weight: 600; }

@@ -7,18 +7,21 @@ import {
 } from '../components/widgets.js';
 import { donutChart } from '../components/charts.js';
 import { openModal, confirmDialog } from '../components/modal.js';
+import { undoAction } from '../components/toast.js';
 import {
   money, moneyCompact, num, pct, qty as fmtQty, date as fmtDate, relative, currencyName,
 } from '../format.js';
 import {
   ASSET_CLASSES, BUCKETS, LIQUIDITY_LEVELS, PRICE_SOURCES, RISK_PROFILES, SHARIA_STATUS, TX_TYPES,
 } from '../../core/constants.js';
+import { INVEST_DEFAULTS } from '../../core/investDefaults.js';
 import { isCurrencyCode } from '../../core/currencies.js';
 import { baseCurrency } from '../../core/fx.js';
 import { diffDays, isValidISO } from '../../core/dates.js';
 import { getDerived } from '../../domain/derive.js';
 import { getAdvice } from '../../domain/advice.js';
-import { openHoldingForm, shariaBadge } from '../forms/holdingForm.js';
+import { openHoldingForm, shariaBadge, classReturnNote } from '../forms/holdingForm.js';
+import { readinessSubtitle } from '../advice/common.js';
 import {
   openInvestTxForm, openPriceForm, openMetalPricesForm, isMoneyUnit, currencyOf, unitLabel,
 } from '../forms/investTxForm.js';
@@ -186,7 +189,8 @@ export function openHoldingSheet(ctx, holdingId) {
   async function archive(hd) {
     const res = ctx.dispatch({ type: 'holding/update', id: hd.id, patch: { archived: !hd.archived } });
     if (!res.ok) { ctx.toast(res.error, { type: 'danger' }); return; }
-    ctx.toast(hd.archived ? 'رجع الاستثمار للقائمة' : 'اتأرشف الاستثمار', { action: { label: 'تراجع', onClick: () => ctx.store.undo() } });
+    // created right after the dispatch: it undoes this change only while nothing else changed since
+    ctx.toast(hd.archived ? 'رجع الاستثمار للقائمة' : 'اتأرشف الاستثمار', { action: undoAction(ctx.store) });
   }
 
   async function remove(hd) {
@@ -197,7 +201,7 @@ export function openHoldingSheet(ctx, holdingId) {
     if (!ok) return;
     const res = ctx.dispatch({ type: 'holding/delete', id: hd.id });
     if (!res.ok) { ctx.toast(res.error, { type: 'danger' }); return; }
-    ctx.toast('اتحذف الاستثمار', { action: { label: 'تراجع', onClick: () => ctx.store.undo() } });
+    ctx.toast('اتحذف الاستثمار', { action: undoAction(ctx.store) });
   }
 
   modal = openModal({
@@ -273,18 +277,25 @@ function driftCard(ctx, p, base) {
       children: h('p.muted', 'لسه مفيش استثمارات طويلة الأجل. أول ما تضيف هتشوف هنا هل توزيعك ماشي مع الهدف.'),
     });
   }
+  // Outside Mizan's band (INVEST_DEFAULTS, the same test as needsRebalance) a target class is flagged; a held class the
+  // target leaves out is counted in the total but never traded, so it has no target to compare with.
+  const band = INVEST_DEFAULTS.rebalanceBandPct;
   const rows = lt.drift.filter((d) => d.targetPct > 0 || d.currentPct > 0).map((d) => {
     const ac = ASSET_CLASSES[d.assetClass];
-    const off = Math.abs(d.diffPct) >= 5;
-    return h('div.inv-drift-row', { dataset: { cls: d.assetClass } },
+    const inTarget = d.inTarget !== false && d.targetPct > 0;
+    const off = inTarget && Math.abs(d.diffPct) > band + 1e-9;
+    return h('div.inv-drift-row', { dataset: { cls: d.assetClass, inTarget: String(inTarget) } },
       h('div.row.row-between', h('span.strong', `${ac.icon} ${d.label}`),
-        h('span.small', { class: off ? 'inv-drift-off' : 'muted' }, `${pct(d.currentPct, 0)} من ${pct(d.targetPct, 0)}`)),
+        h('span.small', { class: off ? 'inv-drift-off' : 'muted' }, inTarget
+          ? `الحالي ${pct(d.currentPct, 0)}، المستهدف ${pct(d.targetPct, 0)}`
+          : `الحالي ${pct(d.currentPct, 0)}`)),
       h('div.inv-drift-bar', { style: colorTint(ac.color) },
         h('span.inv-drift-fill', { style: { width: `${Math.min(100, d.currentPct)}%` } }),
-        h('span.inv-drift-target', { style: { insetInlineStart: `${Math.min(100, d.targetPct)}%` } })),
-      Math.abs(d.diffAmount) >= 100 && off
-        ? h('div.small.muted', d.diffAmount > 0 ? 'محتاج تضيف حوالي ' : 'زيادة عن المستهدف بحوالي ', sens(money(Math.abs(d.diffAmount), { currency: base })))
-        : null);
+        inTarget ? h('span.inv-drift-target', { style: { insetInlineStart: `${Math.min(100, d.targetPct)}%` } }) : null),
+      !inTarget ? h('div.small.muted.inv-drift-out', 'برا التوزيع المستهدف')
+        : Math.abs(d.diffAmount) >= 100 && off
+          ? h('div.small.muted', d.diffAmount > 0 ? 'محتاج تضيف حوالي ' : 'زيادة عن المستهدف بحوالي ', sens(money(Math.abs(d.diffAmount), { currency: base })))
+          : null);
   });
   return card({
     title: 'الاستثمار طويل الأجل مقابل المستهدف', subtitle, icon: 'scale', cls: 'inv-card',
@@ -301,8 +312,8 @@ function driftCard(ctx, p, base) {
 
 function adviceTeaser(ctx) {
   const r = getAdvice(ctx.state, ctx.today).readiness;
-  const subtitle = r.ready ? 'جاهز تستثمر للمدى الطويل'
-    : `فاضل ${num(r.blockingCount, 0)} ${r.blockingCount === 1 ? 'خطوة' : r.blockingCount === 2 ? 'خطوتين' : 'خطوات'} قبل ما تستثمر`;
+  // the advice screen's own wording: the steps counted in words ("فاضل خطوتين", never "فاضل 2 خطوتين")
+  const subtitle = readinessSubtitle(r, ctx.state.settings);
   return card({
     title: 'نصايح وإدارة المحفظة', subtitle, icon: 'sparkles', cls: 'inv-card',
     children: h('div', button('افتح النصايح', { variant: 'soft', onClick: () => ctx.navigate('advice') })),
@@ -319,13 +330,17 @@ function metalCard(ctx) {
   const stale = any && (age === null || age > STALE_METAL_DAYS);
   return card({
     title: 'أسعار الذهب والفضة', subtitle: any ? `سعر الجرام بـ${currencyName(mcur)}` : null, icon: 'coins', cls: 'inv-card inv-metals',
-    actions: button('تحديث', { variant: 'soft', size: 'sm', icon: 'refresh', onClick: () => openMetalPricesForm(ctx) }),
+    actions: button('تحديث أسعار الذهب والفضة', { variant: 'soft', size: 'sm', icon: 'refresh', onClick: () => openMetalPricesForm(ctx) }),
     children: h('div.stack',
       any ? h('div.inv-metal-grid', METAL_ROWS.map((r) => h('div.inv-metal', h('span.muted.small', r.label),
         prices[r.key] > 0 ? amountText(prices[r.key], { currency: mcur, tone: 'neutral' }) : h('span.muted', '—'))))
         : h('p.muted', 'لسه ما سجلتش أسعار. هي بتحدد قيمة الذهب والفضة عندك وبتحسب نصاب الزكاة.'),
       any ? h('p.small.muted', age === null ? 'تاريخ آخر تحديث مش معروف.' : `آخر تحديث ${fmtDate(updated)} (${relative(updated, ctx.today)})`) : null,
-      stale ? alertBox({ tone: 'warning', title: 'الأسعار قديمة', message: 'عدّى أكتر من 7 أيام على آخر تحديث. حدّثها عشان القيمة والزكاة يبقوا دقيقين.', action: { label: 'حدّث الأسعار', onClick: () => openMetalPricesForm(ctx) } }) : null,
+      stale ? alertBox({
+        tone: 'warning', title: 'الأسعار قديمة',
+        message: `عدّى أكتر من ${num(STALE_METAL_DAYS, 0)} أيام على آخر تحديث. حدّثها عشان القيمة والزكاة يبقوا دقيقين.`,
+        action: { label: 'حدّث أسعار الذهب والفضة', onClick: () => openMetalPricesForm(ctx) },
+      }) : null,
       !any ? button('سجّل الأسعار', { variant: 'primary', onClick: () => openMetalPricesForm(ctx) }) : null),
   });
 }
@@ -355,7 +370,7 @@ function shariaAlerts(ctx, p) {
   if (p.noncompliant.length) {
     out.push(alertBox({
       tone: 'danger', title: 'استثمارات غير متوافقة مع الشريعة',
-      message: `${names(p.noncompliant)}. الأحوط تخرج منها في أقرب فرصة وتتخلص من أرباحها بنية التطهير (مش الصدقة)، وتكتفي برأس مالك.`,
+      message: `${names(p.noncompliant)}: غير متوافقة حسب قواعد ميزان. اخرج منها في أقرب فرصة، وتخلّص من أرباحها بنية التطهير (مش الصدقة)، واكتفِ برأس مالك.`,
       action: { label: 'اعرف أكتر', onClick: () => ctx.navigate('learn') },
     }));
   }
@@ -370,14 +385,17 @@ function shariaAlerts(ctx, p) {
 }
 
 function emptyPortfolio(ctx) {
+  const base = baseCurrency(ctx.state.settings);
   const starters = HALAL_STARTERS.map((key) => {
     const c = ASSET_CLASSES[key];
+    // the same return note as the holding form's class cards (foreign currency: a hedge with no return of its own)
+    const ret = classReturnNote(key, c, base);
     return h('button.inv-starter', {
       type: 'button', style: colorTint(c.color), dataset: { cls: key },
       onClick: () => openHoldingForm(ctx, { prefill: { assetClass: key } }),
     },
     h('span.inv-row-icon', { style: colorTint(c.color) }, h('span.emoji', c.icon)),
-    h('span.inv-starter-main', h('strong', c.label), h('span.small.muted', `${c.contract} · عائد متوقع ~${pct(c.expectedReturn, 0)}`)));
+    h('span.inv-starter-main', h('strong', c.label), h('span.small.muted', [c.contract, ret].filter(Boolean).join(' · '))));
   });
   return [
     emptyState({

@@ -6,18 +6,19 @@
 // prefills that currency's own remainder exactly, so no rounding remainder is left. A payment in another currency is
 // converted by the domain at the rate of the later of its date and the hawl's valuation date; the form previews the
 // payment with computeZakat itself, so what it says always matches what the screen will show.
-import { h } from '../dom.js';
+import { h, domId } from '../dom.js';
+import { icon } from '../icons.js';
 import {
   field, amountInput, dateInput, select, segmented, input, readForm, setErrors,
 } from '../components/form.js';
 import { alertBox, amountText, badge, button } from '../components/widgets.js';
-import { money, num, date as fmtDate, hijri } from '../format.js';
-import { ZAKAT_RATE_HIJRI, ZAKAT_RATE_GREGORIAN } from '../../core/constants.js';
+import { money, num, pct, date as fmtDate, hijri, digitize } from '../format.js';
+import { ZAKAT_RATE_HIJRI, ZAKAT_RATE_GREGORIAN, NISAB_GOLD_GRAMS, NISAB_SILVER_GRAMS } from '../../core/constants.js';
 import { CURRENCIES, CURRENCY_CODES, FX_PIVOT, isCurrencyCode } from '../../core/currencies.js';
 import { baseCurrency, convert, rateFor } from '../../core/fx.js';
 import { normalizeDigits } from '../../core/money.js';
 import { addZakatYear, isValidISO } from '../../core/dates.js';
-import { activeGoalIds, resolveAccountBucket } from '../../domain/ledger.js';
+import { activeGoalIds, resolveAccountBucket, accountBalances } from '../../domain/ledger.js';
 import { computeZakat, suggestHawlStart, nisabInfo } from '../../domain/zakat.js';
 import { formModal, applyError, freshD, currencyOf, setSelectOptions } from './investTxForm.js';
 
@@ -217,10 +218,18 @@ export function openZakatPayForm(ctx, { hawlKey, amount } = {}) {
   };
   const payDate = () => (isValidISO(dateCtl.value) ? dateCtl.value : ctx.today);
 
+  // A payment above the account's balance is allowed (as in the transaction form), but the form says the account will
+  // go below zero, in the account's currency, under the amount (announced politely, read with the amount field).
+  const amountField = field({ label: 'المبلغ', control: amountCtl, name: 'amount', required: true });
+  const overdraw = h('div.transactions-overdraft.zk-overdraw', { id: domId('overdraw'), attrs: { 'aria-live': 'polite' } });
+  amountField.insertBefore(overdraw, amountField.querySelector('.field-error'));
+  amountCtl.input.setAttribute('aria-describedby', [amountCtl.input.getAttribute('aria-describedby'), overdraw.id].filter(Boolean).join(' '));
+  let balMemo = null;
+
   const form = h('form.form.zk-form', { noValidate: true, onSubmit: (e) => { e.preventDefault(); save(); } },
     summary,
     field({ label: 'تدفع من حساب', control: accountSel, name: 'accountId', required: true }),
-    field({ label: 'المبلغ', control: amountCtl, name: 'amount', required: true }),
+    amountField,
     allHost,
     info,
     field({ label: 'تاريخ الدفع', control: dateCtl, name: 'date', required: true }),
@@ -284,10 +293,31 @@ export function openZakatPayForm(ctx, { hawlKey, amount } = {}) {
       : '');
   }
 
+  /** The account's balance before this payment, on the payment date (today when it is earlier), memoized per state. */
+  function balanceOf(accountId) {
+    const st = ctx.store.getState();
+    const asOf = later(payDate(), ctx.today);
+    if (!balMemo || balMemo.state !== st || balMemo.asOf !== asOf) balMemo = { state: st, asOf, balances: accountBalances(st, asOf) };
+    return balMemo.balances[accountId] || 0;
+  }
+
+  function paintOverdraw(v) {
+    const acc = accounts.find((a) => a.id === accountSel.value);
+    const bal = acc && v ? balanceOf(acc.id) : null;
+    if (bal === null || v <= bal) { overdraw.replaceChildren(); return; }
+    const c = currencyOf(ctx.store.getState(), acc);
+    const now = money(bal, { currency: c });
+    const after = money(bal - v, { currency: c });
+    overdraw.replaceChildren(icon('alert', { size: 16 }), h('span', bal > 0
+      ? `رصيد «${acc.name}» ${now}، والمبلغ أكبر منه فالحساب هيبقى بالسالب (${after}).`
+      : `رصيد «${acc.name}» ${now}، فالحساب هيبقى بالسالب (${after}).`));
+  }
+
   function refresh() {
     const c = accCur();
     const v = amountCtl.getValue();
     paintAll(c, v);
+    paintOverdraw(v);
     info.textContent = '';
     if (!v || !accountSel.value) return;
     const { left, converted, when } = preview(v, c);
@@ -423,12 +453,15 @@ export function openHawlForm(ctx) {
   const dateCtl = dateInput({ name: 'hawlStartDate', value: settings.hawlStartDate || suggestion || '', onChange: () => refresh() });
   const calendarCtl = segmented({
     name: 'zakatCalendar', value: settings.zakatCalendar === 'gregorian' ? 'gregorian' : 'hijri',
-    options: [{ value: 'hijri', label: 'هجري (2.5%)' }, { value: 'gregorian', label: 'ميلادي (2.577%)' }],
+    options: [{ value: 'hijri', label: `هجري (${pct(ZAKAT_RATE_HIJRI, 1)})` }, { value: 'gregorian', label: `ميلادي (${pct(ZAKAT_RATE_GREGORIAN, 3)})` }],
     onChange: () => refresh(),
   });
   const basisCtl = segmented({
     name: 'nisabBasis', value: settings.nisabBasis === 'silver' ? 'silver' : 'gold',
-    options: [{ value: 'gold', label: 'الذهب (85 جرام)' }, { value: 'silver', label: 'الفضة (595 جرام)' }],
+    options: [
+      { value: 'gold', label: digitize(`الذهب (${NISAB_GOLD_GRAMS} جرام)`) },
+      { value: 'silver', label: digitize(`الفضة (${NISAB_SILVER_GRAMS} جرام)`) },
+    ],
     onChange: () => refresh(),
   });
   const suggestBox = h('div.zk-suggest');
@@ -464,12 +497,12 @@ export function openHawlForm(ctx) {
       dueLine.replaceChildren(h('span', 'ميعاد الزكاة: '), h('strong', `${fmtDate(due)} · ${hijri(due)}`));
     } else dueLine.replaceChildren();
     calNote.textContent = cal === 'hijri'
-      ? `الحول الهجري (سنة قمرية، ${ZAKAT_RATE_HIJRI}%) هو الأصل الشرعي.`
-      : `لو بتحسب بالسنة الميلادية الزكاة ${ZAKAT_RATE_GREGORIAN}% عشان السنة الميلادية أطول بحوالي 11 يوم.`;
+      ? `الحول الهجري (سنة قمرية، ${pct(ZAKAT_RATE_HIJRI, 1)}) هو الأصل الشرعي.`
+      : `لو بتحسب بالسنة الميلادية الزكاة ${pct(ZAKAT_RATE_GREGORIAN, 3)} عشان السنة الميلادية أطول بحوالي ${digitize('11')} يوم.`;
     const probe = nisabInfo({ ...settings, nisabBasis: basisCtl.value });
     basisNote.textContent = basisCtl.value === 'silver'
-      ? `نصاب الفضة أقل في القيمة، فالزكاة بتجب على ناس أكتر وده الأحوط للفقراء${probe.missingPrice ? '. سعر الفضة لسه مش مسجل.' : `. قيمته دلوقتي ${money(probe.value)}.`}`
-      : `نصاب الذهب 85 جرام عيار 24${probe.missingPrice ? '. سعر الذهب لسه مش مسجل.' : `، قيمته دلوقتي ${money(probe.value)}.`}`;
+      ? `نصاب الفضة أقل في القيمة، فالزكاة بتجب على ناس أكتر وده أنفع للفقراء${probe.missingPrice ? '. سعر الفضة لسه مش مسجل.' : `. قيمته دلوقتي ${money(probe.value)}.`}`
+      : `${digitize(`نصاب الذهب ${NISAB_GOLD_GRAMS} جرام عيار 24`)}${probe.missingPrice ? '. سعر الذهب لسه مش مسجل.' : `، قيمته دلوقتي ${money(probe.value)}.`}`;
   }
 
   function save() {

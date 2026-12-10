@@ -10,7 +10,7 @@ import {
   money, pct, num, date as fmtDate, hijri, relative, monthLabel, digitize, currencyName, currencySymbol,
 } from '../format.js';
 import { DEFAULT_SETTINGS, TX_TYPES } from '../../core/constants.js';
-import { monthKey } from '../../core/dates.js';
+import { isValidISO, monthKey } from '../../core/dates.js';
 import { FX_PIVOT, isCurrencyCode } from '../../core/currencies.js';
 import {
   baseCurrency, convert, crossRate, currenciesInUse, fxStatus,
@@ -133,7 +133,8 @@ function netWorthCard(ctx) {
   const prevRow = series.length >= 2 ? series[series.length - 2] : null;
   const prev = prevRow && prevRow.hasData !== false ? prevRow.netWorth : null;
   const delta = prev === null ? null : safe(nw.total - prev);
-  const span = tracked.length >= 12 || tracked.length < 2 ? 'آخر 12 شهر' : `آخر ${monthsText(ctx.state.settings, tracked.length)}`;
+  const span = tracked.length >= 12 || tracked.length === 0 ? 'آخر 12 شهر'
+    : tracked.length === 1 ? 'الشهر ده' : `آخر ${monthsText(ctx.state.settings, tracked.length)}`;
   const parts = [
     { id: 'cash', label: 'السيولة', value: nw.cash },
     { id: 'investments', label: 'الاستثمارات', value: nw.investments },
@@ -295,7 +296,12 @@ function idleCard(ctx) {
 // ---------------------------------------------------------------------------------------------
 
 function insightsCard(ctx, showIdle) {
-  const list = (ctx.d.insights || []).filter((i) => !showIdle || i.id !== 'idle-money').slice(0, MAX_INSIGHTS);
+  // The meter counts a fund short only by currency rounding as complete (emergencyShown): no "still short" hint then.
+  const em = ctx.d.liquidity?.emergency;
+  const roundedOut = !!em && emergencyShown(ctx, em).residue > 0;
+  const list = (ctx.d.insights || [])
+    .filter((i) => (!showIdle || i.id !== 'idle-money') && !(roundedOut && i.id === 'emergency-fund'))
+    .slice(0, MAX_INSIGHTS);
   if (!list.length) return null;
   return card({
     cls: 'dashboard-insights',
@@ -434,27 +440,80 @@ function goalsCard(ctx) {
   });
 }
 
+/**
+ * Saved (closed) hawls whose zakat is still owed, in the base currency at today's rates, one hawl counted once (as
+ * computeZakat counts unpaidRecordsTotal). overdue: earlier hawls, oldest first; current: the open hawl's own record
+ * when it was already closed (its zakat belongs to this hawl, not to an earlier one).
+ */
+function owedHawls(z) {
+  const seen = new Set();
+  const overdue = [];
+  let current = null;
+  for (const r of z.records || []) {
+    const key = isValidISO(r.record?.hawlEnd) ? r.record.hawlEnd : null;
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
+    const left = safe(r.remainingBase);
+    if (left <= 0) continue;
+    if (key && key === z.currentHawlKey) current = { key, remaining: left };
+    else overdue.push({ key, remaining: left });
+  }
+  overdue.sort((a, b) => (a.key === b.key ? 0 : !a.key ? 1 : !b.key ? -1 : a.key < b.key ? -1 : 1));
+  return { overdue, current, overdueTotal: safe(overdue.reduce((s, o) => s + o.remaining, 0)) };
+}
+
+/** Zakat of an earlier hawl still owed: its own row, apart from the current hawl's estimate, paying the oldest first. */
+function overdueZakatRow(ctx, owed) {
+  if (!owed.overdue.length || owed.overdueTotal <= 0) return null;
+  const several = owed.overdue.length > 1;
+  const oldest = owed.overdue.find((o) => o.key) || null;
+  const when = oldest ? `${fmtDate(oldest.key)} · ${hijri(oldest.key)}` : '';
+  return h('div.dashboard-zakat-overdue', { dataset: { hawl: oldest ? oldest.key : '' } },
+    h('div.dashboard-zakat-overdue-main',
+      h('strong.dashboard-zakat-overdue-title', several ? 'زكاة متأخرة من حولات سابقة' : 'زكاة متأخرة من حول سابق'),
+      amountText(owed.overdueTotal, { tone: 'neutral' }),
+      oldest ? h('span.small', several ? `أقدمها حول ${when}` : `حول ${when}`) : null),
+    oldest
+      ? button('ادفع', {
+        variant: 'primary', size: 'sm', ariaLabel: `ادفع زكاة حول ${fmtDate(oldest.key)}`,
+        onClick: () => openZakatPayForm(ctx, { hawlKey: oldest.key }),
+      })
+      : button('افتح', { variant: 'soft', size: 'sm', onClick: () => ctx.navigate('zakat') }));
+}
+
+/** "28 يوم", "5 أيام": the day count after a number (3 to 10 take the plural). */
+const daysWord = (n) => (n >= 3 && n <= 10 ? 'أيام' : 'يوم');
+
 function zakatCard(ctx) {
   const z = ctx.d.zakat;
   const hawl = z.hawl;
-  const owed = safe((z.remainingCurrent || 0) + (z.unpaidRecordsTotal || 0));
-  const body = [];
+  const owed = owedHawls(z);
+  const body = [overdueZakatRow(ctx, owed)];
   if (hawl.status === 'not_set') {
-    body.push(h('p', 'لسه ماحددتش بداية الحول، فمش عارفين ميعاد زكاتك.'),
+    body.push(h('p', owed.overdue.length ? 'ولسه ماحددتش بداية الحول الحالي، فمش عارفين ميعاد زكاته.' : 'لسه ماحددتش بداية الحول، فمش عارفين ميعاد زكاتك.'),
       button('حدّد الحول', { variant: 'soft', size: 'sm', onClick: () => openHawlForm(ctx) }));
   } else {
     const due = hawl.status === 'due';
+    const ago = -hawl.daysLeft;
     body.push(h('div.dashboard-zakat-days', { class: due ? 'is-due' : '' },
       due
-        ? h('strong', hawl.daysLeft < 0 ? `حلّ ميعادها من ${digitize(String(-hawl.daysLeft))} يوم` : 'حلّ ميعاد الزكاة')
-        : [h('strong.dashboard-zakat-num', digitize(String(hawl.daysLeft))), h('span', ' يوم على حولان الحول')]),
+        ? h('strong', ago > 0 ? `حلّ ميعادها من ${digitize(String(ago))} ${daysWord(ago)}` : 'حلّ ميعاد الزكاة')
+        : [h('strong.dashboard-zakat-num', digitize(String(hawl.daysLeft))), h('span', ` ${daysWord(hawl.daysLeft)} على حولان الحول`)]),
     h('p.muted.small', `${fmtDate(hawl.dueDate, 'long')} · ${hawl.dueDateHijri || hijri(hawl.dueDate)}`));
-    if (z.nisab.missingPrice) {
+    // The current hawl only: an earlier hawl's zakat is in its own row above, never added into this estimate.
+    if (owed.current) {
+      body.push(h('div.dashboard-zakat-due', h('span.muted.small', 'زكاة الحول الحالي (اتقفل ولسه ما اتدفعتش كلها)'),
+        amountText(owed.current.remaining, { tone: 'neutral' })));
+    } else if (z.nisab.missingPrice) {
       body.push(alertBox({ tone: 'info', message: 'سعر المعادن مش مسجّل، فالنصاب مش متحسب.', action: { label: 'سجّل الأسعار', onClick: () => openMetalPricesForm(ctx) } }));
-    } else if (!z.aboveNisab && owed === 0) {
-      body.push(h('p.muted', 'مالك لسه تحت النصاب، فمفيش زكاة واجبة دلوقتي.'));
+    } else if (!z.aboveNisab && safe(z.remainingCurrent) === 0) {
+      body.push(h('p.muted', owed.overdue.length ? 'مالك دلوقتي تحت النصاب، فمفيش زكاة على الحول الحالي.' : 'مالك لسه تحت النصاب، فمفيش زكاة واجبة دلوقتي.'));
     } else {
-      body.push(h('div.dashboard-zakat-due', h('span.muted.small', 'الزكاة التقديرية'), amountText(owed, { tone: 'neutral' })));
+      const paid = safe(z.paidCurrent);
+      body.push(h('div.dashboard-zakat-due',
+        h('span.muted.small', paid > 0 ? 'المتبقي من الزكاة التقديرية للحول الحالي' : 'الزكاة التقديرية للحول الحالي'),
+        amountText(safe(z.remainingCurrent), { tone: 'neutral' }),
+        paid > 0 ? h('span.muted.small', 'اتدفع منها ', sm(paid)) : null));
     }
   }
   return card({

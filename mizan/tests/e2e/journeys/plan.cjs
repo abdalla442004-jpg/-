@@ -1,7 +1,19 @@
 // Plan journey: the dashboard and the "وزّع فلوسك" screen on a fresh state (first-run card readable in both themes) and
 // on demo data, guided execution, pending recurring post / skip with undo, hidden amounts, a Saudi-riyal case (riyals
-// as the base currency too), then the same screens inside (fake) Claude.
+// as the base currency too), then the same screens inside (fake) Claude. Also: an earlier hawl's unpaid zakat on the
+// dashboard, the first tracked month's net worth, the plan at 320px, an emergency fund short only by currency rounding,
+// and the plan's pure helpers (checked in Node).
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+
 const today = () => new Date().toISOString().slice(0, 10);
+const addDays = (iso, n) => new Date(Date.parse(`${iso}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+
+// Arabic counting: 3 to 10 months take the plural ("6 شهور"), never "6 شهر"; 11 and up the singular ("12 شهر").
+function badMonthCount(text) {
+  const m = String(text).match(/(?:^|[^\d.,])(?:[3-9]|10) شهر(?!ي)/);
+  return m ? m[0].trim() : null;
+}
 
 async function noBadText(page, assert, where) {
   const text = await page.locator('main#main').innerText();
@@ -146,7 +158,7 @@ async function fresh({ page, h, assert, openApp }) {
   await h.click('فلوسي المركونة');
 }
 
-async function demo({ page, h, assert }) {
+async function demo({ page, h, assert, shotsDir }) {
   await h.reset();
   await h.loadDemo();
   await h.finishOnboarding();
@@ -191,6 +203,34 @@ async function demo({ page, h, assert }) {
   assert.equal(await page.locator('.plan-summary .plan-sum-note').count(), 1, 'the summary card says its figures are expected, not guaranteed');
   const planObligations = await distinctLabels(page, assert, '.plan-row[data-row="obligations"] .plan-obl-label', 'demo plan');
   assert.ok(planObligations.some((t) => t.includes('بالريال')), `plan zakat lines name their currency: ${JSON.stringify(planObligations)}`);
+  // The two tabs are a labelled tablist, and everything under them is the panel of the selected tab.
+  const tabsA11y = async () => page.evaluate(() => {
+    const list = document.querySelector('main#main [role="tablist"]');
+    const tab = list && list.querySelector('[role="tab"][aria-selected="true"]');
+    const panel = tab && document.getElementById(tab.getAttribute('aria-controls'));
+    return {
+      label: list && list.getAttribute('aria-label'),
+      panelRole: panel && panel.getAttribute('role'),
+      labelledBy: panel && panel.getAttribute('aria-labelledby'),
+      tabId: tab && tab.id,
+      holdsSteps: !!(panel && panel.querySelector('.plan-row, .plan-manual, .empty-state')),
+    };
+  });
+  let tabs = await tabsA11y();
+  assert.equal(tabs.label, 'أقسام الخطة', 'the plan tabs are labelled');
+  assert.equal(tabs.panelRole, 'tabpanel', `the selected tab controls a tab panel: ${JSON.stringify(tabs)}`);
+  assert.equal(tabs.labelledBy, tabs.tabId, 'the panel is labelled by the selected tab');
+  assert.ok(tabs.holdsSteps, 'the plan content is inside the tab panel');
+  // Steps are rounded down one by one: the summary says to what, and the leftover line says where the rest went.
+  const round = await page.locator('.plan-summary .plan-sum-round').innerText();
+  assert.ok(round.includes('المبالغ مقرّبة لتحت لأقرب'), `rounding note: ${round}`);
+  if (await page.locator('.plan-leftover').count()) await h.expectText('من تقريب المبالغ لتحت');
+  // Months are counted in Arabic ("6 شهور", "1.5 شهر"); the dashboard meter is checked in roundingResidue.
+  const emRow = await page.locator('.plan-row[data-row="emergency"]').innerText();
+  assert.ok(emRow.includes('شهور') && !badMonthCount(emRow), `emergency months wording: ${emRow}`);
+  // "قبل ما تنفّذ اتأكد من" is text on the warning tint: AA contrast.
+  const condsHead = await minContrast(page, '.plan-conds h4');
+  assert.ok(condsHead.ratio >= 4.5, `conditions heading contrast ${condsHead.ratio}:1`);
   await h.shot('plan-demo.png');
 
   // Guided execution: the first action is a transfer to the emergency savings account.
@@ -234,10 +274,24 @@ async function demo({ page, h, assert }) {
 
   // Manual mode on demo.
   await h.click('مبلغ أحدده');
+  tabs = await tabsA11y();
+  assert.ok(tabs.panelRole === 'tabpanel' && tabs.labelledBy === tabs.tabId, `manual tab panel: ${JSON.stringify(tabs)}`);
   await h.fill('manualAmount', '30000');
   await h.click('وزّع المبلغ');
   await h.expectText('خطوات التوزيع');
   await h.shot('plan-manual-demo.png');
+  // A bigger amount reaches sukuk and gold: a condition that names a standard or a fatwa links its verified source.
+  await h.fill('manualAmount', '500000');
+  await h.click('وزّع المبلغ');
+  await h.expectText('خطوات التوزيع');
+  const sourced = page.locator('.plan-action .plan-checks li', { has: page.locator('.source-link') });
+  assert.ok(await sourced.count() >= 2, 'sukuk and gold conditions link their sources');
+  for (const step of ['sukuk', 'gold']) {
+    const card = page.locator(`.plan-action[data-action$=":${step}"]`).first();
+    if (await card.count()) assert.ok(await card.locator('.plan-checks .source-link').count() >= 1, `${step} conditions link a source`);
+  }
+  await noOverflow(page, assert, 'manual plan with sourced conditions');
+  await sourced.first().screenshot({ path: path.join(shotsDir, 'plan-manual-sources.png') });
   await h.click('فلوسي المركونة');
 
   // Pending recurring: post (undo) and skip.
@@ -259,6 +313,155 @@ async function demo({ page, h, assert }) {
   await h.settle(150);
   const rule = (await h.state()).recurring.find((r) => r.name === 'اشتراك تجريبي');
   assert.ok(rule.nextDate > '2026-11-01', 'skip moves the rule forward');
+
+  // An undo button takes back only its own change: after another change it warns and undoes nothing.
+  await h.dispatch({ type: 'recurring/add', rule: { name: 'اشتراك تاني', frequency: 'monthly', startDate: today(), nextDate: today(), template: { type: 'expense', amount: 12000, accountId: acc.id, categoryId: 'exp_other' } } });
+  await h.goto('dashboard');
+  const n1 = (await h.state()).transactions.length;
+  await page.locator('[aria-label="سجّل اشتراك تاني"]').first().click();
+  await h.expectToast('اتسجّلت العملية');
+  await h.dispatch({ type: 'account/add', account: { name: 'حساب بعد التسجيل', type: 'cash', currency: 'EGP', openingBalance: 1000 } });
+  await page.locator('.toast', { hasText: 'اتسجّلت العملية' }).last().locator('.toast-action').click();
+  await h.expectToast('مقدرناش نتراجع');
+  const st2 = await h.state();
+  assert.equal(st2.transactions.length, n1 + 1, 'a late undo keeps the posted entry');
+  assert.ok(st2.accounts.some((a) => a.name === 'حساب بعد التسجيل'), 'a late undo keeps the later change');
+}
+
+// Zakat of an earlier hawl that is still owed has its own row (paid oldest first), in every hawl state; the current
+// hawl's estimate never takes it in.
+async function zakatOverdue({ page, h, assert, shotsDir }) {
+  await h.reset();
+  await h.loadDemo();
+  await h.finishOnboarding();
+  await h.goto('dashboard');
+  const estimate = async () => Number((await page.locator('.dashboard-zakat .dashboard-zakat-due .amount-num').innerText()).replace(/[^\d.]/g, ''));
+  await h.expectText('الزكاة التقديرية للحول الحالي');
+  assert.equal(await page.locator('.dashboard-zakat-overdue').count(), 0, 'no overdue row without an unpaid earlier hawl');
+  const before = await estimate();
+  const start = (await h.state()).settings.hawlStartDate;
+  const record = (hawlStart, hawlEnd, due) => ({
+    hawlStart, hawlEnd, nisab: 4641000, zakatable: due * 40, deductions: 0, net: due * 40, due, rate: 2.5,
+    currency: 'EGP', dueByCurrency: { EGP: due }, valuationDate: hawlEnd,
+  });
+  // The hawl that ended where the current one started, closed and never paid: 5,000 ج.م.
+  await h.dispatch({ type: 'zakat/closeHawl', record: record(addDays(start, -354), start, 500000) });
+  assert.equal((await h.state()).settings.hawlStartDate, start, 'closing the earlier hawl keeps the current hawl');
+  await h.goto('dashboard');
+  const row = page.locator('.dashboard-zakat-overdue');
+  let text = await row.innerText();
+  assert.ok(text.includes('زكاة متأخرة من حول سابق') && text.includes('5,000'), `overdue row: ${text}`);
+  const after = await estimate();
+  assert.ok(after <= before, `the current hawl's estimate does not take in the earlier hawl: ${before} -> ${after}`);
+  for (const theme of ['light', 'dark']) {
+    await h.dispatch({ type: 'settings/update', patch: { theme } });
+    await h.settle(300);
+    const worst = await minContrast(page, '.dashboard-zakat-overdue');
+    assert.ok(worst.ratio >= 4.5, `overdue zakat row (${theme}): contrast ${worst.ratio}:1 on "${worst.text}"`);
+  }
+  await h.dispatch({ type: 'settings/update', patch: { theme: 'light' } });
+  // One more, a hawl older still (closing it moves the hawl start: put it back): 'ادفع' opens the oldest.
+  await h.dispatch({ type: 'zakat/closeHawl', record: record(addDays(start, -708), addDays(start, -354), 300000) });
+  await h.dispatch({ type: 'settings/update', patch: { hawlStartDate: start } });
+  await h.goto('dashboard');
+  text = await row.innerText();
+  assert.ok(text.includes('زكاة متأخرة من حولات سابقة') && text.includes('8,000') && text.includes('أقدمها'), `two overdue hawls: ${text}`);
+  await page.locator('.dashboard-zakat').screenshot({ path: path.join(shotsDir, 'dashboard-zakat-overdue.png') });
+  await row.getByRole('button', { name: /^ادفع/ }).click();
+  await h.settle(200);
+  const hawlDate = (await h.modal().locator('.zk-pay-hawl-date').innerText()).trim();
+  assert.ok(hawlDate && text.includes(hawlDate), `the pay form opens the oldest hawl: "${hawlDate}" / "${text}"`);
+  await h.closeModal();
+  // With no hawl set (it lapsed), the earlier hawls' zakat still shows.
+  await h.dispatch({ type: 'settings/update', patch: { hawlStartDate: null } });
+  await h.goto('dashboard');
+  assert.equal(await row.count(), 1, 'overdue row without a current hawl');
+  await h.expectText('ولسه ماحددتش بداية الحول الحالي');
+  await noBadText(page, assert, 'dashboard with overdue zakat');
+  await h.dispatch({ type: 'settings/update', patch: { hawlStartDate: start } });
+}
+
+// The first tracked month: the months before it are "not tracked yet", not a net worth of zero, so no change is
+// claimed against last month.
+async function firstMonth({ page, h, assert }) {
+  await h.reset();
+  await h.finishOnboarding();
+  await h.dispatch({ type: 'account/add', account: { name: 'كاش', type: 'cash', currency: 'EGP', openingBalance: 500000 } });
+  await h.goto('dashboard');
+  await h.expectText('صافي ثروتك');
+  assert.equal(await page.locator('.dashboard-networth .dashboard-delta').count(), 0, 'no change against a month before tracking began');
+  const label = await page.locator('.dashboard-networth .sparkline').getAttribute('aria-label');
+  assert.ok(!label.includes('12'), `sparkline label covers the tracked month only: ${label}`);
+}
+
+// 320px wide: a big emergency fund and an overdrawn account still fit; the negative balance says where it is counted.
+async function narrowPlan({ openApp, assert, shotsDir }) {
+  const app = await openApp({ viewport: { width: 320, height: 640 } });
+  const { page, h } = app;
+  await h.finishOnboarding();
+  await h.loadDemo();
+  const st = await h.state();
+  const em = st.accounts.find((a) => a.isEmergencyFund) || st.accounts.find((a) => a.type === 'savings');
+  await h.dispatch({ type: 'tx/add', tx: { type: 'income', amount: 123456789, accountId: em.id, categoryId: 'inc_other', date: today(), note: 'مبلغ كبير' } });
+  await h.dispatch({ type: 'account/add', account: { name: 'بطاقة على المكشوف', type: 'bank', currency: 'EGP', openingBalance: -250000 } });
+  await h.goto('plan');
+  await h.settle(150);
+  await noOverflow(page, assert, 'plan at 320px with a big emergency fund');
+  const negative = await page.locator('.plan-row[data-row="available"] .plan-lines li.is-negative').innerText();
+  assert.ok(negative.includes('بطاقة على المكشوف') && negative.includes('محسوب في الالتزامات'), `negative balance line: ${negative}`);
+  await page.locator('.plan-row[data-row="available"]').screenshot({ path: path.join(shotsDir, 'plan-320-available.png') });
+  await page.locator('.plan-row[data-row="emergency"]').screenshot({ path: path.join(shotsDir, 'plan-320-emergency.png') });
+  await h.goto('dashboard');
+  await h.settle(150);
+  const meter = await page.locator('main#main').innerText();
+  assert.ok(!badMonthCount(meter), `dashboard months wording: ${badMonthCount(meter)}`);
+  await app.context.close();
+}
+
+// A fund a few piasters short only because riyals were converted (the demo holds riyals) reads as complete on the plan
+// and on the dashboard meter, says why, and the dashboard drops its "still short" hint. The gap is computed in Node
+// from the page's own state.
+async function roundingResidue({ page, h, assert }) {
+  const src = (p) => pathToFileURL(path.join(__dirname, '..', '..', '..', 'src', p)).href;
+  const { getDerived } = await import(src('domain/derive.js'));
+  await h.reset();
+  await h.loadDemo();
+  await h.finishOnboarding();
+  const day = today();
+  const st = await h.state();
+  const gap = getDerived(st, day).liquidity.emergency.gap;
+  const fund = st.accounts.find((a) => a.isEmergencyFund);
+  assert.ok(gap > 100 && fund, `the demo fund is short (${gap}) and has an account`);
+  await h.dispatch({ type: 'tx/add', tx: { type: 'income', amount: gap - 3, accountId: fund.id, categoryId: 'inc_other', date: day, note: 'تكملة الطوارئ' } });
+  assert.equal(getDerived(await h.state(), day).liquidity.emergency.gap, 3, 'the fund is now 3 piasters short');
+  await h.goto('plan');
+  const row = await page.locator('.plan-row[data-row="emergency"]').innerText();
+  assert.ok(row.includes('مكتمل') && row.includes('كسور من تحويل العملة') && !row.includes('ناقصه'), `plan emergency row: ${row}`);
+  await h.goto('dashboard');
+  const legend = await page.locator('.dashboard-legend-item[data-legend="emergency"]').innerText();
+  assert.ok(legend.includes('مكتمل') && legend.includes('6 شهور'), `dashboard meter: ${legend}`);
+  assert.ok(!(await h.mainText()).includes('صندوق الطوارئ لسه ناقص'), 'no "still short" hint for a rounding gap');
+}
+
+// The plan's pure helpers, in Node: months are counted in Arabic, and an emergency gap smaller than one minor unit of
+// a foreign currency in use (left by converting riyals) counts as complete.
+async function planHelpers({ assert }) {
+  const src = (p) => pathToFileURL(path.join(__dirname, '..', '..', '..', 'src', p)).href;
+  const { emergencyShown, monthsText } = await import(src('ui/views/plan.js'));
+  const { buildDemoState } = await import(src('data/demo.js'));
+  const day = today();
+  const state = buildDemoState({ today: day });
+  const s = state.settings;
+  assert.deepEqual([6, 2, 1, 12, 1.46, 0.96, 0.3].map((n) => monthsText(s, n)),
+    ['6 شهور', 'شهرين', 'شهر', '12 شهر', '1.5 شهر', 'شهر', '0.3 شهر'], 'months are counted in Arabic');
+  assert.ok(state.accounts.some((a) => a.currency === 'SAR'), 'the demo holds riyals');
+  const ctx = { state, today: day };
+  const em = (gap) => ({ status: 'building', target: 3750000, current: 3750000 - gap, gap });
+  const snapped = emergencyShown(ctx, em(2));
+  assert.deepEqual([snapped.status, snapped.gap, snapped.residue, snapped.minorName], ['complete', 0, 2, 'هللة'], 'a 2-piaster gap from riyal rounding is complete');
+  assert.equal(emergencyShown(ctx, em(5000)).status, 'building', 'a real gap stays building');
+  const poundsOnly = { ...state, accounts: state.accounts.filter((a) => a.currency !== 'SAR'), holdings: [], debts: [], goals: [] };
+  assert.equal(emergencyShown({ state: poundsOnly, today: day }, em(2)).status, 'building', 'pounds only: no currency rounding to forgive');
 }
 
 async function saudi({ page, h, assert }) {
@@ -347,8 +550,13 @@ module.exports = {
   async run(ctx) {
     const { h } = ctx;
     await h.finishOnboarding();
+    await planHelpers(ctx);
     await fresh(ctx);
     await demo(ctx);
+    await zakatOverdue(ctx);
+    await firstMonth(ctx);
+    await narrowPlan(ctx);
+    await roundingResidue(ctx);
     await hiddenAmounts(ctx);
     await inClaude(ctx);
     // Last, so a domain that predates SPEC 13 does not hide the other steps.
