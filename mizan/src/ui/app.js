@@ -1,12 +1,12 @@
 // App shell: hash router, layout (sidebar / top bar / bottom nav / FAB), render loop, theme, focus + scroll keeping.
 // Contract for screens: docs in the header of tests/e2e/harness.cjs and SPEC 9.2. A view is
 // { id, title, icon, render(ctx) -> Node }; the shell calls render on every store change.
-import { h, svg } from './dom.js';
+import { h, svg, focusSnapshot, restoreFocusSnapshot } from './dom.js';
 import { icon } from './icons.js';
 import { setFormatOptions, date as fmtDate, hijri as fmtHijri } from './format.js';
-import { iconButton, alertBox, button, pageHeader } from './components/widgets.js';
+import { iconButton, alertBox, button, pageHeader, detailsKey } from './components/widgets.js';
 import { openModal, confirmDialog } from './components/modal.js';
-import { toast } from './components/toast.js';
+import { toast, ensureToastRegion } from './components/toast.js';
 import { todayISO } from '../core/dates.js';
 import { isClaudeHost, useCapability } from '../claude/runtime.js';
 import { saveFile as saveFileImpl } from './files.js';
@@ -94,16 +94,20 @@ function logoMark() {
 
 function brandMark() { return h('span.brand-mark', logoMark()); }
 
-function focusKeyOf(el) {
-  if (!el || !el.getAttribute) return null;
-  const key = el.getAttribute('data-focus-key');
-  if (key) return { attr: 'data-focus-key', value: key };
-  const name = el.getAttribute('name');
-  if (name) return { attr: 'name', value: name };
-  return null;
+/** Every <details> of root with a stable key (data-details-key, else its summary text without digits; repeats numbered). */
+function detailsEntries(root) {
+  const seen = new Map();
+  return Array.from(root.querySelectorAll('details')).map((d) => {
+    const summary = d.querySelector(':scope > summary');
+    const base = d.getAttribute('data-details-key') || detailsKey(summary ? summary.textContent : '');
+    const n = seen.get(base) || 0;
+    seen.set(base, n + 1);
+    return [d, `${base}#${n}`];
+  });
 }
 
-const sel = (k) => `[${k.attr}="${CSS.escape(k.value)}"]`;
+const MSG_SKIP = 'الانتقال للمحتوى الرئيسي';
+const EYE_LABEL = 'إخفاء المبالغ'; // a toggle button: the name stays, aria-pressed says whether amounts are hidden
 
 const MSG_LOCAL_ONLY = 'البيانات محفوظة على الجهاز ده بس — سجّل دخولك في Claude عشان تتحفظ في حسابك';
 const MSG_STALE_DEVICE = 'البيانات اتعدلت من جهاز تاني';
@@ -118,6 +122,7 @@ const MSG_RELOADED = 'اتحمّلت بياناتك';
  */
 export function startApp({ store, root, claude: claudeOpt } = {}) {
   const host = claudeOpt && claudeOpt.host !== undefined ? !!claudeOpt.host : isClaudeHost();
+  ensureToastRegion(); // live announcers exist before the first message
   const claude = {
     host,
     storage: (claudeOpt && claudeOpt.storage) || 'local',
@@ -135,7 +140,6 @@ export function startApp({ store, root, claude: claudeOpt } = {}) {
   const statusEls = [];
   let shell = null; // { mode, main, el }
   let lastRouteId = null;
-  let lastHash = null;
   let raf = 0;
   let firstRender = true;
   let destroyed = false;
@@ -297,6 +301,9 @@ export function startApp({ store, root, claude: claudeOpt } = {}) {
       e.els.push(el);
     };
 
+    // skip link (first Tab stop): straight to the screen's content
+    const skip = h('button.skip-link', { type: 'button', onClick: () => shell.main.focus() }, MSG_SKIP);
+
     // sidebar
     const eyeSide = h('button.sidebar-link', { type: 'button', onClick: toggleHide });
     eyeBtns.push({ el: eyeSide, side: true });
@@ -312,7 +319,7 @@ export function startApp({ store, root, claude: claudeOpt } = {}) {
     // top bar
     topbarTitle = h('div.topbar-title');
     topbarDate = h('div.topbar-date');
-    const eyeTop = iconButton('eye', { label: 'إخفاء المبالغ', onClick: toggleHide, variant: 'ghost', cls: 'eye-btn' });
+    const eyeTop = iconButton('eye', { label: EYE_LABEL, onClick: toggleHide, variant: 'ghost', cls: 'eye-btn' });
     eyeBtns.push({ el: eyeTop, side: false });
     const topbar = h('header.app-topbar',
       h('a.topbar-brand', { href: hashFor('dashboard'), ariaLabel: APP_NAME }, brandMark()),
@@ -333,7 +340,7 @@ export function startApp({ store, root, claude: claudeOpt } = {}) {
 
     const fab = h('button.fab', { type: 'button', ariaLabel: 'إضافة معاملة', title: 'إضافة معاملة', onClick: () => openTxForm(makeCtx(currentRouteInfo().params)) }, icon('plus', { size: 28 }));
 
-    const el = h('div.app', sidebar, h('div.app-main', topbar, main), nav, fab);
+    const el = h('div.app', null, skip, sidebar, h('div.app-main', null, topbar, main), nav, fab);
     root.replaceChildren(el);
     shell = { mode, main, el };
   }
@@ -352,11 +359,10 @@ export function startApp({ store, root, claude: claudeOpt } = {}) {
     topbarDate.textContent = `${fmtDate(today, 'long')} · ${fmtHijri(today)}`;
     const hidden = !!s.hideAmounts;
     for (const { el, side } of eyeBtns) {
-      const label = hidden ? 'إظهار المبالغ' : 'إخفاء المبالغ';
-      el.replaceChildren(icon(hidden ? 'eyeOff' : 'eye', { size: 20 }), ...(side ? [h('span', label)] : []));
-      el.setAttribute('aria-label', label);
+      el.replaceChildren(icon(hidden ? 'eyeOff' : 'eye', { size: 20 }), ...(side ? [h('span', null, EYE_LABEL)] : []));
+      if (side) el.removeAttribute('aria-label'); else el.setAttribute('aria-label', EYE_LABEL);
       el.setAttribute('aria-pressed', String(hidden));
-      el.title = label;
+      el.title = EYE_LABEL;
     }
     updateStatus();
   }
@@ -390,26 +396,27 @@ export function startApp({ store, root, claude: claudeOpt } = {}) {
     };
   }
 
+  // Focus inside the screen survives the re-render of every store change: the same element (data-focus-key, name,
+  // else same kind + label, else same place) takes focus again; if it is gone, the screen itself does (never <body>).
   function captureFocus() {
-    const a = document.activeElement;
-    if (!shell || !a || !shell.main.contains(a)) return null;
-    const key = focusKeyOf(a);
-    if (!key) return null;
-    const index = Array.from(shell.main.querySelectorAll(sel(key))).indexOf(a);
-    let start = null; let end = null; let dir = null;
-    try { start = a.selectionStart; end = a.selectionEnd; dir = a.selectionDirection; } catch { /* not a text control */ }
-    return { key, index: Math.max(0, index), start, end, dir };
+    return shell ? focusSnapshot(shell.main) : null;
   }
 
   function restoreFocus(f) {
     if (!f) return;
-    const list = shell.main.querySelectorAll(sel(f.key));
-    const el = list[f.index] || list[0];
-    if (!el) return;
-    el.focus({ preventScroll: true });
-    if (f.start !== null && f.start !== undefined) {
-      try { el.setSelectionRange(f.start, f.end, f.dir || 'none'); } catch { /* ignore */ }
-    }
+    if (!restoreFocusSnapshot(shell.main, f)) shell.main.focus({ preventScroll: true });
+  }
+
+  // Disclosures the user opened or closed keep that state across re-renders of the same screen.
+  function captureDetails() {
+    const out = new Map();
+    for (const [d, key] of detailsEntries(shell.main)) out.set(key, d.open);
+    return out;
+  }
+
+  function restoreDetails(map) {
+    if (!map || !map.size) return;
+    for (const [d, key] of detailsEntries(shell.main)) if (map.has(key) && d.open !== map.get(key)) d.open = map.get(key);
   }
 
   function renderError(v, err) {
@@ -427,11 +434,10 @@ export function startApp({ store, root, claude: claudeOpt } = {}) {
     const v = VIEWS[routeId];
     const mode = routeId === 'onboarding' ? 'bare' : 'full';
     if (!shell || shell.mode !== mode || !root.contains(shell.el)) buildShell(mode);
-    const hash = location.hash;
     const routeChanged = routeId !== lastRouteId;
-    const hashChanged = hash !== lastHash;
     const scrollY = window.scrollY;
     const focus = routeChanged ? null : captureFocus();
+    const disclosures = routeChanged || !shell.main.firstChild ? null : captureDetails();
     const today = todayISO();
     const ctx = makeCtx(params, state, today);
     ctx.viewState = viewStates[routeId] || (viewStates[routeId] = {});
@@ -445,14 +451,14 @@ export function startApp({ store, root, claude: claudeOpt } = {}) {
     }
     shell.main.dataset.view = routeId;
     shell.main.replaceChildren(node);
+    restoreDetails(disclosures);
     updateChrome(routeId, v.title, state.settings, today);
     updateBanners();
     document.title = `${v.title} · ${APP_NAME}`;
     if (routeChanged) window.scrollTo(0, 0); else window.scrollTo(0, scrollY);
-    if (!routeChanged && !hashChanged) restoreFocus(focus);
-    else if (routeChanged && !firstRender) shell.main.focus({ preventScroll: true });
+    if (!routeChanged) restoreFocus(focus);
+    else if (!firstRender) shell.main.focus({ preventScroll: true });
     lastRouteId = routeId;
-    lastHash = hash;
     if (firstRender) { firstRender = false; document.documentElement.dataset.ready = '1'; }
   }
 

@@ -11,7 +11,7 @@ import {
   money, pct, num, relative, digitize,
 } from '../format.js';
 import { ASSET_CLASSES, DEFAULT_SETTINGS, SHARIA_DISCLAIMER } from '../../core/constants.js';
-import { isCurrencyCode } from '../../core/currencies.js';
+import { CURRENCIES, isCurrencyCode } from '../../core/currencies.js';
 import { resolveHoldingBucket, activeGoalIds } from '../../domain/ledger.js';
 import { buildAllocationPlan } from '../../domain/allocation.js';
 import { openAccountForm } from '../forms/accountForm.js';
@@ -36,6 +36,62 @@ const settingNum = (settings, key) => {
 /** Never show -0 / NaN. */
 const safe = (n) => (Number.isFinite(Number(n)) && Math.abs(Number(n)) >= 0.5 ? Math.round(Number(n)) : 0);
 
+// ---------------------------------------------------------------------------------------------
+// Shared with the dashboard: amounts inside text, and obligation labels
+// ---------------------------------------------------------------------------------------------
+
+/** Money inside a sentence or an equation: blurs with "إخفاء المبالغ" (body.hide-amounts .sensitive). */
+const sens = (text) => h('span.sensitive', text);
+const sm = (minor, opts) => sens(money(minor, opts));
+
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// An amount formatMoney wrote into text: an isolated (or bare) number in Latin or Arabic digits, an optional
+// compact word, then a currency symbol. Percentages (no symbol after them) and dates do not match.
+const MONEY_IN_TEXT = new RegExp(
+  `(?:\\u2066[^\\u2066\\u2069]*\\u2069|[+\\-]?[0-9\\u0660-\\u0669][0-9\\u0660-\\u0669,.\\u066B\\u066C]*)(?: (?:ألف|مليون))? (?:${Object.values(CURRENCIES).map((c) => escapeRe(c.symbol)).join('|')})`,
+  'g',
+);
+
+/**
+ * Text written elsewhere (insights, advice, plan reasons and warnings) as nodes whose amounts blur with
+ * "إخفاء المبالغ" while the words stay readable. Text without an amount comes back unchanged.
+ */
+export function sensitiveText(text) {
+  const s = String(text ?? '');
+  const out = [];
+  let last = 0;
+  for (const match of s.matchAll(MONEY_IN_TEXT)) {
+    if (match.index > last) out.push(s.slice(last, match.index));
+    out.push(sens(match[0]));
+    last = match.index + match[0].length;
+  }
+  if (!out.length) return s;
+  if (last < s.length) out.push(s.slice(last));
+  return out;
+}
+
+/**
+ * One label per obligation item, in order. Liquidity reports zakat and purification once per currency they are owed
+ * in (SPEC §13.4), all under one label, so when a label appears in more than one currency each row names its own:
+ * "زكاة الحول الحالي (على أموالك بالريال)", "فلوس تطهير … (فوائد أو أرباح غير مشروعة، بالجنيه)".
+ */
+export function obligationLabels(items, base) {
+  const cur = (it) => (isCurrencyCode(it.currency) ? it.currency : base);
+  const key = (it) => `${it.kind}|${it.label}`;
+  const currencies = new Map();
+  for (const it of items) {
+    if (!currencies.has(key(it))) currencies.set(key(it), new Set());
+    currencies.get(key(it)).add(cur(it));
+  }
+  return items.map((it) => {
+    const label = String(it.label ?? '');
+    if (currencies.get(key(it)).size < 2) return label;
+    const short = CURRENCIES[cur(it)]?.short || '';
+    const which = it.kind === 'zakat' ? `على أموالك بال${short}` : `بال${short}`;
+    return label.endsWith(')') ? `${label.slice(0, -1)}، ${which})` : `${label} (${which})`;
+  });
+}
+
 function stepLabel(a) {
   if (a.step === 'emergency') return 'صندوق الطوارئ';
   if (a.step === 'goal') return `هدف «${a.goalName || 'هدف'}» · أفق ${HORIZON_WORD[a.horizon] || HORIZON_WORD.long}`;
@@ -55,7 +111,8 @@ function nativeAmount(ctx, minor, currency, baseMinor) {
 function how(summary, ...lines) {
   return details({ summary, cls: 'plan-how', children: h('div.plan-formula', lines) });
 }
-const eq = (text) => h('p.plan-eq', text);
+/** An equation line: strings for the words and operators, sm(...) for the amounts. */
+const eq = (...parts) => h('p.plan-eq', parts);
 
 // ---------------------------------------------------------------------------------------------
 // The liquidity picture
@@ -95,7 +152,12 @@ function liquidityPicture(ctx, liq) {
 
   const rows = [];
 
-  // 1. available
+  // 1. available: each positive balance, a foreign one with the base value that is summed.
+  const availableTerms = op.accounts.filter((r) => safe(r.balance) > 0).flatMap((r, i) => {
+    const cur = curOfAccount(ctx, r.account);
+    return [i ? ' + ' : '', `${r.account.name} `, sm(r.balance, { currency: cur }),
+      cur !== base && Number.isFinite(r.balanceBase) ? [' (≈ ', sm(r.balanceBase, { currency: base }), ')'] : null];
+  });
   rows.push(planRow({
     id: 'available',
     label: 'المتاح للصرف دلوقتي',
@@ -104,7 +166,7 @@ function liquidityPicture(ctx, liq) {
     children: accountLines(ctx, op.accounts),
     how: how('إزاي اتحسبت؟',
       h('p', 'المتاح = مجموع أرصدة الحسابات التشغيلية (الأرصدة الموجبة بس)، محوّلة للعملة الأساسية.'),
-      eq(`${op.accounts.filter((r) => safe(r.balance) > 0).map((r) => `${r.account.name} ${money(r.balance, { currency: curOfAccount(ctx, r.account) })}`).join(' + ') || money(0)} = ${money(op.available)}`)),
+      eq(availableTerms.length ? availableTerms : sm(0), ' = ', sm(op.available))),
   }));
 
   // 2. operating target
@@ -122,28 +184,30 @@ function liquidityPicture(ctx, liq) {
     hint: targetHint,
     how: how('إزاي اتحسبت؟',
       h('p', 'المطلوب للتشغيل = الأكبر من: الحد الأدنى، أو مصاريف الفترة الباقية مضافًا لها هامش أمان.'),
-      eq(`الحد الأدنى = ${pct(minPct, 0)} × متوسط المصاريف ${money(avg)} = ${money(op.minTarget)}`),
+      eq(`الحد الأدنى = ${pct(minPct, 0)} × متوسط المصاريف `, sm(avg), ' = ', sm(op.minTarget)),
       h('p', cycleLine),
-      eq(`متوسط المصاريف ${money(avg)} × ${pct(op.cycleFraction * 100, 0)} × (1 + هامش ${pct(bufferPct, 0)}) = ${money(Math.round(avg * op.cycleFraction * (1 + bufferPct / 100)))}`),
-      eq(`المطلوب = ${money(op.target)}`)),
+      eq('متوسط المصاريف ', sm(avg), ` × ${pct(op.cycleFraction * 100, 0)} × (1 + هامش ${pct(bufferPct, 0)}) = `,
+        sm(Math.round(avg * op.cycleFraction * (1 + bufferPct / 100)))),
+      eq('المطلوب = ', sm(op.target))),
   }));
 
-  // 3. near obligations
+  // 3. near obligations (zakat and purification come once per currency they are owed in: see obligationLabels)
   const obl = liq.obligations;
+  const oblLabels = obligationLabels(obl.items, base);
   rows.push(planRow({
     id: 'obligations',
     label: 'التزامات في الـ 30 يوم الجايين',
     value: amountText(obl.total, { tone: 'neutral', big: true }),
     hint: obl.items.length ? 'فلوس ليها ميعاد قريب، فبنحجزها قبل ما نعتبر أي مبلغ مركون.' : 'مفيش التزامات قريبة. ممتاز.',
-    children: obl.items.length ? h('ul.plan-lines.plan-obls', obl.items.map((it) => h('li',
+    children: obl.items.length ? h('ul.plan-lines.plan-obls', obl.items.map((it, i) => h('li', { dataset: { kind: it.kind } },
       h('span.plan-obl-main', icon(KIND_ICON[it.kind] || 'clock', { size: 16 }),
-        h('span', it.label),
+        h('span.plan-obl-label', oblLabels[i]),
         it.dueDate && it.kind !== 'purification'
           ? h('span.muted.small', it.overdue ? 'متأخر' : relative(it.dueDate, ctx.today)) : null),
       nativeAmount(ctx, it.amount, it.currency ?? base, it.currency && it.currency !== base ? it.amountBase ?? null : null)))) : null,
     how: obl.items.length ? how('إزاي اتحسبت؟',
       h('p', 'الالتزامات = أقساط وديون مستحقة + زكاة قربت + عمليات متكررة كبيرة + فلوس تطهير لازم تتخلص منها، لحد 30 يوم.'),
-      eq(`${obl.items.map((it) => money(it.amountBase ?? it.amount)).join(' + ')} = ${money(obl.total)}`)) : null,
+      eq(obl.items.flatMap((it, i) => [i ? ' + ' : '', sm(it.amountBase ?? it.amount)]), ' = ', sm(obl.total))) : null,
   }));
 
   // 4. emergency fund
@@ -155,13 +219,13 @@ function liquidityPicture(ctx, liq) {
     value: h('span.plan-ratio', amountText(em.current, { tone: 'neutral', big: true }),
       em.target > 0 ? h('span.muted.small', ' من ', amountText(em.target, { tone: 'neutral' })) : null),
     hint: em.target > 0
-      ? `بيغطي ${num(em.coverageMonths, 1)} شهر من ${num(em.targetMonths, 0)} شهور مصاريف${em.gap > 0 ? `، وناقصه ${money(em.gap)}` : ''}.`
+      ? [`بيغطي ${num(em.coverageMonths, 1)} شهر من ${num(em.targetMonths, 0)} شهور مصاريف`, em.gap > 0 ? ['، وناقصه ', sm(em.gap)] : null, '.']
       : 'هيتحدد الهدف أول ما نعرف متوسط مصاريفك.',
     children: em.target > 0 ? progressBar({ value: em.current, max: em.target, tone: emTone, label: 'تقدم صندوق الطوارئ' }) : null,
     how: how('إزاي اتحسبت؟',
       h('p', 'هدف الصندوق = متوسط المصاريف الشهرية × عدد شهور الطوارئ اللي اخترتها.'),
-      eq(`${money(avg)} × ${num(em.targetMonths, 0)} شهور = ${money(em.target)}`),
-      eq(`الناقص = ${money(em.target)} − ${money(em.current)} = ${money(em.gap)}`)),
+      eq(sm(avg), ` × ${num(em.targetMonths, 0)} شهور = `, sm(em.target)),
+      eq('الناقص = ', sm(em.target), ' − ', sm(em.current), ' = ', sm(em.gap))),
   }));
 
   // 5. idle money or deficit
@@ -173,7 +237,7 @@ function liquidityPicture(ctx, liq) {
       label: 'عجز في السيولة',
       value: amountText(liq.deficit, { tone: 'out', big: true }),
       hint: 'سيولتك ناقصة عن اللي محتاجه. غطّي العجز الأول قبل ما تستثمر أي حاجة.',
-      how: how('إزاي اتحسبت؟', eq(`العجز = ${money(op.target)} + ${money(obl.total)} − ${money(op.available)} = ${money(liq.deficit)}`)),
+      how: how('إزاي اتحسبت؟', eq('العجز = ', sm(op.target), ' + ', sm(obl.total), ' − ', sm(op.available), ' = ', sm(liq.deficit))),
     }));
   } else {
     const sources = (idle.byAccount || []).filter((s) => s.amount > 0);
@@ -183,7 +247,8 @@ function liquidityPicture(ctx, liq) {
       label: 'مركونة (من غير شغل)',
       value: amountText(idle.amount, { tone: 'neutral', big: true }),
       hint: idle.amount > 0
-        ? `ركنتها ممكن تكلّفك حوالي ${money(idle.lostMonthlyProfit)} ربح متوقع ضايع في الشهر، والتضخم بياكل ${money(idle.inflationMonthlyLoss)} من قيمتها في الشهر.`
+        ? ['ركنتها ممكن تكلّفك حوالي ', sm(idle.lostMonthlyProfit), ' ربح متوقع ضايع في الشهر، والتضخم بياكل ',
+          sm(idle.inflationMonthlyLoss), ' من قيمتها في الشهر.']
         : (liq.needsEstimate ? 'هنحسبها أول ما نعرف متوسط مصاريفك.' : 'مفيش فلوس زيادة عن احتياجك. فلوسك شغالة.'),
       children: sources.length ? h('ul.plan-lines', sources.map((s) => {
         const acc = accountsById.get(s.accountId);
@@ -192,9 +257,9 @@ function liquidityPicture(ctx, liq) {
       })) : null,
       how: how('إزاي اتحسبت؟',
         h('p', 'المركونة = المتاح − المطلوب للتشغيل − الالتزامات القريبة (ومش أقل من صفر).'),
-        eq(`${money(op.available)} − ${money(op.target)} − ${money(obl.total)} = ${money(idle.amount)}`),
-        h('p', `الربح الضايع (متوقع) = المركونة × عائد مرجعي متوقع ${pct(idle.referenceReturnPct, 1)} ÷ 12 شهر = ${money(idle.lostMonthlyProfit)}`),
-        h('p', `خسارة التضخم = المركونة × تضخم ${pct(settingNum(settings, 'inflationPct'), 1)} ÷ 12 شهر = ${money(idle.inflationMonthlyLoss)}`)),
+        eq(sm(op.available), ' − ', sm(op.target), ' − ', sm(obl.total), ' = ', sm(idle.amount)),
+        h('p', `الربح الضايع (متوقع) = المركونة × عائد مرجعي متوقع ${pct(idle.referenceReturnPct, 1)} ÷ 12 شهر = `, sm(idle.lostMonthlyProfit)),
+        h('p', `خسارة التضخم = المركونة × تضخم ${pct(settingNum(settings, 'inflationPct'), 1)} ÷ 12 شهر = `, sm(idle.inflationMonthlyLoss))),
     }));
   }
   return card({
@@ -356,9 +421,9 @@ function actionCard(ctx, action, index) {
       h('span.muted.small', 'بالعملة الأساسية'))),
   h('div.plan-profit',
     h('div.plan-profit-item', h('span.muted.small', 'عائد متوقع'), h('strong', `${pct(action.expectedReturnPct, 1)} سنويًا`)),
-    h('div.plan-profit-item', h('span.muted.small', 'ربح متوقع شهريًا'), h('strong', money(safe(action.expectedMonthlyProfit), { currency: base }))),
-    h('div.plan-profit-item', h('span.muted.small', 'ربح متوقع سنويًا'), h('strong', money(safe(action.expectedAnnualProfit), { currency: base })))),
-  h('p.plan-reason', action.reason),
+    h('div.plan-profit-item', h('span.muted.small', 'ربح متوقع شهريًا'), h('strong', sm(safe(action.expectedMonthlyProfit), { currency: base }))),
+    h('div.plan-profit-item', h('span.muted.small', 'ربح متوقع سنويًا'), h('strong', sm(safe(action.expectedAnnualProfit), { currency: base })))),
+  h('p.plan-reason', sensitiveText(action.reason)),
   cls.contract ? h('p.plan-contract.muted.small', `نوع العقد: ${cls.contract}`) : null,
   from.length ? h('div.plan-from',
     h('span.plan-from-label', 'من:'),
@@ -372,7 +437,7 @@ function actionCard(ctx, action, index) {
     children: h('ul.plan-vehicle-list', action.vehicles.map((v) => h('li', v))),
   }) : null,
   h('div.plan-action-foot',
-    button(`نفّذ: ${verb} ${money(action.amount, { currency: base })}`, {
+    button(['نفّذ: ', verb, ' ', sm(action.amount, { currency: base })], {
       variant: 'primary', icon: cls.asAccount ? 'transfer' : 'plus', cls: 'plan-exec',
       ariaLabel: `نفّذ ${action.label}`,
       onClick: () => executePlanAction(ctx, action),
@@ -406,7 +471,7 @@ function warningNode(ctx, w) {
   const extra = w.code === 'deficit'
     ? 'اللي تعمله: أجّل المشتريات اللي مش ضرورية، أو حوّل من حساب توفير سهل السحب لحسابك التشغيلي، وبعدها ارجع هنا.' : null;
   return h('div.plan-warning', { dataset: { warning: w.code } },
-    alertBox({ tone, title, message: w.message, action }),
+    alertBox({ tone, title, message: sensitiveText(w.message), action }),
     extra ? h('p.plan-warning-extra.small', extra) : null);
 }
 
@@ -503,7 +568,7 @@ export const view = {
         h('div.section-title', h('h2', 'خطوات التوزيع')),
         h('div.stack', plan.actions.map((a, i) => actionCard(ctx, a, i)))));
       if (plan.summary.leftover > 0) {
-        root.append(h('p.plan-leftover.muted.small', `الباقي ${money(plan.summary.leftover)} هيفضل سائل عندك لأنه أقل من الحد الأدنى للتنفيذ.`));
+        root.append(h('p.plan-leftover.muted.small', 'الباقي ', sm(plan.summary.leftover), ' هيفضل سائل عندك لأنه أقل من الحد الأدنى للتنفيذ.'));
       }
     } else if (plan && !plan.warnings.some((w) => w.code === 'deficit' || w.code === 'needs_estimate')) {
       const done = !manual && vs.executed;

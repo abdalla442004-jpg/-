@@ -23,7 +23,7 @@ export function provenanceChip(provenance, { navigate } = {}) {
     }, label);
     return chip;
   }
-  return h('span.advice-chip-wrap', badge(label, tone));
+  return h('span.advice-chip-wrap', null, badge(label, tone));
 }
 
 const isHttps = (u) => typeof u === 'string' && /^https:\/\/[^\s]+$/.test(u);
@@ -31,9 +31,9 @@ const isHttps = (u) => typeof u === 'string' && /^https:\/\/[^\s]+$/.test(u);
 function sourceItem(s) {
   const meta = [s.publisher, s.year ? digitize(String(s.year)) : null, s.number ? `رقم ${digitize(String(s.number))}` : null]
     .filter(Boolean).join(' · ');
-  return h('li.source-item',
+  return h('li.source-item', null,
     h('a.source-link', { href: s.url, target: '_blank', rel: 'noopener noreferrer' }, s.name),
-    meta ? h('span.source-meta', meta) : null);
+    meta ? h('span.source-meta', null, meta) : null);
 }
 
 /**
@@ -44,6 +44,6 @@ export function sourceLinks(sources, { compact = false, label = 'المصادر:
   const list = (Array.isArray(sources) ? sources : []).filter((s) => s && isHttps(s.url));
   if (!list.length) return null;
   return h('div.source-links', { class: compact ? 'is-compact' : '' },
-    compact ? h('span.source-links-label', label) : null,
-    h('ul.source-list', list.map(sourceItem)));
+    compact ? h('span.source-links-label', null, label) : null,
+    h('ul.source-list', null, list.map(sourceItem)));
 }

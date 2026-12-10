@@ -1,5 +1,6 @@
-// Plan journey: the dashboard and the "وزّع فلوسك" screen on a fresh state and on demo data, guided execution,
-// pending recurring post / skip with undo, a Saudi-riyal case, then the same screens inside (fake) Claude.
+// Plan journey: the dashboard and the "وزّع فلوسك" screen on a fresh state (first-run card readable in both themes) and
+// on demo data, guided execution, pending recurring post / skip with undo, hidden amounts, a Saudi-riyal case (riyals
+// as the base currency too), then the same screens inside (fake) Claude.
 const today = () => new Date().toISOString().slice(0, 10);
 
 async function noBadText(page, assert, where) {
@@ -15,9 +16,100 @@ async function noOverflow(page, assert, where) {
   assert.ok(w <= 1, `${where}: horizontal overflow ${w}px`);
 }
 
-async function fresh({ page, h, assert }) {
+// Lowest WCAG contrast ratio of the visible text inside `sel` against what is painted behind it. A gradient counts at
+// each of its colour stops, so text on a light-to-dark card has to pass at both ends.
+async function minContrast(page, sel) {
+  return page.evaluate((s) => {
+    const parse = (c) => {
+      const m = String(c).match(/rgba?\(([^)]+)\)/);
+      if (!m) return null;
+      const p = m[1].split(/[\s,/]+/).filter(Boolean).map(Number);
+      return { r: p[0], g: p[1], b: p[2], a: p[3] === undefined ? 1 : p[3] };
+    };
+    const lin = (v) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; };
+    const lum = (c) => 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+    const over = (top, bot) => ({ r: top.r * top.a + bot.r * (1 - top.a), g: top.g * top.a + bot.g * (1 - top.a), b: top.b * top.a + bot.b * (1 - top.a), a: 1 });
+    const backdrops = (el) => {
+      const layers = [];
+      let bottom = [{ r: 255, g: 255, b: 255, a: 1 }];
+      for (let e = el; e; e = e.parentElement) {
+        const cs = getComputedStyle(e);
+        const stops = cs.backgroundImage !== 'none' ? (cs.backgroundImage.match(/rgba?\([^)]+\)/g) || []).map(parse) : [];
+        if (stops.length) { bottom = stops; break; }
+        const c = parse(cs.backgroundColor);
+        if (c && c.a >= 1) { bottom = [c]; break; }
+        if (c && c.a > 0) layers.push(c);
+      }
+      return bottom.map((b) => layers.reduceRight((acc, layer) => over(layer, acc), b));
+    };
+    let worst = { ratio: Infinity, text: '' };
+    const walker = document.createTreeWalker(document.querySelector(s), NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const el = n.parentElement;
+      if (!n.textContent.trim() || !el.getClientRects().length) continue;
+      const fg = parse(getComputedStyle(el).color);
+      for (const bg of backdrops(el)) {
+        const a = lum(over(fg, bg));
+        const b = lum(bg);
+        const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+        if (ratio < worst.ratio) worst = { ratio: Math.round(ratio * 100) / 100, text: n.textContent.trim().slice(0, 40) };
+      }
+    }
+    return worst;
+  }, sel);
+}
+
+// With "hide amounts" on: amounts in main that are still readable, i.e. a text node with digits next to a currency
+// symbol (or a grouped number like 12,345.67) that no ancestor blurs. `allow` lists selectors that may stay readable.
+async function readableAmounts(page, allow = []) {
+  return page.evaluate((skip) => {
+    const amount = /[0-9٠-٩][⁦-⁩\s]*(ج\.م|ر\.س)|[0-9٠-٩]{1,3}([,٬][0-9٠-٩]{3})+/;
+    const blurred = (el) => { for (let e = el; e; e = e.parentElement) if (getComputedStyle(e).filter.includes('blur')) return true; return false; };
+    const out = [];
+    const walker = document.createTreeWalker(document.querySelector('main#main'), NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const el = n.parentElement;
+      if (!amount.test(n.textContent) || !el.getClientRects().length) continue;
+      if (skip.some((sel) => el.closest(sel)) || blurred(el)) continue;
+      out.push(`${n.textContent.trim().slice(0, 80)} <${el.className || el.tagName.toLowerCase()}>`);
+    }
+    const titles = [...document.querySelectorAll('main#main [title]')].map((e) => e.getAttribute('title')).filter((t) => amount.test(t));
+    return out.concat(titles.map((t) => `title="${t}"`));
+  }, allow);
+}
+
+async function openDetails(page, h) {
+  await page.evaluate(() => document.querySelectorAll('main#main details').forEach((d) => { d.open = true; }));
+  await h.settle(80);
+}
+
+// The same obligation can come once per currency (zakat on pounds and on riyals): each line must still read differently.
+async function distinctLabels(page, assert, sel, where) {
+  const labels = (await page.locator(sel).allInnerTexts()).map((t) => t.trim());
+  assert.equal(new Set(labels).size, labels.length, `${where}: repeated obligation labels ${JSON.stringify(labels)}`);
+  return labels;
+}
+
+// First-run card: it is the same teal in both themes, so its buttons and hints must not take the light-theme surface
+// colours (they were white on white).
+async function checklistContrast(page, h, assert, theme) {
   await h.goto('dashboard');
   await h.expectText('يلا نبدأ');
+  const worst = await minContrast(page, '.dashboard-checklist');
+  assert.ok(worst.ratio >= 4.5, `fresh checklist (${theme}): contrast ${worst.ratio}:1 on "${worst.text}"`);
+  const btn = await page.locator('.dashboard-checklist .btn').first().evaluate((b) => {
+    const cs = getComputedStyle(b);
+    return { color: cs.color, background: cs.backgroundColor };
+  });
+  assert.notEqual(btn.color, btn.background, `fresh checklist (${theme}): button text and background are the same colour`);
+}
+
+async function fresh({ page, h, assert, openApp }) {
+  await checklistContrast(page, h, assert, 'light');
+  const dark = await openApp({ colorScheme: 'dark' });
+  await dark.h.finishOnboarding();
+  await checklistContrast(dark.page, dark.h, assert, 'dark');
+  await dark.context.close();
   await h.expectText('ضيف حساباتك وأرصدتها');
   await h.shot('dashboard-fresh.png');
   await noBadText(page, assert, 'fresh dashboard');
@@ -68,6 +160,9 @@ async function demo({ page, h, assert }) {
   assert.ok(await page.locator('.dashboard-insight').count() <= 5, 'at most five insights');
   await noBadText(page, assert, 'demo dashboard');
   await noOverflow(page, assert, 'demo dashboard');
+  // The demo owes this year's zakat on its pounds and on its riyals: two lines that name their currency.
+  const upcoming = await distinctLabels(page, assert, '[data-group="obligations"] .dashboard-up-main strong', 'demo dashboard');
+  assert.ok(upcoming.some((t) => t.includes('بالجنيه')) && upcoming.some((t) => t.includes('بالريال')), `zakat lines name their currency: ${JSON.stringify(upcoming)}`);
   await h.shot('dashboard-demo.png');
   // The formula explains itself.
   await page.locator('.dashboard-networth summary').first().click();
@@ -93,6 +188,8 @@ async function demo({ page, h, assert }) {
   assert.ok(actions >= 2, 'demo plan has actions');
   await noBadText(page, assert, 'demo plan');
   await noOverflow(page, assert, 'demo plan');
+  const planObligations = await distinctLabels(page, assert, '.plan-row[data-row="obligations"] .plan-obl-label', 'demo plan');
+  assert.ok(planObligations.some((t) => t.includes('بالريال')), `plan zakat lines name their currency: ${JSON.stringify(planObligations)}`);
   await h.shot('plan-demo.png');
 
   // Guided execution: the first action is a transfer to the emergency savings account.
@@ -183,6 +280,41 @@ async function saudi({ page, h, assert }) {
   await h.expectText('ر.س');
   await noBadText(page, assert, 'saudi plan');
   await h.shot('plan-saudi.png');
+
+  // Riyals as the base currency: the pound line shows the cross rate (1 ج.م = 1/14.33 ر.س), not a pound-per-unit number.
+  await h.dispatch({ type: 'settings/setBaseCurrency', currency: 'SAR' });
+  await h.goto('dashboard');
+  const rates = await page.locator('.dashboard-currencies .dashboard-cur-rate').allInnerTexts();
+  assert.ok(rates.some((t) => t.includes('0.0698') && t.includes('ج.م')), `SAR base: pound rate ${JSON.stringify(rates)}`);
+  await noBadText(page, assert, 'saudi dashboard, SAR base');
+  await h.shot('dashboard-saudi-sar-base.png');
+  await h.goto('plan');
+  await noBadText(page, assert, 'saudi plan, SAR base');
+}
+
+// "Hide amounts" blurs every amount on the dashboard and the plan: sentences, equations, the plan's steps and buttons.
+// Exchange rates are prices, and the manual-amount field echoes what the user is typing (form control): both stay readable.
+async function hiddenAmounts({ page, h, assert }) {
+  await h.reset();
+  await h.loadDemo();
+  await h.finishOnboarding();
+  await h.dispatch({ type: 'settings/update', patch: { hideAmounts: true } });
+  await h.goto('dashboard');
+  await openDetails(page, h);
+  assert.deepEqual(await readableAmounts(page, ['.dashboard-cur-rate']), [], 'dashboard amounts readable while hidden');
+  await h.shot('dashboard-hidden.png');
+  await h.goto('plan');
+  await openDetails(page, h);
+  assert.deepEqual(await readableAmounts(page), [], 'plan amounts readable while hidden');
+  await h.shot('plan-hidden.png');
+  await h.click('مبلغ أحدده');
+  await h.fill('manualAmount', '30000');
+  await h.click('وزّع المبلغ');
+  await h.expectText('خطوات التوزيع');
+  await openDetails(page, h);
+  assert.deepEqual(await readableAmounts(page, ['.numeric-preview']), [], 'manual plan amounts readable while hidden');
+  await h.click('فلوسي المركونة');
+  await h.dispatch({ type: 'settings/update', patch: { hideAmounts: false } });
 }
 
 async function inClaude({ openApp, assert }) {
@@ -216,6 +348,7 @@ module.exports = {
     await h.finishOnboarding();
     await fresh(ctx);
     await demo(ctx);
+    await hiddenAmounts(ctx);
     await inClaude(ctx);
     // Last, so a domain that predates SPEC 13 does not hide the other steps.
     await saudi(ctx); // needs SPEC 13 domain

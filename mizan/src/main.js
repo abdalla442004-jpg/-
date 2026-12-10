@@ -12,7 +12,7 @@ import { createStore } from './state/store.js';
 import { getDerived } from './domain/derive.js';
 import { buildDemoState } from './data/demo.js';
 import { serializeBackup, backupFileName } from './data/backup.js';
-import { isClaudeHost, useCapability } from './claude/runtime.js';
+import { isClaudeHost, requestCapability, claudeErrorMessage } from './claude/runtime.js';
 import { startClaudeIntegration } from './claude/integration.js';
 import { saveFile } from './ui/files.js';
 
@@ -100,17 +100,61 @@ function deviceId() {
   } catch { return newUid('dev'); }
 }
 
-/** Claude mode: the user's db + id decide where data lives. -> { storage, db, uid } (db/uid null = local fallback). */
+const codeOf = (e) => (e && typeof e === 'object' && typeof e.code === 'string' && e.code ? e.code : null);
+
+/**
+ * Claude mode: the user's db + id decide where data lives.
+ * -> { ok: true, storage, db, uid } | { ok: false, reason: 'absent'|'rejected'|'timeout'|'signed_out'|'setup', code }.
+ * Never falls back to this browser's storage by itself: that only happens when the user chooses it (askStorageChoice).
+ */
 async function openClaudeStorage() {
-  const [db, user] = await Promise.all([useCapability('db'), useCapability('user')]);
+  const [dbRes, userRes] = await Promise.all([requestCapability('db'), requestCapability('user')]);
+  if (!dbRes.ok) return { ok: false, reason: dbRes.reason, code: dbRes.code };
+  if (!userRes.ok) return { ok: false, reason: userRes.reason, code: userRes.code };
   let uid = null;
-  try { uid = user && typeof user.id === 'function' ? await user.id() : null; } catch { uid = null; }
-  if (db && uid) {
-    try {
-      return { storage: await openDbStorage({ db, uid, deviceId: deviceId() }), db, uid };
-    } catch (e) { console.warn('db storage unavailable, using local storage', e); }
+  try {
+    uid = typeof userRes.value.id === 'function' ? await userRes.value.id() : null;
+  } catch (e) {
+    return { ok: false, reason: 'rejected', code: codeOf(e) };
   }
-  return { storage: await openStorage(), db: null, uid: null };
+  if (uid === null || uid === undefined || uid === '') return { ok: false, reason: 'signed_out', code: 'unauthenticated' };
+  try {
+    return { ok: true, storage: await openDbStorage({ db: dbRes.value, uid, deviceId: deviceId() }), db: dbRes.value, uid };
+  } catch (e) {
+    console.warn('db storage unavailable', e);
+    return { ok: false, reason: e && e.setup ? 'setup' : 'rejected', code: codeOf(e) };
+  }
+}
+
+const MSG_CHOICE_TITLE = 'مقدرناش نفتح بياناتك من حسابك في Claude';
+const MSG_CHOICE_LOCAL = 'تقدر تجرّب تاني، أو تكمّل على الجهاز ده بس: ساعتها بياناتك هتتحفظ في المتصفح ده ومش هتظهر في حسابك ولا على أجهزتك التانية.';
+const MSG_CHOICE_RETRY = 'جرّب تاني';
+const MSG_CHOICE_USE_LOCAL = 'كمّل على الجهاز ده بس';
+
+function storageFailureText(res) {
+  if (res.reason === 'timeout') return 'Claude مردّش في الوقت المتوقع. اتأكد من الاتصال وجرّب تاني.';
+  if (res.reason === 'absent') return claudeErrorMessage('unavailable');
+  if (res.reason === 'signed_out') return claudeErrorMessage('unauthenticated');
+  if (res.reason === 'setup') return 'بيانات حسابك اللي وصلت من Claude ناقصة أو مش صالحة، فمقدرناش نفتح مخزن بياناتك.';
+  return claudeErrorMessage(res.code);
+}
+
+/** The account storage could not be opened: say why and let the user retry or knowingly use this browser. -> 'retry' | 'local' */
+function askStorageChoice(root, res) {
+  return new Promise((resolve) => {
+    const title = h('h1.fatal-title#boot-choice-title', { tabIndex: -1 }, MSG_CHOICE_TITLE);
+    root.replaceChildren(h('div.boot-error.boot-choice', { attrs: { 'aria-labelledby': 'boot-choice-title' }, role: 'region' },
+      h('div.fatal-card', null,
+        h('span.fatal-icon', null, icon('alert', { size: 28 })),
+        title,
+        h('p.fatal-text.boot-choice-reason', null, storageFailureText(res)),
+        h('p.fatal-text.boot-choice-note', null, MSG_CHOICE_LOCAL),
+        h('div.fatal-actions', null,
+          actionButton(MSG_CHOICE_RETRY, 'primary', () => resolve('retry')),
+          actionButton(MSG_CHOICE_USE_LOCAL, 'secondary', () => resolve('local'))))));
+    document.documentElement.dataset.ready = '1'; // the page is ready: it waits for the user's choice
+    title.focus({ preventScroll: true });
+  });
 }
 
 async function boot() {
@@ -120,8 +164,12 @@ async function boot() {
     let db = null;
     let uid = null;
     if (claudeMode) {
-      showLoading(root);
-      ({ storage, db, uid } = await openClaudeStorage());
+      for (;;) {
+        showLoading(root);
+        const res = await openClaudeStorage();
+        if (res.ok) { ({ storage, db, uid } = res); break; }
+        if ((await askStorageChoice(root, res)) === 'local') { storage = await openStorage(); break; }
+      }
     } else {
       storage = await openStorage();
     }

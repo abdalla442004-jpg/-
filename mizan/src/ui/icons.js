@@ -64,10 +64,10 @@ export const ICON_NAMES = Object.keys(SHAPES);
 
 /** icon('wallet', { size: 20, cls: 'x' }) -> inline <svg> (decorative, aria-hidden). */
 export function icon(name, { size = 20, cls = '' } = {}) {
-  const shapes = SHAPES[name] || SHAPES.info;
+  const shapes = Object.prototype.hasOwnProperty.call(SHAPES, name) ? SHAPES[name] : SHAPES.info; // never Object.prototype members
   const children = shapes.map((s) => (typeof s === 'string' ? svg('path', { d: s }) : svg(s[0], s[1])));
   return svg('svg', {
-    class: ['icon', `icon-${name}`, cls].filter(Boolean).join(' '),
+    class: ['icon', `icon-${shapes === SHAPES.info && name !== 'info' ? 'info' : name}`, cls].filter(Boolean).join(' '),
     width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
     'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', focusable: 'false',
   }, children);

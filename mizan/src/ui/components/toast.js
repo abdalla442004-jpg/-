@@ -1,23 +1,62 @@
 // Toasts: stacked at the bottom above the bottom nav, auto-dismissed.
+// Accessibility: the visual stack is not a live region (it holds buttons); each message is spoken by a screen-reader-only
+// announcer created at startup (ensureToastRegion): polite for info/success, assertive (role=alert) for warning/danger.
+// A toast pauses while it has the pointer or keyboard focus; one with an action stays at least 8 s, and an error
+// (danger) stays until it is closed unless a duration is given.
 import { h } from '../dom.js';
 import { icon } from '../icons.js';
 
 const ICONS = { info: 'info', success: 'check', warning: 'alert', danger: 'alert' };
+const MAX_TOASTS = 4;
+const ACTION_MIN_MS = 8000;
 let region = null;
+let politeEl = null;
+let assertiveEl = null;
 
-function getRegion() {
-  if (!region || !document.body.contains(region)) {
-    region = h('div.toast-region', { attrs: { 'aria-live': 'polite' } });
+const alive = (el) => el && document.body && document.body.contains(el);
+
+/** Creates the toast region and the live announcers once (call at startup so screen readers already watch them). */
+export function ensureToastRegion() {
+  if (typeof document === 'undefined' || !document.body) return null;
+  if (!alive(region)) {
+    region = h('div.toast-region');
     document.body.appendChild(region);
+  }
+  if (!alive(politeEl)) {
+    politeEl = h('div.sr-only.toast-announcer', { attrs: { 'aria-live': 'polite', 'aria-atomic': 'true' } });
+    document.body.appendChild(politeEl);
+  }
+  if (!alive(assertiveEl)) {
+    assertiveEl = h('div.sr-only.toast-announcer', { role: 'alert', attrs: { 'aria-atomic': 'true' } });
+    document.body.appendChild(assertiveEl);
   }
   return region;
 }
 
-/** toast(message, { type, duration = 4000, action: { label, onClick } }) -> { dismiss } */
+function announce(text, urgent) {
+  const el = urgent ? assertiveEl : politeEl;
+  if (!el) return;
+  el.textContent = '';
+  // A short delay so the same sentence twice in a row is announced again, and a just-created region is already watched.
+  setTimeout(() => { el.textContent = text; }, 120);
+}
+
+/** Reading time for a message: longer sentences stay longer (4-10 s). */
+function readingMs(message) {
+  const n = String(message || '').length;
+  return Math.min(10000, Math.max(4000, 2500 + 55 * n));
+}
+
+/** toast(message, { type, duration, action: { label, onClick } }) -> { dismiss, el }. duration 0 = until closed. */
 export function toast(message, { type = 'info', duration, action } = {}) {
-  const ms = duration === undefined ? (action ? 6000 : 3800) : duration;
+  let ms;
+  if (duration === undefined) ms = type === 'danger' && !action ? 0 : readingMs(message);
+  else ms = Number(duration) || 0;
+  if (action && ms > 0) ms = Math.max(ACTION_MIN_MS, ms);
   let timer = null;
   let gone = false;
+  let hovered = false;
+  let focused = false;
   const dismiss = () => {
     if (gone) return;
     gone = true;
@@ -26,19 +65,23 @@ export function toast(message, { type = 'info', duration, action } = {}) {
     el.classList.add('is-out');
     setTimeout(() => el.remove(), 220);
   };
-  const el = h('div.toast', { role: 'status', class: `toast-${type}` },
-    h('span.toast-icon', icon(ICONS[type] || 'info', { size: 18 })),
-    h('span.toast-msg', message),
-    action ? h('button.toast-action', { type: 'button', onClick: () => { try { action.onClick && action.onClick(); } finally { dismiss(); } } }, action.label) : null,
-    h('button.toast-close', { type: 'button', ariaLabel: 'إغلاق', onClick: dismiss }, icon('x', { size: 16 })));
-  const r = getRegion();
+  const pause = () => { clearTimeout(timer); timer = null; };
+  const resume = (after) => { if (!gone && ms > 0 && !hovered && !focused) { clearTimeout(timer); timer = setTimeout(dismiss, after); } };
+  const el = h('div.toast', { class: `toast-${ICONS[type] ? type : 'info'}` },
+    h('span.toast-icon', null, icon(ICONS[type] || 'info', { size: 18 })),
+    h('span.toast-msg', null, message),
+    action ? h('button.toast-action', { type: 'button', onClick: () => { try { if (action.onClick) action.onClick(); } finally { dismiss(); } } }, action.label) : null,
+    h('button.toast-close', { type: 'button', ariaLabel: 'إغلاق', title: 'إغلاق', onClick: dismiss }, icon('x', { size: 16 })));
+  const r = ensureToastRegion();
+  if (!r) return { dismiss: () => {}, el };
   r.appendChild(el);
-  while (r.children.length > 4) r.firstChild.remove();
+  while (r.children.length > MAX_TOASTS) r.firstChild.remove();
+  announce(action && action.label ? `${message} — ${action.label}` : String(message), type === 'danger' || type === 'warning');
   requestAnimationFrame(() => el.classList.add('is-in'));
-  if (ms > 0) {
-    timer = setTimeout(dismiss, ms);
-    el.addEventListener('mouseenter', () => clearTimeout(timer));
-    el.addEventListener('mouseleave', () => { timer = setTimeout(dismiss, 1800); });
-  }
+  el.addEventListener('mouseenter', () => { hovered = true; pause(); });
+  el.addEventListener('mouseleave', () => { hovered = false; resume(2500); });
+  el.addEventListener('focusin', () => { focused = true; pause(); });
+  el.addEventListener('focusout', (e) => { if (!el.contains(e.relatedTarget)) { focused = false; resume(2500); } });
+  if (ms > 0) timer = setTimeout(dismiss, ms);
   return { dismiss, el };
 }

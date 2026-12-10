@@ -43,12 +43,13 @@
 /* Amount typography */
 .amount { display: inline-flex; align-items: baseline; gap: 0.3em; font-weight: 700; white-space: nowrap; letter-spacing: 0; }
 .amount-num { unicode-bidi: isolate; }
-.amount-cur { font-size: 0.6em; font-weight: 600; opacity: 0.7; }
+/* The currency symbol stays readable: never below 11px, and only slightly lighter than the number (contrast >= 4.5:1). */
+.amount-cur { font-size: max(0.7em, 11px); font-weight: 600; opacity: 0.85; }
 .amount-in { color: var(--amount-in); }
 .amount-out { color: var(--amount-out); }
 .amount-neutral { color: inherit; }
 .amount-big { font-size: 2rem; font-weight: 800; line-height: 1.2; }
-.amount-big .amount-cur { font-size: 0.5em; }
+.amount-big .amount-cur { font-size: max(0.55em, 12px); }
 
 /* Badges */
 .badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 10px; border-radius: 999px; font-size: 0.75rem; font-weight: 700; line-height: 1.6; white-space: nowrap; background: var(--surface-3); color: var(--text-2); }
@@ -58,6 +59,12 @@
 .badge-danger { background: var(--danger-soft); color: var(--danger); }
 .badge-info { background: var(--info-soft); color: var(--info); }
 .badge-gold { background: var(--gold-soft); color: var(--gold-fg); }
+/* A badge that is a button (e.g. the provenance chip) keeps its small look but gets a 44px tall touch area. */
+button.badge { position: relative; }
+button.badge::after { content: ''; position: absolute; inset: -11px -2px; }
+
+/* Source links (sourceLinks component): each link is a 44px tall touch target. */
+.source-link { display: inline-block; min-height: 44px; padding-block: 10px; }
 
 /* Buttons */
 .btn {
@@ -133,7 +140,7 @@
 .tabs { display: flex; gap: 4px; padding: 4px; background: var(--surface-3); border-radius: var(--radius); overflow-x: auto; scrollbar-width: none; max-width: 100%; }
 .tabs::-webkit-scrollbar { display: none; }
 .tab {
-  flex: 1 0 auto; min-height: 40px; padding: 0 var(--space-3); border-radius: calc(var(--radius) - 4px); border: 0; background: transparent;
+  flex: 1 0 auto; min-height: 44px; padding: 0 var(--space-3); border-radius: calc(var(--radius) - 4px); border: 0; background: transparent;
   color: var(--text-2); font-weight: 700; font-size: 0.875rem; display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap;
   transition: background 0.15s, color 0.15s;
 }
@@ -155,7 +162,13 @@
 .alert-info { border-color: color-mix(in srgb, var(--info) 22%, transparent); }
 .alert-primary, .alert-neutral { background: var(--primary-soft); border-color: color-mix(in srgb, var(--primary) 22%, transparent); } .alert-primary .alert-icon, .alert-neutral .alert-icon { color: var(--primary-fg); }
 .alert-gold { background: var(--gold-soft); border-color: color-mix(in srgb, var(--gold) 35%, transparent); } .alert-gold .alert-icon { color: var(--gold-fg); }
-@media (max-width: 479px) { .alert { flex-wrap: wrap; } .alert-action { margin-inline-start: 32px; } }
+/* Narrow screens: the text keeps the whole row next to the icon and the action button goes on its own line under it
+   (a zero flex-basis on the body would never wrap and squeezed the text into a narrow column). */
+@media (max-width: 479px) {
+  .alert { flex-wrap: wrap; }
+  .alert-body { flex: 1 1 calc(100% - 44px); }
+  .alert-action { flex: 1 1 100%; margin-inline-start: 32px; }
+}
 
 /* Empty state */
 .empty-state { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--space-2); padding: var(--space-6) var(--space-4); }

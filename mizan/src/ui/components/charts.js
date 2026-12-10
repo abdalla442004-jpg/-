@@ -9,7 +9,7 @@ const defaultFormat = (v) => money(v, { compact: true, currency: false });
 const fullFormat = (v) => money(v, { decimals: 'auto' });
 
 function emptyChart(message = 'لا توجد بيانات كافية بعد') {
-  return h('div.chart.chart-empty', icon('chart', { size: 28 }), h('p', message));
+  return h('div.chart.chart-empty', null, icon('chart', { size: 28 }), h('p', null, message));
 }
 
 function niceTicks(min, max, count = 4) {
@@ -33,10 +33,10 @@ function chartTitle(titleText, descText) {
 
 /** legend([{ label, color, value? }]) */
 export function legend(items = []) {
-  return h('ul.legend', items.map((it) => h('li.legend-item',
-    h('span.legend-swatch', { style: { background: it.color } }),
-    h('span.legend-label', it.label),
-    it.value !== undefined && it.value !== null ? h('span.legend-value', it.value) : null)));
+  return h('ul.legend', null, items.map((it) => h('li.legend-item', null,
+    h('span.legend-swatch', { style: { background: typeof it.color === 'string' ? it.color : undefined } }),
+    h('span.legend-label', null, it.label),
+    it.value !== undefined && it.value !== null ? h('span.legend-value', null, it.value) : null)));
 }
 
 /** donutChart({ data: [{ label, value, color }], size, thickness, centerLabel, centerValue, formatValue, showLegend, title }) */
@@ -74,7 +74,7 @@ export function donutChart({ data = [], size = 200, thickness = 26, centerLabel,
     label: d.label, color: d.color,
     value: total > 0 ? (legendValues === 'value' ? formatValue(d.value) : pct((d.value / total) * 100, 0)) : null,
   }));
-  return h('div.chart.chart-donut', h('div.donut-wrap', chart), showLegend ? legend(legendItems) : null);
+  return h('div.chart.chart-donut', null, h('div.donut-wrap', null, chart), showLegend ? legend(legendItems) : null);
 }
 
 function xPositions(n, left, right) {
@@ -131,7 +131,7 @@ export function barChart({ labels = [], series = [], height = 220, stacked = fal
   parts.push(...axisLabels(labels, x, height - 8, step));
   const chart = svg('svg', { class: 'chart-svg', viewBox: `0 0 ${width} ${height}`, width: '100%', role: 'img', 'aria-labelledby': `${t.tid} ${t.did}` }, parts);
   const showLg = showLegend === undefined ? ser.length > 1 : showLegend;
-  return h('div.chart.chart-bar-wrap', chart, showLg ? legend(ser.map((s) => ({ label: s.label, color: s.color }))) : null);
+  return h('div.chart.chart-bar-wrap', null, chart, showLg ? legend(ser.map((s) => ({ label: s.label, color: s.color }))) : null);
 }
 
 function monotonePath(pts) {
@@ -191,7 +191,7 @@ export function lineChart({ labels = [], values = [], height = 200, color = '#0f
   });
   parts.push(...axisLabels(labels, x, height - 8, step));
   const chart = svg('svg', { class: 'chart-svg', viewBox: `0 0 ${width} ${height}`, width: '100%', role: 'img', 'aria-labelledby': `${t.tid} ${t.did}` }, parts);
-  return h('div.chart.chart-line-wrap', chart);
+  return h('div.chart.chart-line-wrap', null, chart);
 }
 
 /** sparkline({ values, width, height, color, area, label }) or sparkline([values], opts) */

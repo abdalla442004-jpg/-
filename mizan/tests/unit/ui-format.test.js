@@ -23,7 +23,7 @@ test('arab digits via setFormatOptions', () => {
   assert.match(f.money(1250000), /١٢٬٥٠٠/);
   assert.equal(f.date('2026-12-09'), '٩ ديسمبر ٢٠٢٦');
   assert.equal(f.digitize('12 يوم'), '١٢ يوم');
-  assert.equal(f.pct(12.5), '⁦١٢٫٥⁩%');
+  assert.equal(f.pct(12.5), '⁦١٢٫٥⁩٪'); // Arabic percent sign after the isolate: drawn on its left, as usual with these digits
 });
 
 test('invalid digits option is ignored', () => {
@@ -32,9 +32,10 @@ test('invalid digits option is ignored', () => {
 });
 
 test('pct, num, qty', () => {
-  assert.equal(f.pct(12.5), '⁦12.5⁩%');
-  assert.equal(f.pct(-3, 0), '⁦-3⁩%');
-  assert.equal(f.pct(0), '⁦0⁩%');
+  // The sign is inside the LTR isolate: Arabic text shows "12.5%" and "-3%" (outside it, it was drawn as "%12.5", "%-3").
+  assert.equal(f.pct(12.5), '⁦12.5%⁩');
+  assert.equal(f.pct(-3, 0), '⁦-3%⁩');
+  assert.equal(f.pct(0), '⁦0%⁩');
   assert.equal(f.num(1234.567), '1,234.57');
   assert.equal(f.num(1234.5, 0), '1,235');
   assert.equal(f.qty(2.5, 'جرام'), '2.5 جرام');

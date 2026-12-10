@@ -29,8 +29,10 @@ ul { margin: 0; padding: 0; list-style: none; }
 .emoji { font-size: 1.15em; line-height: 1; font-family: "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif; }
 
 :focus { outline: none; }
+/* Focus ring: a solid 2px outline 2px away from the control, so it contrasts (>= 3:1) with the page whatever the button's
+   own color. Controls that use var(--ring) instead (inputs, segmented, chips) get an opaque ring too (tokens.css). */
 :focus-visible { outline: 2px solid var(--primary-fg); outline-offset: 2px; border-radius: 6px; }
-button:focus-visible, .btn:focus-visible, .icon-btn:focus-visible { outline-offset: 2px; box-shadow: var(--ring); outline-color: transparent; }
+button:focus-visible, .btn:focus-visible, .icon-btn:focus-visible { outline: 2px solid var(--primary-fg); outline-offset: 2px; }
 
 .sr-only {
   position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;

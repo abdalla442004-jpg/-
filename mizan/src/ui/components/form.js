@@ -1,8 +1,8 @@
 // Form controls. Custom controls carry data-control + a `.value` accessor so readForm can read them.
-import { h, domId } from '../dom.js';
+import { h, domId, isNode } from '../dom.js';
 import { icon, ICON_NAMES } from '../icons.js';
 import { parseAmount, parseQuantity } from '../../core/money.js';
-import { formatHijri, isValidISO } from '../../core/dates.js';
+import { formatDate, formatHijri, isValidISO } from '../../core/dates.js';
 import { money, qty as fmtQty, minorToInput, getFormatOptions, currencySymbol, currencyName } from '../format.js';
 import { CURRENCIES, CURRENCY_CODES, isCurrencyCode } from '../../core/currencies.js';
 
@@ -22,23 +22,51 @@ function latinizeLive(inputEl) {
 
 function emit(el, type = 'change') { el.dispatchEvent(new Event(type, { bubbles: true })); }
 
-/** field({ label, hint, error, control, name, required }) -> labelled wrapper */
+/** Adds ids to an element's aria-describedby, keeping the ones already there (unit, preview, ...). */
+function addDescribedBy(el, ...ids) {
+  const list = String(el.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
+  for (const id of ids) if (id && !list.includes(id)) list.push(id);
+  if (list.length) el.setAttribute('aria-describedby', list.join(' '));
+}
+
+const LABELABLE = /^(INPUT|SELECT|TEXTAREA|BUTTON|METER|OUTPUT|PROGRESS)$/;
+
+/**
+ * field({ label, hint, error, control, name, required }) -> labelled wrapper.
+ * A single control (input, select, amount, date, toggle) gets <label for>. A group of options (segmented, chips) or a
+ * container is named with aria-labelledby on the group itself (never a label pointing at its first button).
+ */
 export function field({ label, hint, error, control, name, required = false, cls = '' } = {}) {
-  const target = (control && (control.focusEl || control)) || null;
-  let id = target && target.id;
-  if (target && !id) { id = domId('f'); target.id = id; }
+  const ctl = isNode(control) ? control : null;
+  const focusEl = ctl && isNode(ctl.focusEl) ? ctl.focusEl : null;
+  const role = ctl && ctl.getAttribute ? ctl.getAttribute('role') : null;
+  const isGroup = !!ctl && (role === 'radiogroup' || role === 'group' || !LABELABLE.test((focusEl || ctl).tagName || ''));
+  const target = isGroup ? ctl : (focusEl || ctl);
   const errId = domId('err');
   const hintId = domId('hint');
   const errorEl = h('p.field-error', { id: errId, role: 'alert', hidden: !error }, error || '');
-  const wrap = h('div.field', { class: [cls, error ? 'has-error' : ''], dataset: { field: name || (control && control.dataset && control.dataset.name) || (target && target.name) || '' } },
-    label ? h('label.field-label', { htmlFor: id }, label, required ? h('span.field-required', { attrs: { 'aria-hidden': 'true' } }, '*') : null) : null,
+  const req = required ? h('span.field-required', { attrs: { 'aria-hidden': 'true' } }, '*') : null;
+  let labelEl = null;
+  if (label) {
+    if (isGroup) {
+      const labelId = domId('lbl');
+      labelEl = h('div.field-label', { id: labelId }, label, req);
+      if (ctl.nodeType === 1 && !ctl.getAttribute('role')) ctl.setAttribute('role', 'group');
+      ctl.setAttribute('aria-labelledby', labelId);
+    } else if (target) {
+      if (!target.id) target.id = domId('f');
+      labelEl = h('label.field-label', { htmlFor: target.id }, label, req);
+    } else labelEl = h('div.field-label', null, label, req);
+  }
+  const wrap = h('div.field', { class: [cls, error ? 'has-error' : ''], dataset: { field: name || (ctl && ctl.dataset && ctl.dataset.name) || (target && target.name) || '' } },
+    labelEl,
     control,
     hint ? h('p.field-hint', { id: hintId }, hint) : null,
     errorEl);
-  if (target) {
-    const described = [hint ? hintId : '', errId].filter(Boolean).join(' ');
-    target.setAttribute('aria-describedby', described);
+  if (target && target.nodeType === 1) {
+    addDescribedBy(target, hint ? hintId : '', errId);
     if (error) target.setAttribute('aria-invalid', 'true');
+    if (required && (/^(INPUT|SELECT|TEXTAREA)$/.test(target.tagName) || target.getAttribute('role') === 'radiogroup')) target.setAttribute('aria-required', 'true');
   }
   return wrap;
 }
@@ -56,15 +84,21 @@ export function textarea(props = {}) {
   return el;
 }
 
-function numericControl({ kind, name, value, placeholder, autofocus, onChange, parse, unit, format, toText, allowZero, allowNegative, big }) {
+// The unit (and, for amounts, the currency's full name) and the live preview describe the input: a screen reader hears
+// them with the field, without the preview being announced on every keystroke.
+function numericControl({ kind, name, value, placeholder, autofocus, onChange, parse, unit, unitLabel, format, toText, allowZero, allowNegative, big }) {
+  const unitId = unit ? domId('unit') : null;
+  const previewId = domId('preview');
   const inputEl = h('input.input', {
     type: 'text', name: undefined, inputMode: 'decimal', autocomplete: 'off', placeholder: placeholder || (kind === 'amount' ? '0' : ''),
     dir: 'ltr', class: big ? 'input-amount' : 'input-number', autofocus: !!autofocus,
-    attrs: { enterkeyhint: 'done', autocapitalize: 'off', spellcheck: 'false' },
+    attrs: { enterkeyhint: 'done', autocapitalize: 'off', spellcheck: 'false', 'aria-describedby': [unitId, previewId].filter(Boolean).join(' ') },
   });
-  const preview = h('div.numeric-preview', { attrs: { 'aria-live': 'polite' } });
+  const preview = h('div.numeric-preview', { id: previewId });
+  const unitEl = unit ? h('span.numeric-unit', { id: unitLabel ? undefined : unitId, attrs: unitLabel ? { 'aria-hidden': 'true' } : undefined }, unit) : null;
+  const unitSpoken = unit && unitLabel ? h('span.sr-only.numeric-unit-name', { id: unitId }, unitLabel) : null;
   const wrap = h('div.numeric-control', { class: `${kind}-input`, dataset: { control: kind, name: name || '' } },
-    h('div.numeric-box', inputEl, unit ? h('span.numeric-unit', unit) : null), preview);
+    h('div.numeric-box', null, inputEl, unitEl, unitSpoken), preview);
   const parseOpts = { allowZero, allowNegative };
 
   const refresh = () => {
@@ -112,15 +146,17 @@ export function amountInput({
   const choices = Array.isArray(currencies) ? currencies.filter(isCurrencyCode) : [];
   if (choices.length && !choices.includes(cur)) cur = choices[0];
   const wrap = numericControl({
-    kind: 'amount', name, value, placeholder, autofocus, onChange, big: true, unit: currencySymbol(cur), allowZero, allowNegative,
+    kind: 'amount', name, value, placeholder, autofocus, onChange, big: true, unit: currencySymbol(cur), unitLabel: currencyName(cur), allowZero, allowNegative,
     parse: (raw, o) => parseAmount(raw, o),
     format: (v) => money(v, { decimals: 'auto', currency: cur }),
     toText: (v) => minorToInput(v),
   });
   const unitEl = wrap.querySelector('.numeric-unit');
+  const unitName = wrap.querySelector('.numeric-unit-name');
   const buttons = new Map();
   const paint = () => {
     if (unitEl) unitEl.textContent = currencySymbol(cur);
+    if (unitName) unitName.textContent = currencyName(cur);
     for (const [code, b] of buttons) {
       b.setAttribute('aria-checked', String(code === cur));
       b.classList.toggle('is-active', code === cur);
@@ -175,15 +211,25 @@ export function quantityInput({ name, value, unit, placeholder, autofocus, onCha
   });
 }
 
-/** dateInput({ name, value (ISO), min, max, onChange }) -> wrapper with the Hijri date under the native input. */
+/**
+ * dateInput({ name, value (ISO), min, max, onChange }) -> wrapper with the chosen date in words under the native input:
+ * "الخميس، 10 ديسمبر 2026 · 1 رجب 1448 هـ" (the native field shows the browser's numeric format, often month first).
+ */
 export function dateInput({ name, value = '', min, max, onChange, required } = {}) {
-  const inputEl = h('input.input.input-date', { type: 'date', name, value, min, max, required, dir: 'ltr' });
-  const hijriEl = h('div.date-hijri', { attrs: { 'aria-live': 'polite' } });
+  const captionId = domId('date');
+  const inputEl = h('input.input.input-date', { type: 'date', name, value, min, max, required, dir: 'ltr', attrs: { 'aria-describedby': captionId } });
+  const gregEl = h('span.date-caption-greg');
+  const hijriPart = h('span.date-caption-hijri');
+  const hijriEl = h('div.date-caption.date-hijri', { id: captionId }, gregEl, hijriPart);
   const wrap = h('div.date-control', { dataset: { name: name || '' } },
-    h('div.date-box', inputEl, h('span.date-icon', icon('calendar', { size: 18 }))), hijriEl);
+    h('div.date-box', null, inputEl, h('span.date-icon', null, icon('calendar', { size: 18 }))), hijriEl);
   const refresh = () => {
     const v = inputEl.value;
-    hijriEl.textContent = isValidISO(v) ? `التاريخ الهجري: ${formatHijri(v, { digits: getFormatOptions().digits })}` : '';
+    const ok = isValidISO(v);
+    const digits = getFormatOptions().digits;
+    gregEl.textContent = ok ? formatDate(v, { style: 'long', weekday: true, digits }) : 'اختار التاريخ';
+    hijriPart.textContent = ok ? ` · ${formatHijri(v, { digits })}` : '';
+    hijriEl.classList.toggle('is-empty', !ok);
   };
   inputEl.addEventListener('input', () => { refresh(); if (onChange) onChange(inputEl.value); });
   inputEl.addEventListener('change', () => { refresh(); if (onChange) onChange(inputEl.value); });
@@ -218,7 +264,7 @@ export function select({ name, value = '', options = [], placeholder, onChange, 
 /** toggle({ name, checked, label, onChange }) -> switch */
 export function toggle({ name, checked = false, label, onChange, disabled } = {}) {
   const cb = h('input.toggle-input', { type: 'checkbox', name, checked: !!checked, disabled, role: 'switch' });
-  const wrap = h('label.toggle', cb, h('span.toggle-track', h('span.toggle-thumb')), label ? h('span.toggle-label', label) : null);
+  const wrap = h('label.toggle', null, cb, h('span.toggle-track', null, h('span.toggle-thumb')), label ? h('span.toggle-label', null, label) : null);
   if (onChange) cb.addEventListener('change', () => onChange(cb.checked));
   wrap.input = cb;
   wrap.focusEl = cb;
@@ -228,11 +274,12 @@ export function toggle({ name, checked = false, label, onChange, disabled } = {}
 
 function isRtl(el) { return getComputedStyle(el).direction === 'rtl'; }
 
-function choiceGroup({ kind, name, value, options, onChange, multiple = false, cls }) {
+function choiceGroup({ kind, name, value, options, onChange, multiple = false, cls, label }) {
   let current = multiple ? new Set(Array.isArray(value) ? value.map(String) : []) : (value === undefined || value === null ? '' : String(value));
   const items = [];
   const root = h('div', {
     class: [kind, cls], role: multiple ? 'group' : 'radiogroup', dataset: { control: kind, name: name || '' },
+    attrs: { 'aria-label': typeof label === 'string' && label ? label : null },
   });
 
   const isOn = (v) => (multiple ? current.has(v) : current === v);
@@ -253,8 +300,9 @@ function choiceGroup({ kind, name, value, options, onChange, multiple = false, c
 
   options.forEach((o, i) => {
     const v = String(o.value);
-    const ic = o.icon ? (ICON_NAMES.includes(o.icon) ? icon(o.icon, { size: 16 }) : h('span.opt-emoji', o.icon)) : null;
-    const dot = o.color ? h('span.chip-dot', { style: { background: o.color } }) : null;
+    const okIcon = typeof o.icon === 'string' || typeof o.icon === 'number';
+    const ic = okIcon && o.icon !== '' ? (ICON_NAMES.includes(String(o.icon)) ? icon(String(o.icon), { size: 16 }) : h('span.opt-emoji', { attrs: { 'aria-hidden': 'true' } }, String(o.icon))) : null;
+    const dot = typeof o.color === 'string' && o.color ? h('span.chip-dot', { style: { background: o.color } }) : null;
     const el = h('button', {
       type: 'button', role: multiple ? 'checkbox' : 'radio', class: `${kind}-item`, dataset: { value: v },
       onClick: () => choose(v),
@@ -274,7 +322,7 @@ function choiceGroup({ kind, name, value, options, onChange, multiple = false, c
         next.el.focus();
         choose(next.v);
       },
-    }, dot, ic, h('span.item-label', o.label));
+    }, dot, ic, h('span.item-label', null, o.label));
     items.push({ v, el });
     root.appendChild(el);
   });
@@ -285,19 +333,20 @@ function choiceGroup({ kind, name, value, options, onChange, multiple = false, c
     set: (v) => { current = multiple ? new Set((v || []).map(String)) : (v === null || v === undefined ? '' : String(v)); paint(); },
     enumerable: true,
   });
-  root.focusEl = items[0] ? items[0].el : null;
+  // The option that takes focus: the chosen one (radio groups have a single tab stop), else the first.
+  Object.defineProperty(root, 'focusEl', { get: () => { const on = items.find((it) => isOn(it.v)); return (on || items[0] || { el: null }).el; } });
   return root;
 }
 
-/** segmented({ name, value, options: [{ value, label, icon? }], onChange }) -> radio group (read with .value) */
-export function segmented({ name, value, options = [], onChange, cls } = {}) {
+/** segmented({ name, value, options: [{ value, label, icon? }], onChange, label }) -> radio group (read with .value). label names it when no field() label does. */
+export function segmented({ name, value, options = [], onChange, cls, label } = {}) {
   const val = value === undefined && options.length ? options[0].value : value;
-  return choiceGroup({ kind: 'segmented', name, value: val, options, onChange, cls });
+  return choiceGroup({ kind: 'segmented', name, value: val, options, onChange, cls, label });
 }
 
-/** chips({ name, value, options: [{ value, label, icon?, color? }], onChange, multiple }) */
-export function chips({ name, value, options = [], onChange, multiple = false, cls } = {}) {
-  return choiceGroup({ kind: 'chips', name, value, options, onChange, multiple, cls });
+/** chips({ name, value, options: [{ value, label, icon?, color? }], onChange, multiple, label }) */
+export function chips({ name, value, options = [], onChange, multiple = false, cls, label } = {}) {
+  return choiceGroup({ kind: 'chips', name, value, options, onChange, multiple, cls, label });
 }
 
 /** readForm(formEl) -> { name: value } */
@@ -327,10 +376,10 @@ export function setErrors(root, errors = {}) {
     const key = f.dataset.field;
     const msg = key && errors[key];
     const errEl = f.querySelector('.field-error');
-    const ctl = f.querySelector('input, select, textarea, [data-control] button');
+    const ctl = f.querySelector('input, select, textarea') || f.querySelector('[data-control] [aria-checked="true"]') || f.querySelector('[data-control] button');
     if (errEl) { errEl.textContent = msg || ''; errEl.hidden = !msg; }
     f.classList.toggle('has-error', !!msg);
-    f.querySelectorAll('input, select, textarea').forEach((c) => { if (msg) c.setAttribute('aria-invalid', 'true'); else c.removeAttribute('aria-invalid'); });
+    f.querySelectorAll('input, select, textarea, :scope > [role="radiogroup"], :scope > [role="group"]').forEach((c) => { if (msg) c.setAttribute('aria-invalid', 'true'); else c.removeAttribute('aria-invalid'); });
     if (msg && !firstFocus && ctl) firstFocus = ctl;
   });
   if (firstFocus) firstFocus.focus({ preventScroll: false });

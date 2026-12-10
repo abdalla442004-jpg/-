@@ -48,11 +48,17 @@ export function moneyPlain(minor, opts = {}) { return money(minor, { ...opts, cu
 export function num(n, decimals = 2) {
   return formatNumber(n, { digits: options.digits, decimals });
 }
-/** pct(12.5) -> "12.5%" ; pct(-3) -> "-3%" (LTR-isolated number) */
+/**
+ * pct(12.5) -> "12.5%" ; pct(-3) -> "-3%" (the number in an LTR isolate).
+ * Latin digits: the sign is inside the isolate, so Arabic text shows "12.5%" (the way Western digits read in Arabic text;
+ * a sign outside the isolate landed on the left: "%12.5", "%-3"). Arabic-Indic digits: the Arabic percent sign follows
+ * the isolate and lands on its left ("٪١٢٫٥"), the usual order with these digits.
+ */
 export function pct(n, decimals = 1) {
   const v = Number(n) || 0;
   const body = formatNumber(Math.abs(v), { digits: options.digits, decimals });
-  return `⁦${v < 0 ? '-' : ''}${body}⁩%`;
+  const sign = v < 0 ? '-' : '';
+  return options.digits === 'arab' ? `⁦${sign}${body}⁩٪` : `⁦${sign}${body}%⁩`;
 }
 export function date(iso, style = 'long') { return formatDate(iso, { style, digits: options.digits }); }
 export function dateShort(iso) { return date(iso, 'short'); }
