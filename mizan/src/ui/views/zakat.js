@@ -13,7 +13,8 @@ import { undoAction } from '../components/toast.js';
 import { sourceLinks } from '../components/sourceLinks.js';
 import { money, pct, date as fmtDate, hijri, currencyName, num, digitize } from '../format.js';
 import {
-  SHARIA_DISCLAIMER, ZAKAT_RATE_GREGORIAN, ZAKAT_RATE_HIJRI, NISAB_GOLD_GRAMS, NISAB_SILVER_GRAMS, ZAKAT_JEWELRY_OPTIONS,
+  SHARIA_DISCLAIMER, ZAKAT_RATE_GREGORIAN, ZAKAT_RATE_HIJRI, NISAB_GOLD_GRAMS, NISAB_GOLD_KARAT_OPTIONS, NISAB_SILVER_GRAMS,
+  ZAKAT_JEWELRY_OPTIONS,
 } from '../../core/constants.js';
 import { isCurrencyCode } from '../../core/currencies.js';
 import { sourcesFor, sourceIdsForClaims } from '../../core/sources.js';
@@ -40,14 +41,30 @@ const STATUS = {
   due: { label: 'حان موعد الزكاة', tone: 'success' },
 };
 /**
- * How the zakat is computed, one line each. Built at render time: the digits follow the setting, the jewelry line
- * names the user's choice, and the line on shares carries its sources (the outside bodies it names, src/core/sources.js).
+ * The nisab basis as the screen names it, from nisabInfo (the same words wherever the nisab is named): «النصاب: قيمة
+ * 85 جرام ذهب عيار 21» and, with karat 21, that it is Dar al-Ifta's figure with its sources beside it (fatwas 8087 and
+ * 8848, ZAKAT_NISAB_CLAIMS); karat 24 and silver are the user's choice and name no one (SPEC §11, §15.0).
  */
-function methodLines(settings) {
+function nisabLine(n) {
+  const sources = n.sourceIds.length ? sourceLinks(sourcesFor(n.sourceIds), { compact: true }) : null;
+  return h('p.zk-nisab-line', { dataset: { karat: n.karat ? String(n.karat) : '' } },
+    h('span', `النصاب: ${n.label}${n.karat === 21 ? '، وده رقم دار الإفتاء المصرية' : '، حسب اختيارك في الإعدادات'}.`), sources);
+}
+
+/**
+ * How the zakat is computed, one line each. Built at render time: the digits follow the setting, the nisab and
+ * jewelry lines name the user's choices, and the lines on the nisab and on shares carry their sources (the outside
+ * bodies they name, src/core/sources.js).
+ */
+function methodLines(settings, nisab) {
   const jewelry = ZAKAT_JEWELRY_OPTIONS[settings.zakatJewelry] || ZAKAT_JEWELRY_OPTIONS.exempt;
   const shareSources = sourceLinks(sourcesFor(sourceIdsForClaims(ZAKAT_SHARES_CLAIMS)), { compact: true });
+  // the basis in force (nisabInfo), then the choices: 85 g of 21K is Dar al-Ifta's figure, so its sources are linked
+  // on this line whatever the setting; 85 g of pure gold (24K) is the other known figure, named for no one
+  const nisabSources = sourceLinks(sourcesFor(NISAB_GOLD_KARAT_OPTIONS[21].sourceIds), { compact: true });
+  const choices = digitize(`والاختيارات في الإعدادات: قيمة ${NISAB_GOLD_GRAMS} جرام ذهب عيار 21 (رقم دار الإفتاء المصرية، وده افتراض ميزان)، أو ${NISAB_GOLD_GRAMS} جرام ذهب عيار 24 (ذهب خالص)، أو ${NISAB_SILVER_GRAMS} جرام فضة.`);
   return [
-    digitize(`النصاب: ${NISAB_GOLD_GRAMS} جرام ذهب عيار 24 أو ${NISAB_SILVER_GRAMS} جرام فضة، حسب اختيارك في الإعدادات. بنحسبه من سعر الجرام اللي سجلته.`),
+    [h('span', `النصاب دلوقتي: ${nisab.label}. ${choices} بنحسبه من سعر الجرام اللي سجلته، من غير مصنعية.`), nisabSources],
     `المقدار: ${pct(ZAKAT_RATE_HIJRI, 1)} عن السنة الهجرية، و${pct(ZAKAT_RATE_GREGORIAN, 3)} لو بتحسب بالسنة الميلادية.`,
     'الحول: سنة كاملة من يوم ما أموالك تبلغ النصاب. الزكاة بتتحسب على أموالك في يوم تمام الحول.',
     'بتدخل في الوعاء: كل النقدية في الحسابات، والاستثمارات بقيمتها السوقية مضروبة في نسبة الزكاة، والديون المرجو سدادها لك.',
@@ -144,19 +161,24 @@ function nisabCard(ctx, z) {
   const s = ctx.state.settings;
   const mcur = isCurrencyCode(s.metalPricesCurrency) ? s.metalPricesCurrency : 'EGP';
   const base = baseCurrency(s);
+  const silver = n.basis === 'silver';
+  // with karat 21 a 24K price also serves (nisabInfo prices the 21K gram from it): the alert says so
+  const or24 = n.karat === 21 ? digitize(' (أو سعر عيار 24 ونحسب منه سعر عيار 21)') : '';
   return card({
-    title: 'النصاب', icon: 'scale', cls: 'zk-card',
-    subtitle: n.basis === 'silver' ? 'محسوب على الفضة' : 'محسوب على الذهب عيار 24',
+    title: 'النصاب', icon: 'scale', cls: 'zk-card zk-nisab',
+    subtitle: silver ? 'محسوب على الفضة' : digitize(`محسوب على الذهب عيار ${n.karat}`),
     actions: button('أسعار الذهب والفضة', { variant: 'soft', size: 'sm', onClick: () => openMetalPricesForm(ctx) }),
     children: h('div.stack',
+      nisabLine(n),
       n.missingPrice
-        ? alertBox({ tone: 'warning', title: 'سعر الجرام مش مسجل', message: 'من غير سعر الجرام مش هنعرف النصاب ولا الزكاة المستحقة.', action: { label: 'سجّل السعر', onClick: () => openMetalPricesForm(ctx, { date: z.valuationDate }) } })
+        ? alertBox({ tone: 'warning', title: 'سعر الجرام مش مسجل', message: `سجّل ${n.priceName}${or24}: من غير سعر الجرام مش هنعرف النصاب ولا الزكاة المستحقة.`, action: { label: 'سجّل السعر', onClick: () => openMetalPricesForm(ctx, { date: z.valuationDate }) } })
         : null,
       h('div.kv-list',
-        kv('الأساس', n.basis === 'silver' ? 'الفضة' : 'الذهب'),
+        kv('الأساس', silver ? 'الفضة' : digitize(`الذهب عيار ${n.karat}`)),
         kv('الوزن', `${num(n.grams, 0)} جرام`),
         kv('سعر الجرام', n.missingPrice ? '—' : amountText(n.pricePerGram, { currency: mcur, tone: 'neutral' })),
         kv('قيمة النصاب', n.missingPrice ? '—' : amountText(n.value, { currency: base, tone: 'neutral' }))),
+      n.fromGold24 ? h('p.small.muted.zk-nisab-from24', digitize('سعر عيار 21 مش متسجل، فحسبناه من سعر عيار 24. سجّل سعر جرام عيار 21 من غير مصنعية عشان النصاب يبقى بسعر السوق.')) : null,
       mcur !== base && !n.missingPrice ? h('p.small.muted', `سعر الجرام بـ${currencyName(mcur)} وبيتحوّل لـ${currencyName(base)} بسعر الصرف.`) : null),
   });
 }
@@ -354,12 +376,12 @@ function fitrNote() {
   });
 }
 
-function methodologyCard(ctx) {
+function methodologyCard(ctx, z) {
   return details({
     summary: 'إزاي بنحسب الزكاة؟',
     cls: 'zk-method',
     children: h('div.stack',
-      h('ul.zk-method-list', methodLines(ctx.state.settings).map((t) => h('li', t))),
+      h('ul.zk-method-list', methodLines(ctx.state.settings, z.nisab).map((t) => h('li', t))),
       h('p.small.muted', SHARIA_DISCLAIMER),
       h('div', button('اقرأ الدليل الكامل', { variant: 'ghost', size: 'sm', icon: 'book', onClick: () => ctx.navigate('learn') }))),
   });
@@ -484,6 +506,6 @@ export const view = {
       breakdownCard(ctx, z),
       recordsCard(ctx, z),
       purificationCard(ctx, pur),
-      methodologyCard(ctx));
+      methodologyCard(ctx, z));
   },
 };

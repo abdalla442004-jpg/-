@@ -524,7 +524,8 @@ function zakatCard(ctx) {
       body.push(h('div.dashboard-zakat-due', h('span.muted.small', 'زكاة الحول الحالي (اتقفل ولسه ما اتدفعتش كلها)'),
         amountText(owed.current.remaining, { tone: 'neutral' })));
     } else if (z.nisab.missingPrice) {
-      body.push(alertBox({ tone: 'info', message: 'سعر المعادن مش مسجّل، فالنصاب مش متحسب.', action: { label: 'سجّل الأسعار', onClick: () => openMetalPricesForm(ctx) } }));
+      // the price the nisab is valued from, as nisabInfo names it («سعر جرام الذهب عيار 21» by default)
+      body.push(alertBox({ tone: 'info', message: `${z.nisab.priceName} مش مسجّل، فالنصاب مش متحسب.`, action: { label: 'سجّل الأسعار', onClick: () => openMetalPricesForm(ctx) } }));
     } else if (!z.aboveNisab && safe(z.remainingCurrent) === 0) {
       body.push(h('p.muted', owed.overdue.length ? 'مالك دلوقتي تحت النصاب، فمفيش زكاة على الحول الحالي.' : 'مالك لسه تحت النصاب، فمفيش زكاة واجبة دلوقتي.'));
     } else {

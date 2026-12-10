@@ -549,14 +549,18 @@ test('zakat closeHawl with buildZakatRecord: no metal price refused, below the n
   const s0 = run(f.state, { type: 'settings/update', patch: { hawlStartDate: '2025-12-01' } });
   const close = (s) => run(s, { type: 'zakat/closeHawl', record: buildZakatRecord(s, '2026-12-09', env()) });
   assert.throws(() => close(s0), (e) => e instanceof ValidationError && e.field === 'nisab' && e.message === MSG_NISAB);
-  // gold nisab 85 g x 4,000 EGP = 340,000 EGP: 6,000 EGP is below it
+  // gold nisab, 85 g of 21K by default: only a 24K price is saved, so the 21K gram is 4,000 x 21 / 24 = 3,500 EGP and
+  // the nisab 85 x 3,500 = 297,500 EGP: 6,000 EGP is below it
   const gold = run(s0, { type: 'settings/update', patch: { nisabBasis: 'gold', metalPrices: { gold24: egp(4000) } } });
   const lapsed = close(gold);
   const rec = lapsed.zakatRecords[0];
-  assert.equal(rec.nisab, 85 * egp(4000));
+  assert.equal(rec.nisab, 85 * egp(3500));
   assert.ok(rec.net < rec.nisab);
   assert.equal(rec.due, 0);
   assert.equal(lapsed.settings.hawlStartDate, null);
+  // 85 g of 24K gold on request: 85 x 4,000 = 340,000 EGP
+  const gold24 = run(gold, { type: 'settings/update', patch: { nisabGoldKarat: 24 } });
+  assert.equal(close(gold24).zakatRecords[0].nisab, 85 * egp(4000));
   // silver nisab 595 g x 5 EGP = 2,975 EGP: 6,000 EGP reaches it, the next hawl starts at this hawl's end
   const silver = run(s0, { type: 'settings/update', patch: { nisabBasis: 'silver', metalPrices: { silver: egp(5) } } });
   const rolled = close(silver);
@@ -1051,7 +1055,9 @@ test('settings/update: a new metalPricesCurrency converts the saved metal prices
   assert.deepEqual(Object.keys(s.settings.metalPrices), ['gold24', 'gold21', 'gold18', 'silver']);
   assert.equal(s.settings.metalPricesUpdatedAt, '2026-12-01'); // converting is not a new price
   assert.equal(nisab(s), nisab(state)); // before the fix the EGP numbers were re-read as riyals: 14.33 times the nisab
-  assert.equal(nisabInfo({ ...s.settings, nisabBasis: 'gold' }, '2026-12-09').value, 85 * egp(6600));
+  // the gold nisab too: 85 g of 21K by default (the 21K price), 85 g of 24K on request
+  assert.equal(nisabInfo({ ...s.settings, nisabBasis: 'gold' }, '2026-12-09').value, 85 * egp(5775));
+  assert.equal(nisabInfo({ ...s.settings, nisabBasis: 'gold', nisabGoldKarat: 24 }, '2026-12-09').value, 85 * egp(6600));
   assert.deepEqual(state.settings.metalPrices, { gold24: egp(6600), gold21: egp(5775), gold18: 0, silver: egp(80) }); // input untouched
   // a price sent with the new currency is taken as typed (already in that currency) and stamps the date
   const typed = run(state, { type: 'settings/update', patch: { metalPricesCurrency: 'SAR', metalPrices: { gold24: sar(470) } } });

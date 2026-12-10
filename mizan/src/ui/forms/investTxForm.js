@@ -16,6 +16,7 @@ import { roundMinor, percentOf } from '../../core/money.js';
 import { diffDays, isValidISO } from '../../core/dates.js';
 import { getDerived } from '../../domain/derive.js';
 import { holdingPositions } from '../../domain/ledger.js';
+import { nisabInfo } from '../../domain/zakat.js';
 import { openAccountForm } from './accountForm.js';
 
 const STALE_METAL_DAYS = 7;
@@ -408,9 +409,13 @@ const METALS = [
   { key: 'silver', label: 'الفضة (نقية)' },
 ];
 
-/** The metal prices a zakat valued on `day` uses: the nisab basis (`basis`) and those of the investments held then. */
-function metalsInUse(state, day) {
-  const basis = state.settings?.nisabBasis === 'silver' ? 'silver' : 'gold24';
+/**
+ * The metal prices a zakat valued on `day` uses: the one the nisab is valued from (`basis`: nisabInfo's priceKey with
+ * `prices`, the saved prices with those typed over them: with karat 21 and no 21K price, the 24K one) and those of the
+ * investments held then.
+ */
+function metalsInUse(state, day, prices) {
+  const basis = nisabInfo({ ...state.settings, metalPrices: prices }).priceKey;
   const inUse = new Set([basis]);
   const positions = holdingPositions(state, day);
   for (const holding of state.holdings || []) {
@@ -485,6 +490,15 @@ export function openMetalPricesForm(ctx, { date } = {}) {
   const fillBox = h('div.inv-fill-box', { hidden: true },
     h('p.field-hint', digitize('سعر عيار 21 = سعر 24 × 21 ÷ 24، وعيار 18 = سعر 24 × 18 ÷ 24. تقدر تعدّلهم بعدها لو سعر السوق مختلف.')), fillBtn);
 
+  // the gold price the nisab is valued from (nisabInfo: settings.nisabGoldKarat) says so, and that it is the gram price
+  // without workmanship (fatwa 8087 values the nisab in unworked gold); with karat 21 the 24K price serves when the 21K
+  // one is empty. The silver basis has its own hint on the silver field.
+  const karat = nisabInfo(settings).karat;
+  const nisabHint = (key) => {
+    if (key === `gold${karat}`) return digitize(`النصاب (${NISAB_GOLD_GRAMS} جرام عيار ${karat}) بيتحسب من السعر ده. اكتب سعر الجرام من غير مصنعية.`);
+    if (key === 'gold24' && karat === 21) return digitize('لو سعر عيار 21 فاضي، النصاب بيتحسب من السعر ده × 21 ÷ 24.');
+    return undefined;
+  };
   const age = isValidISO(updated) ? diffDays(updated, ctx.today) : null;
   const status = alertBox({
     tone: age === null ? 'warning' : age > STALE_METAL_DAYS ? 'warning' : 'info',
@@ -526,9 +540,9 @@ export function openMetalPricesForm(ctx, { date } = {}) {
     dayNote,
     field({ label: 'عملة الأسعار', control: curSel, name: 'currency', hint: 'سعر الجرام بالعملة دي. الاستثمارات بعملة تانية بتتحول بسعر الصرف.' }),
     currencyNote,
-    field({ label: digitize('عيار 24 (للجرام)'), control: ctls.gold24, name: 'gold24', hint: digitize(`ده الأساس: النصاب (${NISAB_GOLD_GRAMS} جرام) بيتحسب منه لو اخترت الذهب.`) }),
+    field({ label: digitize('عيار 24 (للجرام)'), control: ctls.gold24, name: 'gold24', hint: nisabHint('gold24') }),
     fillBox,
-    field({ label: digitize('عيار 21 (للجرام)'), control: ctls.gold21, name: 'gold21' }),
+    field({ label: digitize('عيار 21 (للجرام)'), control: ctls.gold21, name: 'gold21', hint: nisabHint('gold21') }),
     field({ label: digitize('عيار 18 (للجرام)'), control: ctls.gold18, name: 'gold18' }),
     field({ label: 'الفضة (للجرام)', control: ctls.silver, name: 'silver', hint: digitize(`لو بتحسب النصاب بالفضة (${NISAB_SILVER_GRAMS} جرام) اكتب سعر الجرام النقي.`) }));
 
@@ -571,7 +585,7 @@ export function openMetalPricesForm(ctx, { date } = {}) {
     if (blank && Object.keys(patchPrices).length) {
       // a saved price left empty keeps its number but would be dated that day (one date for every price): refused for
       // the prices the nisab or a held investment is valued at, whose zakat would use another day's price unwarned
-      const { basis, inUse } = metalsInUse(ctx.store.getState(), pricesDay);
+      const { basis, inUse } = metalsInUse(ctx.store.getState(), pricesDay, { ...prices, ...patchPrices });
       for (const m of METALS) {
         if (inUse.has(m.key) && savedValue(m.key) && !(patchPrices[m.key] > 0)) {
           errs[m.key] = m.key === basis

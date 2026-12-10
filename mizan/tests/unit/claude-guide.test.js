@@ -62,6 +62,9 @@ test('claude guide: no rule forbids what an example does (deleting a transaction
 test('claude guide: the zakat summary fields include the per-currency ones', () => {
   const summary = section('## 2. Read the summary first');
   for (const key of Object.keys(zakatByCurrency({}))) assert.ok(summary.includes(key), `zakat.${key}`);
+  // the nisab, its basis and the gold karat (settings.nisabGoldKarat) that summary.js writes
+  for (const key of ['nisab', 'nisabBasis', 'nisabGoldKarat']) assert.ok(summary.includes(key), `zakat.${key}`);
+  assert.match(summary, /`nisabGoldKarat` \(21 or\s+24\) is the karat of the 85 grams of gold the nisab is worth/);
   assert.match(summary, new RegExp(`at most ${ZAKAT_RECORDS_MAX}`));
   assert.match(summary, /remaining \+ unpaidRecordsTotal/);
 });

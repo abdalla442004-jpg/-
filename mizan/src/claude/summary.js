@@ -241,6 +241,7 @@ export function buildClaudeSummary(state, d, today) {
     due: int(z.due), remaining: int(z.remainingCurrent), paid: int(z.paidCurrent),
     hawlEnd: (z.hawl && z.hawl.dueDate) || null, hawlEndHijri: (z.hawl && z.hawl.dueDateHijri) || null,
     nisab: int(z.nisab && z.nisab.value), nisabBasis: (z.nisab && z.nisab.basis) || null,
+    nisabGoldKarat: (z.nisab && z.nisab.karat) || null, // 21 | 24 on the gold basis (85 g of that karat), null on silver
     ...safe(() => zakatByCurrency(z), {}),
   };
   const pu = safe(() => derived.purification, null) || {};

@@ -333,7 +333,7 @@ export function assistantTools({ getState, getDerived, today, onDraft } = {}) {
     },
     {
       name: 'getZakatDetails',
-      description: 'Zakat position: nisab, hawl dates, the current hawl\'s amount due, paid and remaining in the base currency (minor units) and per currency it is owed in (dueByCurrency, currentByCurrency: native minor units of each currency, remainingBase in the base currency; a riyal balance owes riyals), saved hawls with zakat still owed (unpaidRecords, unpaidRecordsTotal), the zakatable items (value in the item\'s own currency, valueBase and zakatable in the base currency) and the warnings. jewelry gives the user\'s personal-jewelry setting and the two views: each note names who holds its view as the source listed in sources does (give its url when you name it).',
+      description: 'Zakat position: nisab, hawl dates, the current hawl\'s amount due, paid and remaining in the base currency (minor units) and per currency it is owed in (dueByCurrency, currentByCurrency: native minor units of each currency, remainingBase in the base currency; a riyal balance owes riyals), saved hawls with zakat still owed (unpaidRecords, unpaidRecordsTotal), the zakatable items (value in the item\'s own currency, valueBase and zakatable in the base currency) and the warnings. nisab gives its value, the basis (gold or silver), the gold karat (21 or 24: 85 g of that karat; null on silver), fromGold24 (the 21K gram price was worked out from the 24K price x 21 / 24) and sourceIds (the sources behind the 21K figure, listed in sources). jewelry gives the user\'s personal-jewelry setting and the two views: each note names who holds its view as the source listed in sources does (give its url when you name it).',
       inputSchema: { type: 'object', properties: {} },
       execute() {
         const z = derived().zakat || {};
@@ -344,7 +344,12 @@ export function assistantTools({ getState, getDerived, today, onDraft } = {}) {
           views: Object.entries(ZAKAT_JEWELRY_OPTIONS).map(([key, o]) => ({ key, label: o.label, note: o.note, sourceIds: [...o.sourceIds] })),
         };
         return fitResult({
-          currency: base(), aboveNisab: !!z.aboveNisab, nisab: z.nisab ? { value: int(z.nisab.value), basis: z.nisab.basis, grams: z.nisab.grams } : null,
+          currency: base(), aboveNisab: !!z.aboveNisab,
+          // the gold nisab's karat and the sources behind the 21K figure (ZAKAT_NISAB_CLAIMS; none for 24K or silver)
+          nisab: z.nisab ? {
+            value: int(z.nisab.value), basis: z.nisab.basis, karat: z.nisab.karat ?? null, grams: z.nisab.grams,
+            fromGold24: !!z.nisab.fromGold24, sourceIds: [...(z.nisab.sourceIds || [])],
+          } : null,
           ratePct: z.rate, due: int(z.due), paid: int(z.paidCurrent), remaining: int(z.remainingCurrent),
           ...zakatByCurrency(z),
           hawl: z.hawl ? { status: z.hawl.status, start: z.hawl.startDate, end: z.hawl.dueDate, daysLeft: z.hawl.daysLeft, endHijri: String(z.hawl.dueDateHijri || '').replace(BIDI, '') } : null,
@@ -356,7 +361,7 @@ export function assistantTools({ getState, getDerived, today, onDraft } = {}) {
           // long enough for the running-hawl below-nisab message, which ends with the view Mizan applies
           warnings: (z.warnings || []).slice(0, 5).map((w) => String(w.message || w).slice(0, 450)),
           jewelry,
-          sources: sourcesFor(sourceIdsForClaims(ZAKAT_JEWELRY_CLAIMS)).map(sourceRow),
+          sources: sourcesFor([...((z.nisab && z.nisab.sourceIds) || []), ...sourceIdsForClaims(ZAKAT_JEWELRY_CLAIMS)]).map(sourceRow),
         });
       },
     },

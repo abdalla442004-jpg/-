@@ -36,7 +36,7 @@ so it can be a minute behind; check `updatedAt` and `today`. All amounts are int
   budgets:   { currency, total: { budget, spent, remaining }, items: [{ id, name, budget, spent, remaining, status }] },
   liquidity: { currency, available, target, idle, deficit, lostMonthlyProfitIfIdle,
                emergency: { current, target, coverageMonths, targetMonths } },
-  zakat:     { currency, status, aboveNisab, due, remaining, paid, hawlEnd, hawlEndHijri, nisab, nisabBasis,
+  zakat:     { currency, status, aboveNisab, due, remaining, paid, hawlEnd, hawlEndHijri, nisab, nisabBasis, nisabGoldKarat,
                dueByCurrency: { [code]: amount }, currentByCurrency: { [code]: { due, paid, remaining, remainingBase } },
                unpaidRecordsTotal, unpaidRecords: [{ hawlEnd, currency, due, paid, remaining, remainingBase, byCurrency }] },
   purification: { currency, remaining },
@@ -61,6 +61,9 @@ Meaning of the fields you will use most:
   then 0 and `currentByCurrency` empty, and what is still owed is in `unpaidRecords` (saved hawls not fully paid, newest
   first, at most 3; `due`, `paid` and `remaining` in the record's `currency`, `byCurrency` per currency) and
   `unpaidRecordsTotal` (base currency). All the zakat still owed is `remaining + unpaidRecordsTotal`.
+- `zakat.nisab` is the nisab in the base currency. `nisabBasis` is `gold` or `silver`; on gold, `nisabGoldKarat` (21 or
+  24) is the karat of the 85 grams of gold the nisab is worth, as the user set it (21 unless they changed it). It is
+  null on silver.
 - `goals[].status`: `on_track`, `behind`, `overdue`, `done`, `no_date`.
 - Use the ids from this document (`accounts[].id`, `categories[].id`, `holdings[].id`, `debts[].id`, `goals[].id`) for
   every request. Never guess or invent an id.

@@ -9,12 +9,13 @@ import {
   nisabInfo, zakatRate, hawlInfo, computeZakat, buildZakatRecord, zakatPaidFor, suggestHawlStart, ZAKAT_SHARES_CLAIMS,
   ZAKAT_TRADE_GOODS_CLAIMS,
 } from '../../src/domain/zakat.js';
-import { ZAKAT_JEWELRY_OPTIONS, ZAKAT_JEWELRY_CLAIMS } from '../../src/core/constants.js';
+import { ZAKAT_JEWELRY_OPTIONS, ZAKAT_JEWELRY_CLAIMS, ZAKAT_NISAB_CLAIMS } from '../../src/core/constants.js';
 import { claimById, sourceById, sourceIdsForClaims } from '../../src/core/sources.js';
 
-// 24K gold at 6,000 EGP/g -> nisab = 85 g = 510,000 EGP
+// 21K gold at 5,250 EGP/g -> nisab = 85 g of 21K (the default karat) = 446,250 EGP; 85 g of 24K at 6,000 = 510,000 EGP
 const PRICES = { gold24: egp(6000), gold21: egp(5250), gold18: egp(4500), silver: egp(75) };
-const NISAB = egp(510000);
+const NISAB = 85 * PRICES.gold21;
+const NISAB_24 = 85 * PRICES.gold24;
 
 /** Prices fresh, hawl started 2026-01-01 (Hijri) -> due 2026-12-21. */
 function zf(settings = {}, today = '2026-12-09') {
@@ -49,17 +50,30 @@ function deepFreeze(o) {
 // nisab, rate, hawl
 // ---------------------------------------------------------------------------
 
-test('nisabInfo: 85 g of 24K gold by default, 595 g of silver on request', () => {
+test('nisabInfo: 85 g of 21K gold by default, 85 g of 24K or 595 g of silver on request', () => {
+  assert.equal(NISAB, egp(446250));
   assert.deepEqual(nisabInfo({ metalPrices: PRICES }), {
-    basis: 'gold', grams: 85, pricePerGram: egp(6000), value: NISAB, missingPrice: false,
-    currency: 'EGP', priceCurrency: 'EGP', pricePerGramBase: egp(6000),
+    basis: 'gold', karat: 21, metal: 'gold21', priceKey: 'gold21', fromGold24: false, grams: 85, pricePerGram: egp(5250),
+    value: NISAB, missingPrice: false, currency: 'EGP', priceCurrency: 'EGP', pricePerGramBase: egp(5250),
+    label: 'قيمة 85 جرام ذهب عيار 21', priceName: 'سعر جرام الذهب عيار 21',
+    claimIds: [...ZAKAT_NISAB_CLAIMS], sourceIds: ['ifta-fatwa-8087', 'ifta-fatwa-8848'],
   });
-  assert.deepEqual(nisabInfo({ nisabBasis: 'silver', metalPrices: { ...PRICES, silver: egp(75.5) } }), {
-    basis: 'silver', grams: 595, pricePerGram: egp(75.5), value: 595 * 7550, missingPrice: false,
-    currency: 'EGP', priceCurrency: 'EGP', pricePerGramBase: egp(75.5),
+  assert.deepEqual(nisabInfo({ nisabGoldKarat: 24, metalPrices: PRICES }), {
+    basis: 'gold', karat: 24, metal: 'gold24', priceKey: 'gold24', fromGold24: false, grams: 85, pricePerGram: egp(6000),
+    value: NISAB_24, missingPrice: false, currency: 'EGP', priceCurrency: 'EGP', pricePerGramBase: egp(6000),
+    label: 'قيمة 85 جرام ذهب عيار 24 (ذهب خالص)', priceName: 'سعر جرام الذهب عيار 24', claimIds: [], sourceIds: [],
   });
-  // fractional minor price rounds the nisab half away from zero: 85 x 660000.5 = 56100042.5
-  assert.equal(nisabInfo({ metalPrices: { gold24: 660000.5 } }).value, 56100043);
+  // the karat setting does not touch the silver nisab
+  for (const nisabGoldKarat of [21, 24]) {
+    assert.deepEqual(nisabInfo({ nisabBasis: 'silver', nisabGoldKarat, metalPrices: { ...PRICES, silver: egp(75.5) } }), {
+      basis: 'silver', karat: null, metal: 'silver', priceKey: 'silver', fromGold24: false, grams: 595, pricePerGram: egp(75.5),
+      value: 595 * 7550, missingPrice: false, currency: 'EGP', priceCurrency: 'EGP', pricePerGramBase: egp(75.5),
+      label: 'قيمة 595 جرام فضة', priceName: 'سعر جرام الفضة', claimIds: [], sourceIds: [],
+    });
+  }
+  // fractional minor price rounds the nisab half away from zero: 85 x 577500.5 = 49087542.5, 85 x 660000.5 = 56100042.5
+  assert.equal(nisabInfo({ metalPrices: { gold21: 577500.5 } }).value, 49087543);
+  assert.equal(nisabInfo({ nisabGoldKarat: 24, metalPrices: { gold24: 660000.5 } }).value, 56100043);
 });
 
 test('nisabInfo flags a missing price', () => {
@@ -413,7 +427,7 @@ test('computeZakat: nisab boundary (net >= nisab) and rounding of the amount due
   at.account({ type: 'bank', openingBalance: NISAB, openingDate: '2026-01-01' });
   const z = computeZakat(at.state, at.today);
   assert.equal(z.aboveNisab, true);
-  assert.equal(z.due, egp(12750));
+  assert.equal(z.due, egp(11156.25)); // 2.5% of 446,250
 
   const below = zf();
   below.account({ type: 'bank', openingBalance: NISAB - 1, openingDate: '2026-01-01' });
@@ -422,10 +436,10 @@ test('computeZakat: nisab boundary (net >= nisab) and rounding of the amount due
   assert.equal(zb.due, 0);
   assert.ok(codes(zb).includes('below_nisab'));
 
-  // 51,000,020 x 2.5% = 1,275,000.5 -> rounds half away from zero
+  // 44,625,020 x 2.5% = 1,115,625.5 -> rounds half away from zero
   const half = zf();
   half.account({ type: 'bank', openingBalance: NISAB + 20, openingDate: '2026-01-01' });
-  assert.equal(computeZakat(half.state, half.today).due, 1275001);
+  assert.equal(computeZakat(half.state, half.today).due, 1115626);
 
   // partial holdings round too: 333 x 40% = 133.2
   const part = zf();
@@ -464,7 +478,8 @@ test('computeZakat on an empty state', () => {
 });
 
 test('computeZakat: a missing gold price means the nisab cannot be judged', () => {
-  const f = zf({ metalPrices: { gold24: 0, gold21: egp(5250), gold18: 0, silver: 0 } });
+  // neither a 21K nor a 24K price (an 18K price is never used for the nisab)
+  const f = zf({ metalPrices: { gold24: 0, gold21: 0, gold18: egp(4500), silver: 0 } });
   f.account({ type: 'bank', openingBalance: egp(10000000), openingDate: '2026-01-01' });
   const z = computeZakat(f.state, f.today);
   assert.equal(z.nisab.missingPrice, true);
@@ -472,8 +487,13 @@ test('computeZakat: a missing gold price means the nisab cannot be judged', () =
   assert.equal(z.due, 0);
   assert.equal(z.remainingCurrent, 0);
   assert.deepEqual(codes(z), ['missing_price'], 'no below_nisab or stale warning without a price');
-  assert.match(z.warnings[0].message, /^سعر الذهب غير مُدخل: لا يمكن معرفة النصاب/);
-  assert.match(z.warnings[0].message, /عيار 24/);
+  assert.equal(z.warnings[0].message, 'سعر الذهب غير مُدخل: لا يمكن معرفة النصاب (قيمة 85 جرام ذهب عيار 21) ولا حساب الزكاة المستحقة. أدخل من الإعدادات سعر جرام الذهب عيار 21 (أو سعر عيار 24 ليُحسب منه).');
+  // 85 g of 24K needs the 24K price: a 21K price alone does not give it
+  f.state.settings.nisabGoldKarat = 24;
+  f.state.settings.metalPrices.gold21 = egp(5250);
+  const z24 = computeZakat(f.state, f.today);
+  assert.equal(z24.nisab.missingPrice, true);
+  assert.equal(z24.warnings[0].message, 'سعر الذهب غير مُدخل: لا يمكن معرفة النصاب (قيمة 85 جرام ذهب عيار 24 (ذهب خالص)) ولا حساب الزكاة المستحقة. أدخل من الإعدادات سعر جرام الذهب عيار 24.');
 
   f.state.settings.nisabBasis = 'silver';
   f.state.settings.metalPrices.silver = 0;
@@ -963,7 +983,7 @@ test('buildZakatRecord without a hawl, without a price, and below the nisab', ()
 test('suggestHawlStart: earliest snapshot date whose zakatable net reached the nisab', () => {
   const f = zf({ hawlStartDate: null });
   const bank = f.account({ type: 'bank', openingBalance: egp(400000), openingDate: '2026-01-01' });
-  f.tx({ type: 'income', amount: egp(110000), accountId: bank.id, categoryId: 'inc_salary', date: '2026-04-15' }); // = NISAB
+  f.tx({ type: 'income', amount: egp(110000), accountId: bank.id, categoryId: 'inc_salary', date: '2026-04-15' }); // above NISAB
   // the snapshot's stored net worth does not matter: the zakatable net on its date does
   f.state.snapshots = [
     makeSnapshot({ month: '2026-05', date: '2026-05-31', netWorth: egp(600000) }),
@@ -990,8 +1010,8 @@ test('suggestHawlStart: a home and personal jewelry raise net worth, not zakatab
   });
   f.state.snapshots = ['2026-01', '2026-02', '2026-03'].map((m) => makeSnapshot({ month: m, date: `${m}-28`, netWorth: egp(2345000) }));
   assert.equal(suggestHawlStart(f.state, f.today), null);
-  // a debt due within the year counts against the nisab too
-  f.account({ type: 'cash', openingBalance: egp(490000), openingDate: '2026-03-01' });
+  // a debt due within the year counts against the nisab too: 460,000 reaches 446,250, 440,000 does not
+  f.account({ type: 'cash', openingBalance: egp(430000), openingDate: '2026-03-01' });
   assert.equal(suggestHawlStart(f.state, f.today), '2026-03-28');
   f.debt({ direction: 'i_owe', person: 'خالي', openingAmount: egp(20000), date: '2026-01-01' });
   assert.equal(suggestHawlStart(f.state, f.today), null);
@@ -1006,6 +1026,8 @@ test('suggestHawlStart: today when the current zakatable net reaches the nisab, 
   assert.equal(suggestHawlStart(f.state, f.today), null);
   f.tx({ type: 'income', amount: egp(500000), accountId: bank.id, categoryId: 'inc_business', date: '2026-12-01' });
   assert.equal(suggestHawlStart(f.state, f.today), '2026-12-09');
+  f.state.settings.metalPrices.gold21 = 0;
+  assert.equal(suggestHawlStart(f.state, f.today), '2026-12-09', 'the 21K price is worked out from the 24K one');
   f.state.settings.metalPrices.gold24 = 0;
   assert.equal(suggestHawlStart(f.state, f.today), null, 'no price, no suggestion');
 });
@@ -1175,16 +1197,18 @@ test('paidCurrent is in the base currency even when the current hawl was saved i
 });
 
 test('nisab: the metal price converts from metalPricesCurrency into the base currency at the valuation date', () => {
-  const settings = { metalPrices: { gold24: sar(420) }, metalPricesCurrency: 'SAR', fxRates: sarRates() };
-  // 420 riyals x 14.33 = 6,018.60 EGP a gram on the hawl date -> 85 g = 511,581 EGP
+  const settings = { metalPrices: { gold21: sar(420) }, metalPricesCurrency: 'SAR', fxRates: sarRates() };
+  // 21K at 420 riyals x 14.33 = 6,018.60 EGP a gram on the hawl date -> 85 g = 511,581 EGP
   assert.deepEqual(nisabInfo(settings, '2026-12-21'), {
-    basis: 'gold', grams: 85, pricePerGram: sar(420), value: egp(511581), missingPrice: false,
-    currency: 'EGP', priceCurrency: 'SAR', pricePerGramBase: egp(6018.6),
+    basis: 'gold', karat: 21, metal: 'gold21', priceKey: 'gold21', fromGold24: false, grams: 85, pricePerGram: sar(420),
+    value: egp(511581), missingPrice: false, currency: 'EGP', priceCurrency: 'SAR', pricePerGramBase: egp(6018.6),
+    label: 'قيمة 85 جرام ذهب عيار 21', priceName: 'سعر جرام الذهب عيار 21',
+    claimIds: [...ZAKAT_NISAB_CLAIMS], sourceIds: ['ifta-fatwa-8087', 'ifta-fatwa-8848'],
   });
   assert.equal(nisabInfo(settings, '2026-11-15').value, egp(506940), 'x 14.2 in November');
   assert.equal(nisabInfo(settings).value, egp(511581), 'no date: the latest rate');
   // base SAR, prices in EGP: 6,000 / 14.33 = 418.70202373 riyals a gram (6 decimals of a halala kept) -> 35,589.67
-  const inRiyals = nisabInfo({ currency: 'SAR', metalPrices: { gold24: egp(6000) }, fxRates: sarRates() }, '2026-12-21');
+  const inRiyals = nisabInfo({ currency: 'SAR', metalPrices: { gold21: egp(6000) }, fxRates: sarRates() }, '2026-12-21');
   assert.equal(inRiyals.currency, 'SAR');
   assert.equal(inRiyals.priceCurrency, 'EGP');
   assert.equal(inRiyals.pricePerGram, egp(6000));
@@ -1209,13 +1233,14 @@ test('base SAR: EGP money is converted into riyals at the hawl date and the reco
   assert.deepEqual(pick(byId(z, bank.id)), [egp(143300), 'EGP', sar(10000), sar(10000)]);
   assert.equal(z.totals.net, sar(40000));
   assert.equal(z.nisab.currency, 'SAR');
-  assert.equal(z.nisab.value, 3558967, 'the EGP gold price in riyals: 35,589.67');
+  // the EGP 21K price in riyals: 5,250 / 14.33 = 366.36427076 riyals a gram -> 85 g = 31,140.96
+  assert.equal(z.nisab.value, 3114096, 'the EGP gold price in riyals: 31,140.96');
   assert.equal(z.due, sar(1000));
   // the UI passes no currency in env: the record still takes the base currency
   const rec = buildZakatRecord(f.state, f.today, { uid: f.uid, now: '2026-12-09T10:00:00.000Z', today: f.today });
   assert.equal(rec.currency, 'SAR');
   assert.equal(rec.due, sar(1000));
-  assert.equal(rec.nisab, 3558967);
+  assert.equal(rec.nisab, 3114096);
 });
 
 test('purification money is deducted per currency it is owed in, at the valuation date rate', () => {
@@ -1264,8 +1289,8 @@ test('riyal wealth valued without a saved rate is flagged', () => {
 });
 
 test('suggestHawlStart compares each snapshot date with the nisab at that date\'s rate', () => {
-  // metal prices in riyals: 85 g x 420 riyals = 35,700 riyals = 499,800 EGP at 14 (Oct), 506,940 at 14.2 (Nov)
-  const f = zf({ metalPricesCurrency: 'SAR', metalPrices: { gold24: sar(420) }, fxRates: sarRates(), hawlStartDate: null });
+  // metal prices in riyals: 85 g of 21K x 420 riyals = 35,700 riyals = 499,800 EGP at 14 (Oct), 506,940 at 14.2 (Nov)
+  const f = zf({ metalPricesCurrency: 'SAR', metalPrices: { gold21: sar(420) }, fxRates: sarRates(), hawlStartDate: null });
   f.account({ type: 'bank', openingBalance: egp(503000), openingDate: '2025-01-01' });
   f.state.snapshots.push(makeSnapshot({ month: '2026-11', date: '2026-11-05' }), makeSnapshot({ month: '2026-10', date: '2026-10-05' }));
   assert.equal(suggestHawlStart(f.state, f.today), '2026-10-05', '503,000 >= 499,800 on 5 Oct');

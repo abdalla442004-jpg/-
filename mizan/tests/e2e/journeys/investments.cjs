@@ -4,10 +4,15 @@
 // without a metal price and below the nisab, the prices' date and currency, the prices of the day the hawl completed
 // (every price that day's zakat uses typed), a sale from the advice plan (what is held, named as on the holding
 // sheet), the drift card, the Sharia copy (each view on shares' zakat with its condition, the nisab line, the
-// disclaimer, the silver nisab note, the zakat al-fitr note in Ramadan), the expected returns every screen shows (foreign
-// currency fixed at 0), and the same screens in fake-Claude mode.
+// disclaimer, the silver nisab note, the zakat al-fitr note in Ramadan), the nisab basis line for each gold karat (21 by
+// default, with Dar al-Ifta's fatwas linked; 24; silver; 21 priced from 24), the expected returns every screen shows
+// (foreign currency fixed at 0), and the same screens in fake-Claude mode.
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 
+const ROOT = path.resolve(__dirname, '../../..');
+/** ESM modules of the repo (read only): the verified sources registry. */
+const esm = (rel) => import(pathToFileURL(path.join(ROOT, rel)).href);
 const SAR_NOTE = '// needs SPEC 13 domain';
 
 async function sarSupported(h) {
@@ -218,20 +223,23 @@ async function core({ page, h, assert }) {
   assert.equal(await dayForm.locator('[data-name="gold24"] input').getAttribute('placeholder'), '6600');
   await h.submit();
   await h.expectText('اكتب سعر واحد على الأقل');
-  // only the 21-karat price typed: the 24-karat one the nisab is valued at would keep today's number, dated that day
-  await h.fill('gold21', '5000');
+  // only the 24-karat price typed: the 21-karat one the nisab is valued at (karat 21, the default) would keep today's
+  // number, dated that day
+  assert.match(await dayForm.locator('.field[data-field="gold21"] .field-hint').innerText(), /النصاب \(85 جرام عيار 21\) بيتحسب من السعر ده\. اكتب سعر الجرام من غير مصنعية\./);
+  await h.fill('gold24', '6000');
   await h.submit();
-  assert.match(await dayForm.locator('.field[data-field="gold24"] .field-error').innerText(), /النصاب بيتحسب منه/);
+  assert.match(await dayForm.locator('.field[data-field="gold21"] .field-error').innerText(), /النصاب بيتحسب منه/);
+  assert.equal(await dayForm.locator('.field[data-field="gold24"].has-error').count(), 0, 'the 24-karat price is not the one the nisab is valued at');
   st = await h.state();
-  assert.equal(st.settings.metalPrices.gold21, 577500, 'nothing saved');
+  assert.equal(st.settings.metalPrices.gold24, 660000, 'nothing saved');
   assert.equal(st.settings.metalPricesUpdatedAt.slice(0, 10), priceDay, 'the date of the prices unchanged');
   // the day picked decides: on today the fields not typed show the saved prices, back on that day they empty again
   await h.fill('metalPricesUpdatedAt', priceDay);
-  assert.equal(await dayForm.locator('[data-name="gold24"] input').inputValue(), '6600');
-  assert.equal(await dayForm.locator('[data-name="gold21"] input').inputValue(), '5000', 'a price typed stays');
+  assert.equal(await dayForm.locator('[data-name="gold21"] input').inputValue(), '5775');
+  assert.equal(await dayForm.locator('[data-name="gold24"] input').inputValue(), '6000', 'a price typed stays');
   assert.equal(await dayForm.getByText('أسعار يوم', { exact: false }).count(), 0, 'no past-day note on today');
   await h.fill('metalPricesUpdatedAt', '2026-11-01');
-  assert.equal(await dayForm.locator('[data-name="gold24"] input').inputValue(), '');
+  assert.equal(await dayForm.locator('[data-name="gold21"] input').inputValue(), '');
   assert.match(await dayForm.innerText(), /أسعار يوم/);
   await closeTop(h);
   await h.click('اقفل الحول');
@@ -410,7 +418,7 @@ async function metalPrices({ openApp, assert }, { sar }) {
   const { page, h } = await openApp();
   await h.finishOnboarding();
   // first recorded after the hawl completed (2026-10-01): the balances of 2026-11-15 stand for that day
-  await h.dispatch({ type: 'account/add', account: { name: 'بنك مصر', type: 'bank', openingBalance: 60000000, openingDate: '2026-11-15' } });
+  await h.dispatch({ type: 'account/add', account: { name: 'بنك مصر', type: 'bank', openingBalance: 50000000, openingDate: '2026-11-15' } });
   await h.dispatch({ type: 'settings/update', patch: { hawlStartDate: '2025-10-01', zakatCalendar: 'gregorian', nisabBasis: 'gold' } });
   const day = '2026-10-01';
 
@@ -454,12 +462,15 @@ async function metalPrices({ openApp, assert }, { sar }) {
   assert.ok(!main.includes('السعر محتاج تحديث') && !main.includes('سعر المعدن ناقص'), 'no price warning');
   assert.ok(main.includes('والأرصدة بتاريخ'), 'the breakdown names the balances date');
 
-  // 600,000 ج.م against a nisab of 85 g x 7,200 = 612,000 ج.م: no zakat, the hawl ends there
+  // only the 24-karat price was typed: the nisab (85 g of 21K, the default karat) prices the 21K gram from it,
+  // 7,200 x 21 / 24 = 6,300, and the nisab line says so
+  assert.ok(plain(main).includes('قيمة 85 جرام ذهب عيار 21 (سعر جرامه محسوب من سعر عيار 24 × 21 ÷ 24)'), 'the nisab is priced from the 24K price');
+  // 500,000 ج.م against a nisab of 85 g x 6,300 = 535,500 ج.م: no zakat, the hawl ends there
   await h.click('اقفل الحول');
   const confirm = page.locator('.modal', { hasText: 'والحول بينتهي هنا' });
   await confirm.waitFor({ state: 'visible', timeout: 5000 });
   assert.deepEqual(await confirm.locator('.zk-confirm-warn').evaluateAll((els) => els.map((e) => e.dataset.code)), ['no_data_before_valuation']);
-  assert.match(await confirm.locator('.zk-confirm-text').innerText(), /600,000[\s\S]*أقل من النصاب[\s\S]*612,000[\s\S]*مفيش زكاة/);
+  assert.match(await confirm.locator('.zk-confirm-text').innerText(), /500,000[\s\S]*أقل من النصاب[\s\S]*535,500[\s\S]*مفيش زكاة/);
   assert.match(await confirm.locator('.zk-confirm-tail').innerText(), /تنبيه: الأرصدة المستخدمة مش من يوم تمام الحول/);
   await h.settle(450); // the modal's opening animation
   await h.shot('zakat-close-below-nisab.png');
@@ -520,7 +531,7 @@ async function pricesOfTheDay({ openApp, assert }) {
   await h.finishOnboarding();
   await h.dispatch({ type: 'account/add', account: { name: 'مدخرات', type: 'savings', openingBalance: 100000000, openingDate: '2025-01-01' } });
   await h.dispatch({ type: 'settings/update', patch: { metalPrices: { gold24: 660000, gold21: 577500, gold18: 495000, silver: 7800 }, hawlStartDate: '2025-11-01', zakatCalendar: 'gregorian', nisabBasis: 'gold' } });
-  await h.dispatch({ type: 'holding/add', holding: { name: 'شبكة', assetClass: 'gold', unit: 'gram', priceSource: 'gold21', openingDate: '2025-06-01', openingQuantity: 20, openingCost: 4000000 } });
+  await h.dispatch({ type: 'holding/add', holding: { name: 'شبكة', assetClass: 'gold', unit: 'gram', priceSource: 'gold18', openingDate: '2025-06-01', openingQuantity: 20, openingCost: 4000000 } });
   await h.goto('zakat');
   await h.click('حدّث السعر');
   const form = page.locator('.modal', { has: page.locator('[data-name="metalPricesUpdatedAt"]') });
@@ -528,8 +539,10 @@ async function pricesOfTheDay({ openApp, assert }) {
   assert.equal(await form.locator('[data-name="metalPricesUpdatedAt"] input').inputValue(), '2026-11-01');
   await h.fill('gold24', '6400');
   await h.submit();
-  // the 21-karat gold held then would be valued at today's price as that day's
-  assert.match(await form.locator('.field[data-field="gold21"] .field-error').innerText(), /استثمار عندك بيتحسب بيه/);
+  // the nisab (85 g of 21K, the default karat) and the 18-karat gold held then would be valued at today's prices as
+  // that day's
+  assert.match(await form.locator('.field[data-field="gold21"] .field-error').innerText(), /النصاب بيتحسب منه/);
+  assert.match(await form.locator('.field[data-field="gold18"] .field-error').innerText(), /استثمار عندك بيتحسب بيه/);
   assert.equal(await form.locator('.field[data-field="silver"] .field-error').isVisible(), false, 'silver is not used: left empty, no error');
   let st = await h.state();
   assert.equal(st.settings.metalPrices.gold24, 660000, 'nothing saved');
@@ -664,6 +677,70 @@ async function shariaCopy({ openApp, assert, shotsDir }) {
   await app.context.close();
 }
 
+// The nisab basis line on the zakat screen (nisabInfo, settings.nisabGoldKarat): 85 g of 21K by default, said to be Dar
+// al-Ifta's figure with fatwas 8087 and 8848 linked beside it; 85 g of 24K (pure gold) and 595 g of silver are the
+// user's choice and link nothing; with no 21K price the 21K gram is priced from the 24K one (x 21 / 24) and the card
+// says so; with no price at all it names the price it needs. Only the threshold changes with the karat.
+async function nisabBasisLine({ openApp, assert, shotsDir }) {
+  const app = await openApp();
+  const { page, h } = app;
+  const { sourcesFor } = await esm('src/core/sources.js');
+  const ifta = sourcesFor(['ifta-fatwa-8087', 'ifta-fatwa-8848']).map((s) => s.url);
+  await h.finishOnboarding();
+  await h.dispatch({ type: 'settings/update', patch: { metalPrices: { gold24: 660000, gold21: 577500, gold18: 495000, silver: 7800 } } });
+  await h.goto('zakat');
+  const card = page.locator('.zk-nisab');
+  const line = page.locator('.zk-nisab-line');
+  const read = async () => ({
+    karat: await line.getAttribute('data-karat'),
+    text: plain(await line.locator('span').first().innerText()),
+    links: await line.locator('a.source-link').evaluateAll((els) => els.map((a) => a.getAttribute('href'))),
+    card: plain(await card.innerText()),
+  });
+  const show = async (patch) => { await h.dispatch({ type: 'settings/update', patch }); await h.settle(150); return read(); };
+
+  let n = await read();
+  assert.equal((await h.state()).settings.nisabGoldKarat, 21, 'karat 21 by default');
+  assert.equal(n.karat, '21');
+  assert.equal(n.text, 'النصاب: قيمة 85 جرام ذهب عيار 21، وده رقم دار الإفتاء المصرية.');
+  assert.deepEqual(n.links, ifta, 'karat 21 links fatwas 8087 and 8848 beside the line');
+  assert.ok(n.card.includes('محسوب على الذهب عيار 21') && n.card.includes('الأساس الذهب عيار 21') && n.card.includes('الوزن 85 جرام'), n.card);
+  assert.match(n.card, /قيمة النصاب 490,875/, '85 x 5,775');
+  assert.equal(await card.locator('.zk-nisab-from24').count(), 0, 'a 21K price saved: nothing worked out from 24K');
+  await card.scrollIntoViewIfNeeded();
+  await card.screenshot({ path: path.join(shotsDir, 'zakat-nisab-21.png') });
+
+  n = await show({ nisabGoldKarat: 24 });
+  assert.equal(n.karat, '24');
+  assert.equal(n.text, 'النصاب: قيمة 85 جرام ذهب عيار 24 (ذهب خالص)، حسب اختيارك في الإعدادات.');
+  assert.deepEqual(n.links, [], 'karat 24 names no one and links nothing');
+  assert.ok(n.card.includes('محسوب على الذهب عيار 24') && n.card.includes('الأساس الذهب عيار 24'), n.card);
+  assert.match(n.card, /قيمة النصاب 561,000/, '85 x 6,600');
+  await card.screenshot({ path: path.join(shotsDir, 'zakat-nisab-24.png') });
+
+  n = await show({ nisabBasis: 'silver' });
+  assert.equal(n.karat, '');
+  assert.equal(n.text, 'النصاب: قيمة 595 جرام فضة، حسب اختيارك في الإعدادات.');
+  assert.deepEqual(n.links, [], 'silver links nothing');
+  assert.match(n.card, /قيمة النصاب 46,410/, '595 x 78');
+
+  // karat 21 with only a 24K price: the 21K gram is 6,600 x 21 / 24 = 5,775, and the card says it was worked out
+  n = await show({ nisabBasis: 'gold', nisabGoldKarat: 21, metalPrices: { gold21: 0 } });
+  assert.equal(n.text, 'النصاب: قيمة 85 جرام ذهب عيار 21 (سعر جرامه محسوب من سعر عيار 24 × 21 ÷ 24)، وده رقم دار الإفتاء المصرية.');
+  assert.deepEqual(n.links, ifta);
+  assert.match(n.card, /قيمة النصاب 490,875/, '85 x 6,600 x 21 / 24');
+  assert.equal(plain(await card.locator('.zk-nisab-from24').innerText()), 'سعر عيار 21 مش متسجل، فحسبناه من سعر عيار 24. سجّل سعر جرام عيار 21 من غير مصنعية عشان النصاب يبقى بسعر السوق.');
+  await card.screenshot({ path: path.join(shotsDir, 'zakat-nisab-21-from-24.png') });
+
+  // no gold price at all: the alert names the 21K price, and the 24K one as the other way
+  n = await show({ metalPrices: { gold24: 0 } });
+  assert.ok(n.card.includes('سجّل سعر جرام الذهب عيار 21 (أو سعر عيار 24 ونحسب منه سعر عيار 21): من غير سعر الجرام مش هنعرف النصاب ولا الزكاة المستحقة.'), n.card);
+  assert.ok(n.card.includes('قيمة النصاب —'), n.card);
+  n = await show({ nisabGoldKarat: 24 });
+  assert.ok(n.card.includes('سجّل سعر جرام الذهب عيار 24: من غير سعر الجرام'), n.card);
+  await app.context.close();
+}
+
 // Expected returns: every screen that shows a class's return shows the one the app uses (the user's setting, else the
 // class default): the holding form's cards and hint, the investments starters, the learn cards. Foreign currency has no
 // return of its own, so the 6 an older copy saved for it is never shown (0%), and settings has no input for it.
@@ -718,6 +795,7 @@ module.exports = {
     await pricesOfTheDay(ctx);
     await sellAndDrift(ctx);
     await shariaCopy(ctx);
+    await nisabBasisLine(ctx);
     await returnsFromSettings(ctx);
     // fake-Claude mode: the screens and a form work the same; exports are not used here.
     const app = await ctx.openApp({ claude: true });

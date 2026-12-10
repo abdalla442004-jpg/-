@@ -164,7 +164,7 @@ test('budget overruns: one warning per over-budget category with stable ids, wor
 test('zakat due: danger once the hawl is reached; paid zakat clears it', () => {
   const { f, bank } = healthy({ zakatCalendar: 'gregorian', hawlStartDate: '2025-12-01' });
   f.tx({ type: 'income', amount: egp(200000), accountId: bank.id, categoryId: 'inc_business', date: '2026-02-01' });
-  // gregorian hawl ends 2026-12-01 (+ rate 2.577%) and nisab (255,000) is exceeded
+  // gregorian hawl ends 2026-12-01 (+ rate 2.577%) and the nisab (85 g of 21K at 2,625 = 223,125) is exceeded
   const due = byId(run(f), 'zakat-due');
   assert.ok(due);
   assert.equal(due.severity, 'danger');
@@ -216,6 +216,13 @@ test('metal prices: missing (only when there is wealth) and stale', () => {
   assert.equal(byId(run(none.f), 'metal-price-stale'), undefined);
   const silver = healthy({ nisabBasis: 'silver', metalPrices: { gold24: egp(3000), gold21: 0, gold18: 0, silver: 0 } });
   assert.ok(byId(run(silver.f), 'metal-price-missing').message.includes('الفضة'));
+  // the message names the price the nisab is valued from: the 21K gram by default, the 24K one on request
+  assert.match(m.message, /^سعر جرام الذهب عيار 21 مش متسجل، فمش هنعرف النصاب/);
+  const pure = healthy({ nisabGoldKarat: 24, metalPrices: { gold24: 0, gold21: egp(2625), gold18: 0, silver: 0 } });
+  assert.match(byId(run(pure.f), 'metal-price-missing').message, /^سعر جرام الذهب عيار 24 مش متسجل/);
+  // with karat 21, a 24K price is enough (the 21K price is worked out from it): nothing is missing
+  const from24 = healthy({ metalPrices: { gold24: egp(3000), gold21: 0, gold18: 0, silver: 0 } });
+  assert.equal(byId(run(from24.f), 'metal-price-missing'), undefined);
 
   const fresh = fixture({ today: TODAY });
   assert.equal(byId(run(fresh), 'metal-price-missing'), undefined);

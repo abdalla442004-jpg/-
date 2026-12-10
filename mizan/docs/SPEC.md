@@ -209,7 +209,17 @@ entry) pays, oldest first, the saved hawls with zakat left that had started befo
 when paid after it started (an advance); the rest stays with the last hawl it paid; a payment made before any hawl started
 pays none. Zakat paid in advance for the hawl being valued is added back to the accounts it left.
 ```js
-nisabInfo(settings) → { basis, grams, pricePerGram, value, missingPrice }   // gold: 85 × gold24; silver: 595 × silver
+nisabGoldKarat(settings) → 21|24                     // settings.nisabGoldKarat when it is 21 or 24, else 21 (the default)
+nisabInfo(settings, date?) → { basis, karat, metal, priceKey, fromGold24, grams, pricePerGram, value, missingPrice,
+  currency, priceCurrency, pricePerGramBase, label, priceName, claimIds, sourceIds }
+  // gold (default): 85 g × the gram price of the karat in settings.nisabGoldKarat: karat 21 (default) → gold21, or, with
+  // no 21K price but a 24K one, gold24 × 21 / 24 (fromGold24, priceKey 'gold24'); karat 24 → gold24 (no fallback).
+  // silver: 595 × silver (karat null). value = roundMinor(grams × the price converted from metalPricesCurrency into the
+  // base currency on `date`), rounded once. label: «قيمة 85 جرام ذهب عيار 21» (+ « (سعر جرامه محسوب من سعر عيار 24 × 21
+  // ÷ 24)» when fromGold24), «قيمة 85 جرام ذهب عيار 24 (ذهب خالص)», «قيمة 595 جرام فضة»; priceName the price it needs
+  // («سعر جرام الذهب عيار 21»); claimIds/sourceIds: ZAKAT_NISAB_CLAIMS and their sources for karat 21, [] otherwise.
+  // A missing price behaves as before (value 0, missingPrice true). Every screen, the hawl form, the dashboard, the plan,
+  // insights, the Claude summary and the assistant read the nisab from this one function (through computeZakat).
 zakatRate(settings) → pct                                                   // hijri 2.5, gregorian 2.577
 hawlInfo(state, asOf) → { startDate, dueDate, daysLeft, status: 'not_set'|'running'|'due', calendar, dueDateHijri }
    // dueDate = addZakatYear(startDate, calendar); status 'due' when asOf >= dueDate
@@ -486,7 +496,7 @@ reduce(state, action, env) → newState   // env = { uid, now, today }; never mu
 Actions (`{ type, ...payload }`):
 | type | payload | rules |
 |---|---|---|
-| `settings/update` | `{ patch }` | shallow merge; `expectedReturns`, `metalPrices` merged one level; validate ranges (pcts 0–100, emergencyMonths 0–24, payday 0–31, digits latn/arab, theme, nisabBasis, zakatCalendar, zakatJewelry); setting any metal price sets `metalPricesUpdatedAt` to the date sent with the prices (the day they were read; never after `env.today`, refused otherwise), else `env.today` |
+| `settings/update` | `{ patch }` | shallow merge; `expectedReturns`, `metalPrices` merged one level; validate ranges (pcts 0–100, emergencyMonths 0–24, payday 0–31, digits latn/arab, theme, nisabBasis, nisabGoldKarat 21/24 (numbers only), zakatCalendar, zakatJewelry); setting any metal price sets `metalPricesUpdatedAt` to the date sent with the prices (the day they were read; never after `env.today`, refused otherwise), else `env.today` |
 | `meta/update` | `{ patch }` | onboarded, demo |
 | `account/add` | `{ account }` | name required |
 | `account/update` | `{ id, patch }` | id immutable |
@@ -696,8 +706,15 @@ next step. Never show raw ids or English to the user.
   Where Dar al-Ifta differs (fatwa 5075 on the margin-financing contract described in its question; fatwas 820, 4001 and
   5018 on wrought gold sold on deferred payment or online), Mizan keeps these rules and the copy states both views.
 - Profit-sharing returns are always called "متوقع" (expected), never guaranteed.
-- Zakat: nisab = 85 g of 24K gold (default) or 595 g silver; rate 2.5% per Hijri year (2.577% when the user chooses the
-  Gregorian year); all cash and cash-like holdings are zakatable, except riba interest and impermissible profit waiting
+- Zakat: nisab = the value of 85 g of gold of the karat in `settings.nisabGoldKarat` (basis gold, the default) or of 595 g
+  of silver (`nisabBasis: 'silver'`). The default karat, 21, is Dar al-Ifta's figure (`ZAKAT_NISAB_CLAIMS`): fatwa 8087
+  says that what is applied in our time is that the nisab is what equals 85 g of unworked 21K gold, and fatwa 8848 puts
+  it at 85 g of 21K gold or what equals it in the other karats. Mizan reads "unworked" (غير المشغول) as the gram price
+  without workmanship (من غير مصنعية), and, with no 21K price but a 24K one, prices the 21K gram as 24K × 21 / 24 (its
+  own arithmetic, said as such). Karat 24 (85 g of pure gold) is offered as the other known figure and attributed to no
+  one. The silver weight has no verified claim and is Mizan's rule. Saved data without the key gets 21 (migrate fills
+  the default; `SCHEMA_VERSION` stays 2); any other value is refused by `settings/update`, reset to 21 by `repairState`
+  and read as 21 by `nisabInfo`. Rate 2.5% per Hijri year (2.577% when the user chooses the Gregorian year); all cash and cash-like holdings are zakatable, except riba interest and impermissible profit waiting
   to be given away (not owned: deducted from the base, always); trade/investment gold & silver at market value;
   personal jewelry per the user's setting (default: exempt; the two views and who holds each as Dar al-Ifta fatwa 8848
   names them: the majority of jurists (the Malikis, the Shafi'is in their most evident view, the Hanbalis in the
@@ -735,8 +752,9 @@ next step. Never show raw ids or English to the user.
   bank interest and certificates a known difference of opinion among contemporary scholars without attributing or
   describing any position (no page verified), and says that Dar al-Ifta differs from Mizan's choice on the
   margin-financing contract in fatwa 5075's question and on wrought gold.
-- The 2.5% rate is backed for shares by Dar al-Ifta fatwa 8767 and IIFA 28 ("ربع العشر"); the 85 g / 595 g nisab has no
-  verified claim yet and is a Mizan rule.
+- The 2.5% rate is backed for shares by Dar al-Ifta fatwa 8767 and IIFA 28 ("ربع العشر"). The gold nisab of 85 g of 21K
+  is backed by Dar al-Ifta fatwas 8087 and 8848 (above), and the copy names Dar al-Ifta only beside that figure, with
+  its links; 85 g of 24K is named for no one, and the 595 g silver nisab has no verified claim and is a Mizan rule.
 
 ## 12. Demo data (for demo.js and tests)
 Today 2026-12-09. Payday 1. Accounts: كاش (3,500), حساب جاري بنك مصر (opening ~35,000), فودافون كاش (1,200),
@@ -756,9 +774,10 @@ accounts above there are two extra ones: an old conventional bank account that r
 a SAR bank account, a SAR money-market fund and the monthly SAR salary and remittance.
 - Net worth is 549,433 EGP: cash 326,975, investments 225,457, receivables 3,000, liabilities 6,000; in native
   currency 402,184 EGP plus 10,275.58 SAR (6,557.00 cash and 3,718.58 in the fund, about 147,249 EGP at 14.33).
-- The zakatable net is 549,355 EGP (after 78.08 of purification still to give away). It is just under the gold nisab
-  (85 g × 6,600 EGP per 24K gram = 561,000) and well above the silver nisab (595 g × 78 = 46,410), so the demo uses
-  `nisabBasis: 'silver'`. The hawl started 2026-01-17 and is due on 2027-01-06 (Hijri year, status running), so the
+- The zakatable net is 549,355 EGP (after 78.08 of purification still to give away). It is above the default gold
+  nisab (85 g × 5,775 EGP per 21K gram = 490,875) but just under 85 g of 24K (85 × 6,600 = 561,000), and well above
+  the silver nisab (595 g × 78 = 46,410); the demo uses `nisabBasis: 'silver'`, so its zakat is the same whichever
+  gold karat is set. The hawl started 2026-01-17 and is due on 2027-01-06 (Hijri year, status running), so the
   estimate is 13,733.87 EGP (2.5%) and the `zakat-soon` insight shows.
 - Liquidity: 262,168 EGP in operating accounts against a target of 46,063, so 201,293 EGP is idle (`idle-money`
   insight); the emergency fund holds 78,998 of 323,921 EGP (about 1.5 of 6 months, status building).
@@ -855,7 +874,8 @@ INDICATIVE_FX = { SAR: 14.33, asOf: '2026-12-07' } // NBE ~14.28 buy / 14.38 sel
   actual and rebalancing in base. Portfolio XIRR uses each event converted at its own date and the base value at `asOf` (the
   currency effect is part of the return; say so in a comment).
 - `zakat`: every zakatable item converted to base at the hawl date (AAOIFI: valued on the day zakat falls due at that day's
-  rate); nisab = 85 g × gold24 (or 595 g × silver) converted from `metalPricesCurrency` to base; records store `currency`;
+  rate); nisab = 85 g × the karat's gram price (gold21 by default, gold24 × 21 / 24 when only the 24K price is saved,
+  gold24 for karat 24; §6.2) or 595 g × silver, converted from `metalPricesCurrency` to base; records store `currency`;
   zakat paid toward a hawl = zakat transactions attributed to it (§6.2: tagged with its `hawlKey`, or untagged and allocated
   oldest hawl first), each converted into the record currency at its own date.
   Breakdown items show native amount + currency + base value.
@@ -1018,7 +1038,8 @@ Rules:
   with the app's own numbers: `{ updatedAt, today, baseCurrency, fx, netWorth, accounts: [{ id, name, type, currency, balance,
   balanceBase }], month: { key, income, expenses, net, savingsRatePct, topCategories: [{ id, name, amount }] }, budgets: [...],
   liquidity: { available, target, idle, deficit, emergency: { current, target, coverageMonths } }, zakat: { status, due,
-  remaining, hawlEnd, nisab, dueByCurrency, currentByCurrency, unpaidRecordsTotal, unpaidRecords }, purification:
+  remaining, hawlEnd, nisab, nisabBasis, nisabGoldKarat (21|24 on gold, null on silver), dueByCurrency, currentByCurrency,
+  unpaidRecordsTotal, unpaidRecords }, purification:
   { remaining }, goals: [{ id, name, current, target, pct, targetDate }], debts: [...], upcoming: [...next 30 days],
   insights: [{ severity, title }] (top 5), categories: [{ id, name, kind }], holdings: [{ id, name, assetClass, currency,
   value }] }` (amounts in minor units, each with its currency; `unpaidRecords` = saved hawls with zakat still owed).
@@ -1081,8 +1102,10 @@ Hidden when `sample` resolves null or a call rejects `not_granted`/`sampling_dis
   (compact text built from the summary data, ≤ 12,000 chars). Tools (`assistantTools(ctx)`, small JSON results ≤ 32 KB):
   `getTransactions({ from, to, type?, categoryId?, accountId?, limit ≤ 50 })`, `getMonthSummary({ month })`,
   `getCategoryBreakdown({ from, to })`, `getHolding({ id })`, `getZakatDetails()` (its warnings whole, up to 450
-  characters each; `jewelry: { setting, views: [{ key, label, note, sourceIds }] }` with the notes of
-  `ZAKAT_JEWELRY_OPTIONS`, and `sources`: the sources of `ZAKAT_JEWELRY_CLAIMS`), `getLiquidityPlan()`,
+  characters each; `nisab: { value, basis, karat, grams, fromGold24, sourceIds }` with the karat of the gold nisab and,
+  for 21K, the sources of `ZAKAT_NISAB_CLAIMS`; `jewelry: { setting, views: [{ key, label, note, sourceIds }] }` with the
+  notes of `ZAKAT_JEWELRY_OPTIONS`, and `sources`: the nisab's sources then those of `ZAKAT_JEWELRY_CLAIMS`),
+  `getLiquidityPlan()`,
   `draftTransaction({...})` (returns a draft that the UI shows as a confirm card; it never writes). `cache: false`,
   `modelTier: 'default'`, Stop button, "Thinking…" until text streams, errors mapped with `claudeErrorMessage`. The page keeps
   the last 20 turns (drops the oldest, never the instructions turn).
@@ -1096,10 +1119,11 @@ Hidden when `sample` resolves null or a call rejects `not_granted`/`sampling_dis
 > **Sources status (read first).** The user asked for advice "وفقًا لمصدر موثوق" (based on a trusted source). The
 > design run could not open any source page, so the registry first shipped empty. A **verification pass on 2026-12-09**
 > opened the pages and copied each quote verbatim, and a pass on 2026-12-10 added Dar al-Ifta fatwas 8848 (personal
-> jewelry) and 6851 (a trader who holds goods waiting for the price to rise), which name who holds each view: `SOURCES`
-> now holds **36 sources** and `CLAIMS` **46 claims** (FINRA, Vanguard, Egypt's الهيئة العامة للرقابة المالية, Saudi
-> Arabia's هيئة السوق المالية and وزارة المالية, AAOIFI Shari'ah Standards 17, 21 and 35, IIFA resolutions 28, 63, 84, 121
-> and 178, eight Dar al-Ifta fatwas, and the MSCI Islamic index methodology). Five claims failed and stay out (15.1
+> jewelry) and 6851 (a trader who holds goods waiting for the price to rise), which name who holds each view, then
+> fatwa 8087 and a second claim on 8848 for the gold nisab of 85 g of 21K gold: `SOURCES` now holds **37 sources** and
+> `CLAIMS` **48 claims** (FINRA, Vanguard, Egypt's الهيئة العامة للرقابة المالية, Saudi Arabia's هيئة السوق المالية and
+> وزارة المالية, AAOIFI Shari'ah Standards 17, 21 and 35, IIFA resolutions 28, 63, 84, 121 and 178, nine Dar al-Ifta
+> fatwas, and the MSCI Islamic index methodology). Five claims failed and stay out (15.1
 > queue). Guide tips (15.2) and advice items (`ADVICE_CLAIMS` in
 > `src/core/adviceSources.js`) now cite claims; an item is `provenance: 'source'` only when the quotes support all of it.
 > Mizan's own thresholds (rebalance band, concentration limits, horizons, review months, model portfolios) stay Mizan
@@ -1194,6 +1218,11 @@ Hidden when `sample` resolves null or a call rejects `not_granted`/`sampling_dis
     share bought to be sold when its price rises as trade goods at market value at the end of the hawl. The trade
     real-estate note states both fatwas (`ZAKAT_TRADE_GOODS_CLAIMS` cites both) and gives the agreement with 8767 as the
     reason for the yearly rule Mizan keeps; Mizan's note on shares cites 8767 and not 6851.
+  - The gold nisab: 85 g of 21K gold is Dar al-Ifta's figure (`ZAKAT_NISAB_CLAIMS`, fatwas 8087 and 8848), and the copy
+    names Dar al-Ifta only beside it, with its links: the 21K option and its links in settings and onboarding, the zakat
+    screen's nisab line and method line, and the learn screen's nisab paragraph (its references line names 8087 and
+    8848). Reading "unworked" as the price without workmanship and pricing the 21K gram from the 24K one are Mizan's.
+    85 g of 24K (pure) gold is offered as the other known figure and attributed to no one.
   - Schools of law and the majority (الحنفية، المالكية، الشافعية، الحنابلة، جمهور الفقهاء) are named only in a text that
     cites a verified claim whose quote names them, and only as the quote does: today the personal-jewelry notes and the
     learn screen's jewelry paragraph (fatwa 8848) and the trade real-estate note (fatwa 6851, which also cites 8767).
@@ -1233,8 +1262,8 @@ Hidden when `sample` resolves null or a call rejects `not_granted`/`sampling_dis
 ```js
 export const SOURCE_KINDS = { sharia: { label: 'جهة شرعية' }, regulator: { label: 'جهة رقابية' },
   research: { label: 'أبحاث ودراسات' }, provider: { label: 'مقدّم خدمة' } };
-export const SOURCES = Object.freeze([...]);   // 36 sources, from the verification passes of 2026-12-09 and 2026-12-10
-export const CLAIMS = Object.freeze([...]);    // 46 claims (15.2 lists them by tip and rule)
+export const SOURCES = Object.freeze([...]);   // 37 sources, from the verification passes of 2026-12-09 and 2026-12-10
+export const CLAIMS = Object.freeze([...]);    // 48 claims (15.2 lists them by tip and rule)
 // Source: { id, name (Arabic), publisher, title, number: string|null, year: number|null, url (https://…),
 //           kind (SOURCE_KINDS key), lang: 'ar'|'en', checkedAt (ISO date) }
 // Claim:  { id, sourceId, summary (Arabic, what Mizan takes from it), quote (verbatim from the opened page),
@@ -1263,7 +1292,11 @@ export function validateRegistry(sources = SOURCES, claims = CLAIMS) → string[
   rows on IIFA 77 and 87, on credit cards and on scholars' positions come from it. The pass of 2026-12-10 looked for
   pages that name who holds which view in the zakat texts: it verified 2 claims (Dar al-Ifta fatwas 8848 and 6851)
   and added the last row. A recheck the same day copied four fragments of the 6851 quote again from the page text,
-  which writes the shadda before the vowel mark (the earlier copy had them in the other order), and changed no id.
+  which writes the shadda before the vowel mark (the earlier copy had them in the other order), and changed no id. A
+  later pass the same day verified 2 claims on the gold nisab, their quotes sliced from the page text:
+  `sharia:ifta-8087-gold-nisab-21` (fatwa 8087, added as a source: the nisab in practice is what equals 85 g of
+  unworked 21K gold) and `sharia:ifta-8848-gold-nisab-21-or-equivalent` (fatwa 8848: 85 g of 21K or what equals it in
+  the other karats).
 
 | claim (failed or not reached) | would back | why it failed |
 |---|---|---|

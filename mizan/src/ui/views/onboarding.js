@@ -10,9 +10,11 @@ import { donutChart } from '../components/charts.js';
 import { money, date, hijri, num, pct, digitize, currencySymbol, currencyName } from '../format.js';
 import { parseAmount, parseQuantity } from '../../core/money.js';
 import {
-  ACCOUNT_TYPES, ASSET_CLASSES, RISK_PROFILES, RISK_QUESTIONS, INDICATIVE_METAL_PRICES, APP_NAME,
-  NISAB_GOLD_GRAMS, NISAB_SILVER_GRAMS, ZAKAT_RATE_HIJRI,
+  ACCOUNT_TYPES, ASSET_CLASSES, RISK_PROFILES, RISK_QUESTIONS, INDICATIVE_METAL_PRICES, APP_NAME, DEFAULT_SETTINGS,
+  NISAB_GOLD_GRAMS, NISAB_GOLD_KARATS, NISAB_GOLD_KARAT_OPTIONS, NISAB_SILVER_GRAMS, ZAKAT_RATE_HIJRI,
 } from '../../core/constants.js';
+import { sourcesFor } from '../../core/sources.js';
+import { sourceLinks } from '../components/sourceLinks.js';
 import { INDICATIVE_FX, CURRENCIES } from '../../core/currencies.js';
 import { convert } from '../../core/fx.js';
 import { addZakatYear, isValidISO } from '../../core/dates.js';
@@ -61,6 +63,7 @@ function defaults() {
     hawl: 'later',
     hawlDate: '',
     nisab: 'gold',
+    karat: DEFAULT_SETTINGS.nisabGoldKarat,
     price: '',
     applied: {},
     error: '',
@@ -83,6 +86,8 @@ const rateValue = (D) => parseQuantity(D.rate);
 const amountOf = (raw) => (String(raw || '').trim() ? parseAmount(raw, { allowZero: true }) : null);
 const accountCur = (D, a) => (usedCurrencies(D).includes(a.currency) ? a.currency : D.base);
 const chosenAccounts = (D) => D.accounts.filter((a) => a.on);
+/** The karat of the gold nisab in the draft (21 or 24; else the default). */
+const karatOf = (D) => (NISAB_GOLD_KARATS.includes(D.karat) ? D.karat : DEFAULT_SETTINGS.nisabGoldKarat);
 
 /**
  * The day the opening balances are dated on. When the user picked a past hawl start, the balances they typed stand for
@@ -342,7 +347,18 @@ function zakatStep(ctx, D, api) {
     onChange: (v) => { D.nisab = v; D.price = ''; api.rerender(); },
   });
   const gold = D.nisab === 'gold';
-  const ind = gold ? INDICATIVE_METAL_PRICES.gold24 : INDICATIVE_METAL_PRICES.silver;
+  const karat = karatOf(D);
+  // the karat of the gold nisab (settings.nisabGoldKarat), gold only: the note of the karat chosen, and with 21 (Dar
+  // al-Ifta's figure, which its note names) the sources of fatwas 8087 and 8848 beside it; 24 names no one (§15.0)
+  const karatCtl = gold ? segmented({
+    name: 'karat', value: karat,
+    options: NISAB_GOLD_KARATS.map((k) => ({ value: k, label: digitize(NISAB_GOLD_KARAT_OPTIONS[k].label) })),
+    onChange: (v) => { D.karat = Number(v); D.price = ''; api.rerender(); },
+  }) : null;
+  const karatField = gold ? field({ label: 'عيار نصاب الذهب', control: karatCtl, name: 'karat', hint: digitize(NISAB_GOLD_KARAT_OPTIONS[karat].note) }) : null;
+  const karatSources = gold ? sourceLinks(sourcesFor(NISAB_GOLD_KARAT_OPTIONS[karat].sourceIds), { compact: true }) : null;
+  if (karatSources) karatField.insertBefore(karatSources, karatField.querySelector('.field-error'));
+  const ind = gold ? INDICATIVE_METAL_PRICES[`gold${karat}`] : INDICATIVE_METAL_PRICES.silver;
   const price = draftAmount(D, 'price', 'price', { currency: 'EGP', placeholder: String(ind / 100) });
   return h('div.onboarding-step',
     stepHead('الزكاة', `الزكاة ${pct(ZAKAT_RATE_HIJRI, 1)} على المال اللي بلغ النصاب ومرّ عليه سنة هجرية كاملة (حول). هنساعدك تتابع الموعد والمبلغ.`, 'moon'),
@@ -354,13 +370,14 @@ function zakatStep(ctx, D, api) {
       h('div.onboarding-sep'),
       field({
         label: 'النصاب يتحسب بإيه؟', control: basis, name: 'nisab',
-        // One neutral hint for both choices: the weights are Mizan's rule (no verified claim), the difference is only
-        // said to exist, and neither basis is ranked (no verified page does it).
-        hint: `ميزان بيحسب النصاب بالذهب (${goldGrams} جرام عيار ${digitize('24')}) أو بالفضة (${silverGrams} جرام)، والمسألة فيها خلاف معروف بين العلماء. نصاب الذهب أعلى فالزكاة بتجب على ناس أقل، ونصاب الفضة أقل فبتجب على ناس أكتر. اختار اللي بتتبعه، وتقدر تغيّره من الإعدادات.`,
+        // One neutral hint for both choices: the difference between the bases is only said to exist, and neither is
+        // ranked (no verified page does it); the gold karat has its own field below.
+        hint: `ميزان بيحسب النصاب بالذهب (${goldGrams} جرام) أو بالفضة (${silverGrams} جرام)، والمسألة فيها خلاف معروف بين العلماء. نصاب الذهب أعلى فالزكاة بتجب على ناس أقل، ونصاب الفضة أقل فبتجب على ناس أكتر. اختار اللي بتتبعه، وتقدر تغيّره من الإعدادات.`,
       }),
+      karatField,
       field({
-        label: gold ? `سعر جرام الذهب عيار ${digitize('24')} (اختياري)` : 'سعر جرام الفضة (اختياري)', control: price, name: 'price', error: err.price,
-        hint: `بالجنيه المصري. السعر التقريبي حاليًا ${money(ind, { currency: 'EGP' })}. لو سبته فاضي تقدر تضيفه بعدين من صفحة الزكاة.`,
+        label: gold ? `سعر جرام الذهب عيار ${digitize(String(karat))} (اختياري)` : 'سعر جرام الفضة (اختياري)', control: price, name: 'price', error: err.price,
+        hint: `بالجنيه المصري، من غير مصنعية. السعر التقريبي حاليًا ${money(ind, { currency: 'EGP' })}. لو سبته فاضي تقدر تضيفه بعدين من صفحة الزكاة.`,
       })));
 }
 
@@ -381,7 +398,7 @@ function readyStep(ctx, D, api) {
     + (openingDate !== ctx.today ? ` · الأرصدة من ${date(openingDate)}` : '');
   rows.push(item('bank', 'الحسابات', accs.length ? accsText : 'لسه: ضيف حساباتك من صفحة الحسابات', accs.length > 0));
   rows.push(item('trendingUp', 'ملفك الاستثماري', profile ? RISK_PROFILES[profile].label : 'متوازن (الافتراضي)', !!profile));
-  rows.push(item('moon', 'الزكاة', `${D.nisab === 'gold' ? 'نصاب الذهب' : 'نصاب الفضة'}${D.hawl === 'later' ? ' · بداية الحول لسه' : ` · الحول من ${date(D.hawl === 'today' ? ctx.today : D.hawlDate)}`}`, true));
+  rows.push(item('moon', 'الزكاة', `${D.nisab === 'gold' ? digitize(`نصاب الذهب عيار ${karatOf(D)}`) : 'نصاب الفضة'}${D.hawl === 'later' ? ' · بداية الحول لسه' : ` · الحول من ${date(D.hawl === 'today' ? ctx.today : D.hawlDate)}`}`, true));
   return h('div.onboarding-step',
     h('div.onboarding-hero.is-compact',
       h('span.onboarding-mark.is-success', icon('check', { size: 34 })),
@@ -440,7 +457,7 @@ function resetStep(D, id) {
     income: ['base', 'hasOther', 'rate', 'income', 'expenses', 'paydayMode', 'payday'],
     accounts: ['accounts'],
     risk: ['answers', 'profile', 'qi'],
-    zakat: ['hawl', 'hawlDate', 'nisab', 'price'],
+    zakat: ['hawl', 'hawlDate', 'nisab', 'karat', 'price'],
   }[id] || [];
   keys.forEach((k) => { D[k] = d[k]; });
   D.errors = {};
@@ -461,9 +478,11 @@ function buildActions(ctx, D) {
   if (profile) patch.riskProfile = profile;
   if (rr.complete) patch.riskAnswers = { ...D.answers };
   patch.nisabBasis = D.nisab;
+  if (D.nisab === 'gold') patch.nisabGoldKarat = karatOf(D);
   patch.hawlStartDate = D.hawl === 'today' ? ctx.today : D.hawl === 'date' && D.hawlDate ? D.hawlDate : null;
   const price = amountOf(D.price);
-  if (price) patch.metalPrices = { [D.nisab === 'gold' ? 'gold24' : 'silver']: price };
+  // the price typed is the one the nisab is valued from: the chosen karat's gold price, or silver
+  if (price) patch.metalPrices = { [D.nisab === 'gold' ? NISAB_GOLD_KARAT_OPTIONS[karatOf(D)].metal : 'silver']: price };
   list.push({ key: 'settings', action: { type: 'settings/update', patch } });
   const openingDate = openingDateOf(ctx, D);
   chosenAccounts(D).forEach((a) => {

@@ -104,6 +104,17 @@ function mixedHawl() {
 // a fresh copy each time: getDerived caches per state object and these tests change the state in place
 const summaryOf = (f) => buildClaudeSummary(structuredClone(f.state), null, f.today);
 
+test('summary: the nisab, its basis and the gold karat (85 g of 21K by default, 24K on request, none on silver)', () => {
+  const { f } = mixedHawl();
+  const nisabOf = () => { const z = summaryOf(f).zakat; return [z.nisab, z.nisabBasis, z.nisabGoldKarat, z.due]; };
+  // 686,600 pounds is above every figure: the amount due stays 17,165 whatever the nisab
+  assert.deepEqual(nisabOf(), [85 * egp(5250), 'gold', 21, egp(17165)]);
+  f.state.settings.nisabGoldKarat = 24;
+  assert.deepEqual(nisabOf(), [85 * egp(6000), 'gold', 24, egp(17165)]);
+  f.state.settings.nisabBasis = 'silver';
+  assert.deepEqual(nisabOf(), [595 * egp(75), 'silver', null, egp(17165)]);
+});
+
 test('summary: zakat per currency (a riyal balance owes riyals), and a saved hawl still owed', () => {
   const { f, rajhi } = mixedHawl();
   let z = summaryOf(f).zakat;

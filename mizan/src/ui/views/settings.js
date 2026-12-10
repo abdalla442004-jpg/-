@@ -20,6 +20,7 @@ import { openMetalPricesForm } from '../forms/investTxForm.js';
 import {
   APP_VERSION, APP_TAGLINE, SHARIA_DISCLAIMER, ASSET_CLASSES, RISK_PROFILES, RISK_QUESTIONS, ZAKAT_JEWELRY_OPTIONS, ZAKAT_JEWELRY_CLAIMS,
   TX_TYPES, FALLBACK_CATEGORY, DEFAULT_EXPECTED_RETURNS, ZAKAT_RATE_HIJRI, ZAKAT_RATE_GREGORIAN, NISAB_GOLD_GRAMS, NISAB_SILVER_GRAMS,
+  NISAB_GOLD_KARATS, NISAB_GOLD_KARAT_OPTIONS,
 } from '../../core/constants.js';
 import { CURRENCIES, FX_STALE_DAYS, isCurrencyCode } from '../../core/currencies.js';
 import { sourcesFor, sourceIdsForClaims } from '../../core/sources.js';
@@ -28,7 +29,7 @@ import { formatMoney, normalizeDigits } from '../../core/money.js';
 import { formatDate, todayISO } from '../../core/dates.js';
 import { scoreRisk } from '../../domain/risk.js';
 import { targetAllocation } from '../../domain/portfolio.js';
-import { hawlInfo } from '../../domain/zakat.js';
+import { hawlInfo, nisabGoldKarat, nisabInfo } from '../../domain/zakat.js';
 import {
   serializeBackup, parseBackup, encryptBackup, decryptBackup, transactionsToCSV, backupFileName, MIN_PASSWORD_LENGTH,
 } from '../../data/backup.js';
@@ -454,11 +455,12 @@ function zakatCard(ctx) {
         control: optionCards({
           name: 'nisabBasis', value: s.nisabBasis, onChange: (v) => save(ctx, { nisabBasis: v }),
           options: [
-            { value: 'gold', label: `الذهب (${digitize(String(NISAB_GOLD_GRAMS))} جرام عيار ${digitize('24')})`, note: 'النصاب أعلى، فالزكاة بتجب على ناس أقل.' },
+            { value: 'gold', label: digitize(`الذهب (${NISAB_GOLD_GRAMS} جرام عيار ${nisabGoldKarat(s)})`), note: 'النصاب أعلى، فالزكاة بتجب على ناس أقل.' },
             { value: 'silver', label: `الفضة (${digitize(String(NISAB_SILVER_GRAMS))} جرام)`, note: 'النصاب أقل، فالزكاة بتجب على ناس أكتر.' },
           ],
         }),
       }),
+      karatField(ctx),
       field({
         label: 'تقويم الحول', name: 'zakatCalendar',
         control: optionCards({
@@ -483,6 +485,42 @@ function zakatCard(ctx) {
         control: toggle({ name: 'purifyCapitalGains', checked: s.purifyCapitalGains, label: 'طهّر أرباح البيع (الأرباح الرأسمالية) كمان', onChange: (v) => save(ctx, { purifyCapitalGains: v }) }),
       })),
   });
+}
+
+/**
+ * The karat of the gold nisab (settings.nisabGoldKarat), shown with the gold basis only (silver does not use it).
+ * 21 is Dar al-Ifta's figure: its note names Dar al-Ifta and the field links fatwas 8087 and 8848 under its hint
+ * (ZAKAT_NISAB_CLAIMS); 24 (85 g of pure gold) is the other known figure and names no one (SPEC §11, §15.0). With
+ * karat 21 and no 21K price saved, a hint sends the user to the metal prices (nisabInfo then prices the 21K gram from
+ * the 24K one, or the nisab has no price at all).
+ */
+function karatField(ctx) {
+  const s = ctx.state.settings;
+  const nisab = nisabInfo(s, ctx.today);
+  if (nisab.basis !== 'gold') return null;
+  const el = field({
+    label: 'عيار نصاب الذهب', name: 'nisabGoldKarat',
+    hint: digitize(`النصاب قيمة ${NISAB_GOLD_GRAMS} جرام ذهب من العيار اللي تختاره، بسعر الجرام من غير مصنعية.`),
+    control: optionCards({
+      name: 'nisabGoldKarat', value: nisab.karat, onChange: (v) => save(ctx, { nisabGoldKarat: v }),
+      options: NISAB_GOLD_KARATS.map((k) => ({
+        value: k,
+        label: digitize(`${NISAB_GOLD_GRAMS} جرام ${NISAB_GOLD_KARAT_OPTIONS[k].label}`),
+        note: digitize(NISAB_GOLD_KARAT_OPTIONS[k].note),
+      })),
+    }),
+  });
+  const before = el.querySelector('.field-error');
+  const sources = sourceLinks(sourcesFor(NISAB_GOLD_KARAT_OPTIONS[21].sourceIds), { compact: true, label: digitize('مصادر عيار 21:') });
+  if (sources) el.insertBefore(sources, before);
+  if (nisab.karat === 21 && !(s.metalPrices?.gold21 > 0)) {
+    el.insertBefore(h('div.settings-karat-missing',
+      h('p.field-hint', digitize(nisab.fromGold24
+        ? 'سعر جرام الذهب عيار 21 مش متسجل، فبنحسبه دلوقتي من سعر عيار 24 (× 21 ÷ 24). سجّل سعر عيار 21 من غير مصنعية في أسعار المعادن عشان النصاب يبقى بسعر السوق.'
+        : 'سعر جرام الذهب عيار 21 مش متسجل، فالنصاب مش متحسب. سجّله من غير مصنعية في أسعار المعادن.')),
+      button(digitize('سجّل سعر عيار 21'), { variant: 'soft', size: 'sm', onClick: () => openMetalPricesForm(ctx) })), before);
+  }
+  return el;
 }
 
 function icon_calendar() { return h('span.settings-hawl-icon', { attrs: { 'aria-hidden': 'true' } }, '📅'); }

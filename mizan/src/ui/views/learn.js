@@ -15,6 +15,7 @@ import { currencyInfo, INDICATIVE_FX } from '../../core/currencies.js';
 import { fxStatus, baseCurrency } from '../../core/fx.js';
 import { sourcesFor } from '../../core/sources.js';
 import { expectedReturnFor } from '../../domain/portfolio.js';
+import { nisabInfo } from '../../domain/zakat.js';
 
 // The verified sources (src/core/sources.js) that each section's references line names, linked under it. A line names
 // only these (SPEC 15.0); everything else in the section is one of Mizan's Sharia rules and says so.
@@ -24,7 +25,7 @@ const REFS = Object.freeze({
   invest: ['aaoifi-ss17', 'aaoifi-ss21', 'iifa-63', 'iifa-84', 'iifa-178', 'ifta-fatwa-3397', 'ifta-fatwa-5075',
     'ifta-fatwa-820', 'ifta-fatwa-4001', 'ifta-fatwa-5018'],
   prohibited: ['aaoifi-ss21', 'iifa-63', 'iifa-84', 'iifa-178', 'ifta-fatwa-5075', 'ifta-fatwa-820', 'ifta-fatwa-4001', 'ifta-fatwa-5018'],
-  zakat: ['aaoifi-ss35', 'iifa-28', 'iifa-121', 'ifta-fatwa-8767', 'ifta-fatwa-8848'],
+  zakat: ['aaoifi-ss35', 'iifa-28', 'iifa-121', 'ifta-fatwa-8767', 'ifta-fatwa-8087', 'ifta-fatwa-8848'],
   purify: ['aaoifi-ss21'],
   currencies: ['iifa-63', 'iifa-84'],
 });
@@ -146,24 +147,23 @@ function prohibited() {
 function zakat(ctx) {
   const s = ctx.state.settings || {};
   const z = ctx.d.zakat;
-  const nisab = z?.nisab;
-  const silver = (nisab?.basis || s.nisabBasis) === 'silver';
-  const grams = silver ? NISAB_SILVER_GRAMS : NISAB_GOLD_GRAMS;
-  const karat = `عيار ${digitize('24')}`;
+  const nisab = z?.nisab || nisabInfo(s, ctx.today);
   const gregorian = s.zakatCalendar === 'gregorian';
   const jewelry = ZAKAT_JEWELRY_OPTIONS[s.zakatJewelry] || ZAKAT_JEWELRY_OPTIONS.exempt;
   const hawl = z?.hawl;
   return [
     p('الزكاة ركن من أركان الإسلام وبتجب في المال لما يبلغ النصاب ويمر عليه سنة هجرية كاملة (الحول).'),
     sub('النصاب'),
-    // the weights are Mizan's rule (SPEC 11: no verified claim yet)
-    p(`ميزان بيحسب النصاب ${digitize(String(NISAB_GOLD_GRAMS))} جرام ذهب ${karat} أو ${digitize(String(NISAB_SILVER_GRAMS))} جرام فضة، وبيحسب دلوقتي على نصاب `, strong(silver ? 'الفضة' : 'الذهب'), ' حسب اختيارك في الإعدادات.'),
+    // the gold nisab: 85 g of 21K "or what equals it in the other karats" is Dar al-Ifta's figure (fatwas 8087 and 8848,
+    // ZAKAT_NISAB_CLAIMS), linked under the references line (REFS.zakat); reading "unworked" as the price without
+    // workmanship is Mizan's; 85 g of pure gold (24K) is the other known figure, named for no one; the silver weight is
+    // Mizan's rule (no verified claim). The basis in force is nisabInfo's label (SPEC §11, §15.0).
+    p(digitize(`نصاب الذهب قيمة ${NISAB_GOLD_GRAMS} جرام ذهب. ودار الإفتاء المصرية بتقدّره بالذهب عيار 21 غير المشغول أو ما يساويه من العيارات التانية (فتوى 8087 و8848)، وميزان بيحسبه افتراضيًا بسعر جرام عيار 21 من غير مصنعية. والرقم المعروف التاني ${NISAB_GOLD_GRAMS} جرام ذهب خالص (عيار 24)، وتقدر تختاره من الإعدادات. أما نصاب الفضة فميزان بيحسبه ${NISAB_SILVER_GRAMS} جرام فضة. وميزان بيحسب دلوقتي على `), strong(nisab.label), ' حسب اختيارك في الإعدادات.'),
     h('div.learn-facts',
-      kv(`النصاب الحالي (${num(grams, 0)} جرام ${silver ? 'فضة' : `ذهب ${karat}`})`,
-        nisab && !nisab.missingPrice ? h('span.amount', money(nisab.value)) : 'لسه مفيش سعر مدخل'),
+      kv('النصاب الحالي', !nisab.missingPrice ? h('span.amount', money(nisab.value)) : 'لسه مفيش سعر مدخل'),
       kv('نسبة الزكاة', h('span', pct(gregorian ? ZAKAT_RATE_GREGORIAN : ZAKAT_RATE_HIJRI, gregorian ? 3 : 1), gregorian ? ' (سنة ميلادية)' : ' (سنة هجرية)')),
       hawl?.dueDate ? kv('موعد زكاتك القادم', h('span', date(hawl.dueDate), ' · ', hijri(hawl.dueDate))) : null),
-    nisab?.missingPrice ? alertBox({ tone: 'warning', message: 'ادخل سعر جرام الذهب أو الفضة عشان يظهر لك النصاب والزكاة بدقة.', action: { label: 'سجّل أسعار الذهب والفضة', onClick: () => openMetalPricesForm(ctx) } }) : null,
+    nisab.missingPrice ? alertBox({ tone: 'warning', message: `ادخل ${nisab.priceName}${nisab.karat === 21 ? digitize(' (أو سعر عيار 24 ونحسب منه)') : ''} عشان يظهر لك النصاب والزكاة بدقة.`, action: { label: 'سجّل أسعار الذهب والفضة', onClick: () => openMetalPricesForm(ctx) } }) : null,
     sub('الحول'),
     p(`الأصل في الحول إنه بالسنة الهجرية، والنسبة ${pct(ZAKAT_RATE_HIJRI, 1)}. ومن يحسب بالسنة الميلادية يزيد النسبة لـ ${pct(ZAKAT_RATE_GREGORIAN, 3)} عشان السنة الميلادية أطول بحوالي ${digitize('11')} يومًا. الاختيار بتاعك في الإعدادات (دلوقتي: ${gregorian ? 'ميلادي' : 'هجري'}).`),
     // no verified page names who holds which view on the continuity of the hawl (src/core/sources.js): both views
@@ -204,7 +204,7 @@ function zakat(ctx) {
       'يقارن الصافي بالنصاب، ولو بلغه يضرب في نسبة الزكاة.',
       'يربط الحول بتاريخ البداية اللي حددته، ويسجل مدفوعاتك ويظهر المتبقي.',
     ]),
-    source('المراجع: المعيار الشرعي لأيوفي رقم 35 (زكاة الأسهم)، وقرارا مجمع الفقه الإسلامي الدولي 28 (4/3) و121 (13/3)، وفتويا دار الإفتاء المصرية 8767 (زكاة الأسهم) و8848 (زكاة الحُلي). وباقي الأحكام من قواعد ميزان الشرعية، مع بيان الخلاف في مواضعه.', REFS.zakat),
+    source('المراجع: المعيار الشرعي لأيوفي رقم 35 (زكاة الأسهم)، وقرارا مجمع الفقه الإسلامي الدولي 28 (4/3) و121 (13/3)، وفتاوى دار الإفتاء المصرية 8767 (زكاة الأسهم) و8087 (مقدار النصاب) و8848 (زكاة الحُلي، والنصاب فيها كمان). وباقي الأحكام من قواعد ميزان الشرعية، مع بيان الخلاف في مواضعه.', REFS.zakat),
     linkRow(ctx, [
       { label: 'حاسبة الزكاة', route: 'zakat', icon: 'coins' },
       { label: 'الإعدادات', route: 'settings', icon: 'settings', variant: 'ghost' },

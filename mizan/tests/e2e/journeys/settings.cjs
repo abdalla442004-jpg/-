@@ -1,5 +1,6 @@
 // Settings + reports journey: immediate saves with validation, the digits sample, risk quiz, custom allocation and
-// expected returns (inputs named by their class), zakat hints (no unverified positions), categories (add, edit,
+// expected returns (inputs named by their class), zakat hints (no unverified positions), the gold nisab's karat (21
+// by default with Dar al-Ifta's fatwas linked, 24 naming no one, the missing 21K price hint), categories (add, edit,
 // delete + undo, the undo refused after a later change), recurring rules (no account yet: add one from the form; add,
 // post, skip, pause, delete + undo; a past start with auto-posting asks first and the next start does what it said),
 // backup export / import (plain, encrypted, broken, too big; the import's undo refused after a later change), backup
@@ -145,8 +146,53 @@ async function basics({ page, h, assert, shotsDir }) {
   assert.ok(!returnsSnap.includes('عملة أجنبية'), `no foreign-currency row\n${returnsSnap}`);
 
   // zakat choices
+  // The gold nisab's karat (settings.nisabGoldKarat), shown with the gold basis only: 21 by default, Dar al-Ifta's
+  // figure (its note names Dar al-Ifta and the field links fatwas 8087 and 8848, outside the option buttons); 24, pure
+  // gold, is the other known figure and names no one. With no 21K price saved, a hint says the nisab has no price (or,
+  // with a 24K price, that the 21K gram is worked out from it) and its button opens the metal prices form.
+  const [{ findUnverifiedTerms }, { sourcesFor }] = await Promise.all([esm('tests/unit/_investTerms.js'), esm('src/core/sources.js')]);
+  const karatField = page.locator('[data-field="nisabGoldKarat"]');
+  const karatState = () => karatField.locator('button.settings-option').evaluateAll((els) => els.map((b) => `${b.dataset.value}:${b.getAttribute('aria-checked')}`));
+  const karatMissing = () => karatField.locator('.settings-karat-missing');
+  assert.equal((await h.state()).settings.nisabGoldKarat, 21, 'karat 21 by default');
+  assert.deepEqual(await karatState(), ['21:true', '24:false'], 'the karat field shows 21 chosen');
+  const karatText = await karatField.innerText();
+  assert.ok(karatText.includes('85 جرام عيار 21') && karatText.includes('رقم دار الإفتاء المصرية: النصاب قيمة 85 جرام ذهب عيار 21 غير مشغول، يعني بسعر الجرام من غير مصنعية.'), `karat 21 option:\n${karatText}`);
+  assert.ok(karatText.includes('85 جرام عيار 24 (ذهب خالص)') && karatText.includes('الرقم المعروف التاني: قيمة 85 جرام ذهب خالص.'), `karat 24 option:\n${karatText}`);
+  assert.ok(karatText.includes('النصاب قيمة 85 جرام ذهب من العيار اللي تختاره، بسعر الجرام من غير مصنعية.'), `karat hint:\n${karatText}`);
+  assert.deepEqual(findUnverifiedTerms(karatText, sourcesFor(['ifta-fatwa-8087', 'ifta-fatwa-8848'])).map(String), [], 'the karat field names only the fatwas it links');
+  const karatLinks = await karatField.locator('a.source-link').evaluateAll((els) => els.map((a) => a.getAttribute('href')));
+  assert.deepEqual(karatLinks, sourcesFor(['ifta-fatwa-8087', 'ifta-fatwa-8848']).map((x) => x.url), 'the karat field links fatwas 8087 and 8848');
+  assert.equal(await karatField.locator('button a').count(), 0, 'the links stay outside the option buttons');
+  assert.equal(await karatMissing().locator('.field-hint').innerText(), 'سعر جرام الذهب عيار 21 مش متسجل، فالنصاب مش متحسب. سجّله من غير مصنعية في أسعار المعادن.');
+  await page.locator('#settings-zakat').scrollIntoViewIfNeeded();
+  await page.locator('#settings-zakat').screenshot({ path: path.join(shotsDir, 'settings-zakat-karat-21.png'), style: NO_CHROME });
+  await h.click('[data-field="nisabGoldKarat"] [data-value="24"]');
+  await h.expectToast('اتحفظ');
+  assert.equal((await h.state()).settings.nisabGoldKarat, 24);
+  assert.deepEqual(await karatState(), ['21:false', '24:true'], 'karat 24 chosen');
+  assert.ok((await page.locator('[data-field="nisabBasis"]').innerText()).includes('الذهب (85 جرام عيار 24)'), 'the gold basis names the karat');
+  assert.equal(await karatMissing().count(), 0, 'karat 24 needs no 21K price');
+  await page.locator('#settings-zakat').screenshot({ path: path.join(shotsDir, 'settings-zakat-karat-24.png'), style: NO_CHROME });
+  await h.click('[data-field="nisabGoldKarat"] [data-value="21"]');
+  assert.equal((await h.state()).settings.nisabGoldKarat, 21);
+  assert.ok((await page.locator('[data-field="nisabBasis"]').innerText()).includes('الذهب (85 جرام عيار 21)'), 'back to 21');
+  await h.click('سجّل سعر عيار 21');
+  await page.waitForSelector('.modal');
+  assert.ok((await h.modal().innerText()).includes('أسعار الذهب والفضة'), 'the hint opens the metal prices form');
+  await h.closeModal();
+  // a 24K price alone: the 21K gram is worked out from it (x 21 / 24), and the hint says so
+  await h.dispatch({ type: 'settings/update', patch: { metalPrices: { gold24: 660000 } } });
+  await h.settle(120);
+  assert.equal(await karatMissing().locator('.field-hint').innerText(), 'سعر جرام الذهب عيار 21 مش متسجل، فبنحسبه دلوقتي من سعر عيار 24 (× 21 ÷ 24). سجّل سعر عيار 21 من غير مصنعية في أسعار المعادن عشان النصاب يبقى بسعر السوق.');
+  await h.dispatch({ type: 'settings/update', patch: { metalPrices: { gold21: 577500 } } });
+  await h.settle(120);
+  assert.equal(await karatMissing().count(), 0, 'a 21K price saved: no hint');
+  await h.dispatch({ type: 'settings/update', patch: { metalPrices: { gold24: 0, gold21: 0 } } });
+  await h.settle(120);
   await h.click('الفضة (595 جرام)');
   assert.equal((await h.state()).settings.nisabBasis, 'silver');
+  assert.equal(await karatField.count(), 0, 'no karat on the silver basis');
   // each basis says what it does, and neither is called better (no verified page ranks them)
   const basisText = await page.locator('[data-field="nisabBasis"]').innerText();
   assert.ok(basisText.includes('النصاب أقل، فالزكاة بتجب على ناس أكتر.') && basisText.includes('النصاب أعلى، فالزكاة بتجب على ناس أقل.'), basisText);
@@ -160,7 +206,6 @@ async function basics({ page, h, assert, shotsDir }) {
   const zakatText = await page.locator('#settings-zakat').innerText();
   assert.ok(zakatText.includes('ما اتكلمش عن الأرباح الرأسمالية') && zakatText.includes('اسأل عالم تثق فيه'), 'capital-gains hint: the standard is silent, the choice is yours');
   assert.ok(!/عند (?:كثير من |بعض )?العلماء|الأشهر في الفتاوى/.test(zakatText), `no position attributed to scholars or fatwas:\n${zakatText}`);
-  const [{ findUnverifiedTerms }, { sourcesFor }] = await Promise.all([esm('tests/unit/_investTerms.js'), esm('src/core/sources.js')]);
   assert.deepEqual(findUnverifiedTerms(zakatText, sourcesFor(['aaoifi-ss21', 'ifta-fatwa-8848'])).map(String), [],
     'the zakat card names only the standard its hint relies on and the fatwa its jewelry notes cite');
   // the jewelry notes name who holds each view as Dar al-Ifta fatwa 8848 names them, and the field links that fatwa

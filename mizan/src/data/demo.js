@@ -414,8 +414,9 @@ export function buildDemoState({ today = '2026-12-09' } = {}) {
     metalPrices,
     metalPricesUpdatedAt: addDays(today, -3),
     hawlStartDate: addDays(today, -326), // about 10-11 months ago: the Hijri year is close to ending
-    // This household is below the gold nisab (85 g x 24K) but above the silver one (595 g),
-    // so the demo uses the silver basis to show a real zakat calculation. Users choose in settings.
+    // This household's zakatable net (about 549,000 EGP) is above the silver nisab (595 g) and the gold one at 21K
+    // (85 g, the default karat: 490,875 at the indicative prices) but below 85 g of 24K gold (561,000), so the demo uses
+    // the silver basis to show a real zakat calculation whichever gold karat is set. Users choose in settings.
     nisabBasis: 'silver',
     lastBackupAt: `${addDays(today, -6)}T18:30:00.000Z`,
   });

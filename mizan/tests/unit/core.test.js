@@ -234,6 +234,7 @@ test('schema: empty state validates, migrate fills defaults', () => {
   const m = migrate({ settings: { emergencyMonths: 3 }, accounts: [] });
   assert.equal(m.settings.emergencyMonths, 3);
   assert.equal(m.settings.nisabBasis, 'gold');
+  assert.equal(m.settings.nisabGoldKarat, 21, 'saved settings without the gold nisab karat get the default');
   assert.ok(m.categories.length >= DEFAULT_CATEGORIES.length);
   assert.throws(() => migrate({ schemaVersion: 999 }));
   assert.throws(() => migrate(null));

@@ -415,14 +415,15 @@ test('the SAR fund is a generic Islamic money-market fund, not a commodity-murab
   assert.ok(notes.includes('اشتراك شهري في الصندوق النقدي بالريال'));
 });
 
-test('net worth in EGP and per currency: plausible, below the gold nisab, above the silver nisab', () => {
+test('net worth in EGP and per currency: plausible, below 85 g of 24K gold, above the silver nisab', () => {
   const nw = netWorth(demo, TODAY);
   assert.equal(nw.currency, 'EGP');
   assert.deepEqual(Object.keys(nw.byCurrency).sort(), ['EGP', 'SAR']);
   assert.ok(nw.byCurrency.SAR.total > 800000 && nw.byCurrency.SAR.total < 1300000, `SAR total ${nw.byCurrency.SAR.total}`);
   const sarBase = convert(nw.byCurrency.SAR.total, 'SAR', 'EGP', demo.settings, TODAY);
   assert.ok(Math.abs(nw.total - nw.byCurrency.EGP.total - sarBase) <= 2, 'total = EGP part + SAR part at the current rate');
-  assert.ok(nw.total > 45000000 && nw.total < 56100000, `net worth ${nw.total}`);
+  // under 85 g of 24K gold at the indicative price (561,000 EGP; the default nisab, 85 g of 21K, is 490,875)
+  assert.ok(nw.total > 45000000 && nw.total < 85 * INDICATIVE_METAL_PRICES.gold24, `net worth ${nw.total}`);
   // idle money in the Egyptian account is still the story
   const bal = accountBalances(demo, TODAY);
   assert.ok(bal[byName(demo.accounts, 'بنك مصر').id] > 5000000);

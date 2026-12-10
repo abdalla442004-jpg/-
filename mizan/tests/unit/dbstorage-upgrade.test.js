@@ -95,6 +95,9 @@ test('upgrade through the store: migrated to the current schema, every amount an
   for (const k of ['digits', 'theme', 'hideAmounts', 'emergencyMonths', 'zakatJewelry', 'hawlStartDate', 'nisabBasis']) {
     assert.deepEqual(s.settings[k], V1.settings[k], `setting ${k} kept`);
   }
+  // the published data has no gold nisab karat: it opens with the default, 85 g of 21K gold (no schema bump)
+  assert.equal('nisabGoldKarat' in V1.settings, false);
+  assert.equal(s.settings.nisabGoldKarat, 21);
   for (const a of s.accounts) assert.equal(a.currency, 'EGP', a.name);
   for (const h of s.holdings) assert.equal(h.currency, 'EGP', h.name);
   for (const k of ['debts', 'goals', 'zakatRecords']) for (const x of s[k]) assert.equal(x.currency, 'EGP', `${k} ${x.id}`);
