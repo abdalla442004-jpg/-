@@ -24,13 +24,27 @@ function anchorDay(dateISO, rule) {
   return monthEnd && start > day ? start : day;
 }
 
-/** Next occurrence after dateISO. Monthly/yearly keep the anchor day (see anchorDay). */
+/**
+ * Next occurrence after dateISO. Monthly/yearly keep the anchor day (see anchorDay). null when there is none that
+ * is a valid date (past year 9999, or dateISO itself invalid): callers stop there instead of throwing.
+ */
 export function nextOccurrence(dateISO, rule) {
+  if (!isValidISO(dateISO)) return null;
   const n = stepOf(rule);
-  if (rule.frequency === 'weekly') return addDays(dateISO, 7 * n);
-  const anchor = anchorDay(dateISO, rule);
-  if (rule.frequency === 'yearly') return addMonths(dateISO, 12 * n, anchor);
-  return addMonths(dateISO, n, anchor);
+  let next;
+  if (rule.frequency === 'weekly') next = addDays(dateISO, 7 * n);
+  else next = addMonths(dateISO, (rule.frequency === 'yearly' ? 12 : 1) * n, anchorDay(dateISO, rule));
+  return isValidISO(next) ? next : null;
+}
+
+/**
+ * The first occurrence of the rule on or after `asOf` (null when none): where a rule that fell behind continues
+ * when the missed occurrences are skipped (not recorded).
+ */
+export function firstOccurrenceFrom(rule, asOf) {
+  let d = isValidISO(rule.nextDate) ? rule.nextDate : rule.startDate;
+  for (let i = 0; d && d < asOf && i < SAFETY_LIMIT * 10; i += 1) d = nextOccurrence(d, rule);
+  return d && d >= asOf ? d : null;
 }
 
 function withinEnd(rule, date) {
@@ -42,6 +56,7 @@ export function dueOccurrences(rule, asOf, max = 24) {
   if (!rule || rule.active === false) return [];
   const out = [];
   let d = rule.nextDate || rule.startDate;
+  if (!isValidISO(d)) return out;
   while (d && d <= asOf && withinEnd(rule, d) && out.length < max) {
     out.push(d);
     d = nextOccurrence(d, rule);
@@ -49,15 +64,20 @@ export function dueOccurrences(rule, asOf, max = 24) {
   return out;
 }
 
-/** Due occurrences; each carries the native template `amount` + `currency` and `amountBase` (at the occurrence date). */
+/**
+ * Due occurrences; each carries the native template `amount` + `currency` and `amountBase` (at the occurrence date).
+ * A rule that cannot be read (no template, broken dates) is skipped: one bad rule never breaks the screens.
+ */
 export function pendingRecurring(state, asOf) {
   const out = [];
   for (const rule of state.recurring || []) {
-    const currency = templateCurrency(state, rule);
-    const amount = rule.template.amount;
-    for (const date of dueOccurrences(rule, asOf)) {
-      out.push({ rule, date, amount, currency, amountBase: toBase(amount, currency, state.settings, date) });
-    }
+    try {
+      const currency = templateCurrency(state, rule);
+      const amount = rule.template.amount;
+      for (const date of dueOccurrences(rule, asOf)) {
+        out.push({ rule, date, amount, currency, amountBase: toBase(amount, currency, state.settings, date) });
+      }
+    } catch { /* skipped (see above) */ }
   }
   return out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
 }
@@ -76,16 +96,19 @@ export function upcomingRecurring(state, asOf, days = 30) {
   const limit = addDays(asOf, days);
   const out = [];
   for (const rule of state.recurring || []) {
-    if (rule.active === false) continue;
-    const currency = templateCurrency(state, rule);
-    let d = rule.nextDate || rule.startDate;
-    for (let i = 0; d && d <= limit && withinEnd(rule, d) && i < SAFETY_LIMIT; i += 1) {
-      if (d > asOf) {
-        const amount = rule.template.amount;
-        out.push({ rule, date: d, amount, currency, amountBase: toBase(amount, currency, state.settings, d) });
+    if (!rule || rule.active === false) continue;
+    try {
+      const currency = templateCurrency(state, rule);
+      let d = rule.nextDate || rule.startDate;
+      if (!isValidISO(d)) continue;
+      for (let i = 0; d && d <= limit && withinEnd(rule, d) && i < SAFETY_LIMIT; i += 1) {
+        if (d > asOf) {
+          const amount = rule.template.amount;
+          out.push({ rule, date: d, amount, currency, amountBase: toBase(amount, currency, state.settings, d) });
+        }
+        d = nextOccurrence(d, rule);
       }
-      d = nextOccurrence(d, rule);
-    }
+    } catch { /* a rule that cannot be read is skipped, like in pendingRecurring */ }
   }
   return out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
 }

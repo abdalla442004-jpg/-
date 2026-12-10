@@ -17,9 +17,10 @@ import {
 import { roundMinor } from '../core/money.js';
 import { isValidISO, isValidMonthKey } from '../core/dates.js';
 import {
-  createEmptyState, migrate, validateState, makeAccount, makeCategory, makeTransaction, makeHolding,
+  createEmptyState, loadableState, makeAccount, makeCategory, makeTransaction, makeHolding,
   makeGoal, makeDebt, makeRecurring, makeZakatRecord, makeSnapshot, settingsPatchErrors, ledgerViolations,
-  txCurrencyIssue, MAX_MINOR, MAX_QUANTITY,
+  txCurrencyIssue, isValidPricePoint, MAX_MINOR, MAX_QUANTITY, MAX_INTERVAL, MAX_PRICE_HISTORY, MAX_NAME_LENGTH,
+  MAX_NOTE_LENGTH,
 } from '../core/schema.js';
 import { holdingPositions, debtBalances } from '../domain/ledger.js';
 import { nextOccurrence, materializeRecurring } from '../domain/recurring.js';
@@ -37,8 +38,8 @@ const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isInt = (v) => Number.isSafeInteger(v);
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const hasText = (v) => typeof v === 'string' && v.trim().length > 0;
-const MAX_PRICE_HISTORY = 120;
 const QTY_EPSILON = 1e-6;
+const MAX_TAGS = 20;
 const MSG_NOT_FOUND = 'العنصر المطلوب غير موجود';
 
 // ---------------------------------------------------------------------------
@@ -93,6 +94,29 @@ function reqDate(raw, k, message, { nullable = false } = {}) {
 }
 
 const MSG_PCT = 'النسبة لازم تكون بين 0 و100';
+
+/** Free text of an entity: every stored item stays far below the storage limit of one document (SPEC §7.1). */
+const TEXT_LIMITS = {
+  name: [MAX_NAME_LENGTH, `الاسم طويل قوي، الحد ${MAX_NAME_LENGTH} حرف`],
+  person: [MAX_NAME_LENGTH, `الاسم طويل قوي، الحد ${MAX_NAME_LENGTH} حرف`],
+  institution: [MAX_NAME_LENGTH, `اسم البنك أو الشركة طويل قوي، الحد ${MAX_NAME_LENGTH} حرف`],
+  icon: [MAX_NAME_LENGTH, 'الأيقونة طويلة قوي'],
+  color: [MAX_NAME_LENGTH, 'اللون غير صحيح'],
+  note: [MAX_NOTE_LENGTH, `الملاحظة طويلة قوي، الحد ${MAX_NOTE_LENGTH} حرف`],
+  notes: [MAX_NOTE_LENGTH, `الملاحظة طويلة قوي، الحد ${MAX_NOTE_LENGTH} حرف`],
+};
+
+/** Fails when a text field of a built entity (or of its recurring template) is over its limit, or it has too many tags. */
+function checkTexts(item) {
+  for (const [k, [max, message]] of Object.entries(TEXT_LIMITS)) {
+    if (typeof item[k] === 'string' && item[k].length > max) fail(message, k);
+  }
+  if (Array.isArray(item.tags)) {
+    if (item.tags.length > MAX_TAGS) fail(`الوسوم كتير قوي، الحد ${MAX_TAGS} وسم`, 'tags');
+    if (item.tags.some((t) => String(t).length > MAX_NAME_LENGTH)) fail(`الوسم طويل قوي، الحد ${MAX_NAME_LENGTH} حرف`, 'tags');
+  }
+  if (isObj(item.template)) checkTexts(item.template);
+}
 
 // ---------------------------------------------------------------------------
 // Currencies (SPEC §13.2): codes, defaults and locks
@@ -209,13 +233,17 @@ const DEDICATED_SETTINGS = {
  * settings/update { patch }. metalPrices are quoted in metalPricesCurrency: when the patch changes that currency,
  * every saved price the patch does not re-enter is converted into the new currency at today's rate (a standing
  * price, like the money settings of settings/setBaseCurrency) instead of being re-read in it; converting alone does
- * not count as a price update (metalPricesUpdatedAt is kept).
+ * not count as a price update (metalPricesUpdatedAt is kept). Prices sent set metalPricesUpdatedAt to the
+ * metalPricesUpdatedAt sent with them (the day they were read, not after today), else to today.
  */
 function settingsUpdate(state, action, env) {
   // an undefined value means "not sent" (as in the validation), so it never wipes a setting
   const patch = Object.fromEntries(Object.entries(requirePatch(action)).filter(([, v]) => v !== undefined));
   for (const [k, message] of Object.entries(DEDICATED_SETTINGS)) if (k in patch) fail(message, k);
   validateSettingsPatch(patch);
+  // the day the metal prices were read (e.g. the day the hawl completed, SPEC §6.2): never a future day
+  const pricesDate = patch.metalPricesUpdatedAt || null;
+  if (pricesDate && pricesDate > env.today) fail('تاريخ الأسعار مينفعش يكون بعد النهارده', 'metalPricesUpdatedAt');
   const next = { ...state.settings, ...patch };
   if ('expectedReturns' in patch) next.expectedReturns = { ...state.settings.expectedReturns, ...patch.expectedReturns };
   const sent = 'metalPrices' in patch ? patch.metalPrices : {};
@@ -231,7 +259,7 @@ function settingsUpdate(state, action, env) {
       kept[metal] = converted; // 6 decimals of a minor unit (convertPrice): the nisab stays what it was
     }
     next.metalPrices = { ...state.settings.metalPrices, ...kept, ...sent };
-    if (Object.keys(sent).length) next.metalPricesUpdatedAt = env.today;
+    if (Object.keys(sent).length) next.metalPricesUpdatedAt = pricesDate || env.today;
   }
   return withMeta(state, { settings: next }, env);
 }
@@ -248,12 +276,17 @@ function convertSetting(minor, from, to, settings, date, { stepUnits = 1, minUni
   return Math.min(MAX_MINOR, Math.max(roundMinor(info.amount / step) * step, minUnits * unit));
 }
 
+const BASE_MONEY_SETTINGS = ['estimatedMonthlyIncome', 'estimatedMonthlyExpenses', 'minActionAmount', 'roundingStep'];
+
 /**
  * settings/setBaseCurrency { currency }: budgets and the money settings are in the base currency, so they are
  * converted at the current rate (SPEC §13.5): budgets and the monthly estimates to whole units (a positive one
  * stays at least 1 unit), minActionAmount to tens of units (at least 10 units when positive), roundingStep to
  * whole units (at least 1). Balances, rates, metal prices, goals, zakat records and snapshots keep their own
  * currency. Same currency: no-op (the state is returned as is).
+ * Switching back is lossless: meta.baseSwitch keeps the values from before the last switch and what they became;
+ * switching back to that currency restores every value the user has not changed since (instead of converting the
+ * rounded value again), and converts only the changed or new ones.
  */
 function settingsSetBaseCurrency(state, action, env) {
   const to = action.currency;
@@ -264,19 +297,39 @@ function settingsSetBaseCurrency(state, action, env) {
   // a budget or a setting is a standing amount, not a dated flow: it converts at today's rate
   const conv = (minor, opts) => convertSetting(minor, from, to, s, env.today, opts);
   const whole = (minor) => conv(minor, { minUnits: minor > 0 ? 1 : 0 });
+  const last = isObj(state.meta && state.meta.baseSwitch) ? state.meta.baseSwitch : null;
+  const back = last && last.from === to && last.to === from ? last : null;
+  /** The value from before the last switch when this is the switch back and the value is still what it became. */
+  const restored = (current, original, converted) => (back && isInt(original) && converted === current ? original : null);
   const budgets = {};
   for (const [month, map] of Object.entries(state.budgets || {})) {
-    budgets[month] = Object.fromEntries(Object.entries(map || {}).map(([catId, amount]) => [catId, whole(amount)]));
+    budgets[month] = Object.fromEntries(Object.entries(map || {}).map(([catId, amount]) => {
+      const kept = restored(amount, back?.budgets?.original?.[month]?.[catId], back?.budgets?.converted?.[month]?.[catId]);
+      return [catId, kept !== null ? kept : whole(amount)];
+    }));
   }
-  const settings = {
-    ...s,
-    currency: to,
-    estimatedMonthlyIncome: whole(s.estimatedMonthlyIncome),
-    estimatedMonthlyExpenses: whole(s.estimatedMonthlyExpenses),
-    minActionAmount: conv(s.minActionAmount, { stepUnits: 10, minUnits: s.minActionAmount > 0 ? 10 : 0 }),
-    roundingStep: conv(s.roundingStep, { minUnits: 1 }),
+  const compute = {
+    estimatedMonthlyIncome: () => whole(s.estimatedMonthlyIncome),
+    estimatedMonthlyExpenses: () => whole(s.estimatedMonthlyExpenses),
+    minActionAmount: () => conv(s.minActionAmount, { stepUnits: 10, minUnits: s.minActionAmount > 0 ? 10 : 0 }),
+    roundingStep: () => conv(s.roundingStep, { minUnits: 1 }),
   };
-  return withMeta(state, { settings, budgets }, env);
+  const settings = { ...s, currency: to };
+  for (const k of BASE_MONEY_SETTINGS) {
+    const kept = restored(s[k], back?.original?.[k], back?.converted?.[k]);
+    settings[k] = kept !== null ? kept : compute[k]();
+  }
+  const meta = { ...state.meta };
+  if (back) delete meta.baseSwitch;
+  else {
+    meta.baseSwitch = {
+      from, to, date: env.today,
+      original: Object.fromEntries(BASE_MONEY_SETTINGS.map((k) => [k, s[k]])),
+      converted: Object.fromEntries(BASE_MONEY_SETTINGS.map((k) => [k, settings[k]])),
+      budgets: { original: state.budgets || {}, converted: budgets },
+    };
+  }
+  return withMeta(state, { settings, budgets, meta }, env);
 }
 
 // ---------------------------------------------------------------------------
@@ -339,6 +392,7 @@ function checkGoalRef(state, goalId) {
 
 function checkAccount(state, account) {
   if (!hasText(account.name)) fail('اسم الحساب مطلوب', 'name');
+  checkTexts(account);
   checkGoalRef(state, account.goalId);
 }
 
@@ -390,6 +444,7 @@ function categoryAdd(state, action, env) {
   if (!hasText(raw.name)) fail('اسم التصنيف مطلوب', 'name');
   if (raw.kind !== 'income' && raw.kind !== 'expense') fail('نوع التصنيف لازم يكون دخل أو مصروف', 'kind');
   const category = makeCategory({ ...raw, id: env.uid('cat'), system: false }, env);
+  checkTexts(category);
   return withMeta(state, { categories: [...state.categories, category] }, env);
 }
 
@@ -404,6 +459,7 @@ function categoryUpdate(state, action, env) {
     if (used) fail('مينفعش تغيّر نوع تصنيف مستخدم في معاملات', 'kind');
   }
   const category = makeCategory(merged, env);
+  checkTexts(category);
   return withMeta(state, { categories: replaceById(state.categories, old.id, category) }, env);
 }
 
@@ -445,6 +501,7 @@ function budgetSet(state, action, env) {
     nextMonth = rest;
   } else {
     if (!(isInt(amount) && amount >= 0)) fail('مبلغ الميزانية لازم يكون رقم صحيح لا يقل عن صفر', 'amount');
+    if (amount > MAX_MINOR) fail('المبلغ كبير جدًا', 'amount');
     nextMonth = { ...current, [action.categoryId]: amount };
   }
   const budgets = { ...state.budgets };
@@ -484,6 +541,7 @@ function normalizeTx(state, raw, env, ctx = {}) {
     fail('اتجاه التسوية لازم يكون زيادة أو نقص', 'direction');
   }
   const tx = makeTransaction(raw, env);
+  checkTexts(tx);
   const prev = ctx.previous;
 
   const checkAcc = (id, field) => {
@@ -569,6 +627,7 @@ function txDelete(state, action, env) {
 
 function checkHolding(state, h) {
   if (!hasText(h.name)) fail('اسم الاستثمار مطلوب', 'name');
+  checkTexts(h);
   checkGoalRef(state, h.goalId);
 }
 
@@ -589,6 +648,10 @@ function checkHoldingRaw(raw) {
   reqDate(raw, 'openingDate', 'تاريخ الاستثمار غير صحيح');
   reqDate(raw, 'maturityDate', 'تاريخ الاستحقاق غير صحيح', { nullable: true });
   reqDate(raw, 'priceDate', 'تاريخ السعر غير صحيح', { nullable: true });
+  // the price history: [{ date, price }] (makeHolding sorts it, keeps one point per date and the newest ones)
+  if (present(raw, 'prices') && !(Array.isArray(raw.prices) && raw.prices.every(isValidPricePoint))) {
+    fail('سجل الأسعار غير صحيح: كل سعر محتاج تاريخ صحيح ومبلغ من صفر لحد 100 مليار', 'prices');
+  }
 }
 
 /**
@@ -634,6 +697,7 @@ function holdingDelete(state, action, env) {
 function holdingSetPrice(state, action, env) {
   const h = findIn(state.holdings, action.id);
   if (!(isNum(action.price) && action.price > 0)) fail('السعر لازم يكون أكبر من صفر', 'price');
+  if (action.price > MAX_MINOR) fail('السعر كبير جدًا', 'price');
   if (!isValidISO(action.date)) fail('تاريخ السعر غير صحيح', 'date');
   const prices = [...h.prices.filter((p) => p.date !== action.date), { date: action.date, price: action.price }]
     .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
@@ -655,7 +719,9 @@ function checkRuleRaw(raw) {
   if ('frequency' in raw && !Object.prototype.hasOwnProperty.call(RECURRING_FREQUENCIES, raw.frequency)) {
     fail('نوع التكرار غير معروف', 'frequency');
   }
-  if ('interval' in raw && !(isInt(raw.interval) && raw.interval >= 1)) fail('الفاصل لازم يكون رقم صحيح لا يقل عن 1', 'interval');
+  if ('interval' in raw && !(isInt(raw.interval) && raw.interval >= 1 && raw.interval <= MAX_INTERVAL)) {
+    fail(`الفاصل لازم يكون رقم صحيح من 1 لـ ${MAX_INTERVAL}`, 'interval');
+  }
   if ('startDate' in raw && !isValidISO(raw.startDate)) fail('تاريخ البداية غير صحيح', 'startDate');
   if ('nextDate' in raw && !isValidISO(raw.nextDate)) fail('تاريخ الاستحقاق القادم غير صحيح', 'nextDate');
   if ('endDate' in raw && raw.endDate !== null && raw.endDate !== undefined && !isValidISO(raw.endDate)) {
@@ -668,6 +734,7 @@ function normalizeRule(state, raw, env) {
   if (!isObj(raw.template)) fail('قالب المعاملة المتكررة مطلوب', 'template');
   const rule = makeRecurring(raw, env);
   if (!rule.name) rule.name = rule.template.note || TX_TYPES[rule.template.type].label;
+  checkTexts(rule);
   if (rule.endDate && rule.endDate < rule.startDate) fail('تاريخ النهاية قبل تاريخ البداية', 'endDate');
   // validate the template like a transaction (ledger-dependent checks happen when it is posted), with the
   // template's own toAmount/currency so an invalid one is refused rather than silently dropped
@@ -735,16 +802,22 @@ function recurringPost(state, action, env) {
   const toAmount = postedToAmount(state, rule, data, action);
   if (toAmount !== undefined) data.toAmount = toAmount;
   const tx = normalizeTx(state, { ...data, id: env.uid('tx'), createdAt: env.now }, env);
-  const nextRule = { ...rule, nextDate: nextOccurrence(rule.nextDate || date, rule) };
+  const nextRule = advanceRule(rule, rule.nextDate || date);
   return withMeta(state, {
     transactions: [...state.transactions, tx],
     recurring: replaceById(state.recurring, rule.id, nextRule),
   }, env);
 }
 
+/** The rule moved to its occurrence after `from`; when there is none (past year 9999) the rule is paused instead. */
+function advanceRule(rule, from) {
+  const nextDate = nextOccurrence(from, rule);
+  return nextDate ? { ...rule, nextDate } : { ...rule, active: false };
+}
+
 function recurringSkip(state, action, env) {
   const rule = findIn(state.recurring, action.id);
-  const nextRule = { ...rule, nextDate: nextOccurrence(rule.nextDate, rule) };
+  const nextRule = advanceRule(rule, rule.nextDate);
   return withMeta(state, { recurring: replaceById(state.recurring, rule.id, nextRule) }, env);
 }
 
@@ -761,6 +834,7 @@ function checkGoalRaw(raw) {
 
 function checkGoal(goal) {
   if (!hasText(goal.name)) fail('اسم الهدف مطلوب', 'name');
+  checkTexts(goal);
   if (!(goal.targetAmount > 0)) fail('مبلغ الهدف لازم يكون أكبر من صفر', 'targetAmount');
 }
 
@@ -800,6 +874,7 @@ function goalDelete(state, action, env) {
 
 function checkDebt(debt) {
   if (!hasText(debt.person)) fail('اسم الشخص مطلوب', 'person');
+  checkTexts(debt);
 }
 
 function checkDebtRaw(raw) {
@@ -902,6 +977,7 @@ function zakatCloseHawl(state, action, env) {
     fail('تاريخ تقييم الزكاة غير صحيح', 'valuationDate');
   }
   const record = makeZakatRecord({ ...raw, id: env.uid('zk') }, entityEnv(state, env));
+  checkTexts(record);
   if (record.hawlStart && record.hawlStart > record.hawlEnd) fail('بداية الحول بعد نهايته', 'hawlStart');
   if (record.valuationDate && record.valuationDate > record.hawlEnd) fail('تاريخ تقييم الزكاة بعد نهاية الحول', 'valuationDate');
   if (state.zakatRecords.some((z) => z.hawlEnd === record.hawlEnd)) fail('الحول ده اتقفل قبل كده', 'hawlEnd');
@@ -929,18 +1005,23 @@ function snapshotUpsert(state, action, env) {
   return withMeta(state, { snapshots: list }, env);
 }
 
+/**
+ * state/replace { state }: migrate + validateState; out-of-range values (an oversized price or budget, an interval
+ * past MAX_INTERVAL...) are repaired (schema repairState) instead of refusing the whole file, so a backup kept
+ * from damaged data can still be restored. Refused when anything else is wrong (ledger-only problems refuse too:
+ * an import must be clean).
+ */
 function stateReplace(state, action, env) {
-  let migrated;
+  let loaded;
   try {
-    migrated = migrate(action.state);
+    loaded = loadableState(action.state);
   } catch (e) {
     throw new ValidationError(e.message || 'البيانات غير صالحة', 'state');
   }
-  const result = validateState(migrated);
-  if (!result.ok) {
-    throw new ValidationError(result.errors.slice(0, 3).map((e) => e.message).join('، '), 'state');
+  if (!loaded.state || loaded.errors.length) {
+    throw new ValidationError(loaded.errors.slice(0, 3).map((e) => e.message).join('، ') || 'البيانات غير صالحة', 'state');
   }
-  return { ...migrated, meta: { ...migrated.meta, updatedAt: env.now } };
+  return { ...loaded.state, meta: { ...loaded.state.meta, updatedAt: env.now } };
 }
 
 function stateReset(state, action, env) {

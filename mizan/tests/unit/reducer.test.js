@@ -1122,12 +1122,27 @@ test('settings/setBaseCurrency converts budgets and money settings at today\'s r
   assert.equal(s.meta.updatedAt, NOW);
   // new entities now default to SAR
   assert.equal(run(s, { type: 'account/add', account: { name: 'الراجحي' } }).accounts.at(-1).currency, 'SAR');
-  // and back to EGP
+  // and back to EGP: the round trip is lossless (meta.baseSwitch restores every value not changed meanwhile)
   const e = run(s, { type: 'settings/setBaseCurrency', currency: 'EGP' });
   assert.equal(e.settings.currency, 'EGP');
-  assert.equal(e.settings.estimatedMonthlyIncome, egp(20005)); // 1,396 x 14.33 = 20,004.68
-  assert.equal(e.settings.minActionAmount, egp(430)); // 30 x 14.33 = 429.9 -> tens of pounds
-  assert.equal(e.settings.roundingStep, egp(14)); // 14.33 -> whole pounds
+  assert.equal(e.settings.estimatedMonthlyIncome, egp(20000));
+  assert.equal(e.settings.minActionAmount, egp(500));
+  assert.equal(e.settings.roundingStep, egp(10));
+  assert.deepEqual(e.budgets, state.budgets);
+  assert.equal(e.meta.baseSwitch, undefined);
+  // a value changed while the base was SAR converts at today's rate; the untouched ones are restored
+  const changed = run(run(s, { type: 'settings/update', patch: { estimatedMonthlyIncome: sar(1500) } }),
+    { type: 'budget/set', month: 'default', categoryId: 'exp_food', amount: sar(500) });
+  const e2 = run(changed, { type: 'settings/setBaseCurrency', currency: 'EGP' });
+  assert.equal(e2.settings.estimatedMonthlyIncome, egp(21495)); // 1,500 x 14.33
+  assert.equal(e2.budgets.default.exp_food, egp(7165)); // 500 x 14.33
+  assert.equal(e2.budgets.default.exp_transport, egp(5)); // restored, not 14.33
+  assert.equal(e2.settings.minActionAmount, egp(500));
+  // without a recorded switch (or to another direction) values convert as before
+  const noMemo = run({ ...s, meta: { ...s.meta, baseSwitch: undefined } }, { type: 'settings/setBaseCurrency', currency: 'EGP' });
+  assert.equal(noMemo.settings.estimatedMonthlyIncome, egp(20005)); // 1,396 x 14.33 = 20,004.68
+  assert.equal(noMemo.settings.minActionAmount, egp(430)); // 30 x 14.33 = 429.9 -> tens of pounds
+  assert.equal(noMemo.settings.roundingStep, egp(14)); // 14.33 -> whole pounds
   // same currency: the very same state; unknown codes are refused
   assert.equal(run(state, { type: 'settings/setBaseCurrency', currency: 'EGP' }), state);
   for (const currency of ['USD', undefined, null, 'egp']) bad(() => run(state, { type: 'settings/setBaseCurrency', currency }), 'currency');

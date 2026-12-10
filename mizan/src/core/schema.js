@@ -15,6 +15,13 @@ export { SCHEMA_VERSION };
 /** Sanity caps so sums of minor units can never lose precision (1e13 minor = 100 billion EGP). */
 export const MAX_MINOR = 1e13;
 export const MAX_QUANTITY = 1e12;
+/** A recurring rule repeats at most every 120 periods (10 years monthly, 120 years yearly): dates stay 4-digit years. */
+export const MAX_INTERVAL = 120;
+/** Price points kept per holding (the newest ones), so one holding never grows into an oversized stored item. */
+export const MAX_PRICE_HISTORY = 120;
+/** Free text caps (characters), so one item never approaches the storage limit of a single document. */
+export const MAX_NAME_LENGTH = 120;
+export const MAX_NOTE_LENGTH = 2000;
 const QTY_EPSILON = 1e-6;
 
 const COLLECTIONS = ['accounts', 'categories', 'transactions', 'holdings', 'recurring', 'goals', 'debts', 'zakatRecords', 'snapshots'];
@@ -148,6 +155,17 @@ export function makeTransaction(data = {}, env) {
   return tx;
 }
 
+/** A stored price point: { date: ISO, price: 0..MAX_MINOR minor units per unit }. */
+export const isValidPricePoint = (p) => isObj(p) && isValidISO(p.date) && isNum(p.price) && p.price >= 0 && p.price <= MAX_MINOR;
+
+/** Valid price points sorted by date, one per date (the last one given wins), the newest MAX_PRICE_HISTORY kept. */
+export function normalizePrices(list) {
+  if (!Array.isArray(list)) return [];
+  const byDate = new Map();
+  for (const p of list) if (isValidPricePoint(p)) byDate.set(p.date, { date: p.date, price: p.price });
+  return [...byDate.values()].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)).slice(-MAX_PRICE_HISTORY);
+}
+
 /**
  * purificationPct: a number 0-100, or null = unknown (not a declared 0%): stocks and equity funds start unknown
  * unless a value is given, so the purification engine asks for it (needsPct) instead of assuming nothing is due.
@@ -172,7 +190,7 @@ export function makeHolding(data = {}, env) {
     price: Math.max(0, numOr(data.price, 0)), // minor units per unit (may be fractional, e.g. fund NAV)
     priceDate: isoOr(data.priceDate, null),
     priceSource: pick(data.priceSource, PRICE_SOURCES, 'manual'),
-    prices: Array.isArray(data.prices) ? data.prices.filter((p) => isValidISO(p?.date) && numOr(p?.price, -1) >= 0) : [],
+    prices: normalizePrices(data.prices),
     expectedReturnPct: numOr(data.expectedReturnPct, null), // null -> settings.expectedReturns[assetClass]
     maturityDate: isoOr(data.maturityDate, null),
     liquidity: pick(data.liquidity, LIQUIDITY_LEVELS, cls.liquidity),
@@ -253,7 +271,7 @@ export function makeRecurring(data = {}, env) {
     name: str(data.name),
     template,
     frequency: pick(data.frequency, RECURRING_FREQUENCIES, 'monthly'),
-    interval: Math.max(1, intOr(data.interval, 1)),
+    interval: Math.min(MAX_INTERVAL, Math.max(1, intOr(data.interval, 1))),
     startDate,
     nextDate: isoOr(data.nextDate, startDate),
     endDate: isoOr(data.endDate, null),
@@ -718,7 +736,7 @@ export function validateState(state) {
     if (t.toAccountId && !idSets.accounts.has(t.toAccountId)) warn(`${p}.template.toAccountId`, 'مرتبط بحساب غير موجود');
     if (t.debtId && !idSets.debts.has(t.debtId)) warn(`${p}.template.debtId`, 'مرتبط بدين غير موجود');
     if (t.categoryId && !idSets.categories.has(t.categoryId)) warn(`${p}.template.categoryId`, 'تصنيف غير موجود');
-    if (!isInt(r.interval) || r.interval < 1) err(`${p}.interval`, 'فاصل التكرار غير صحيح');
+    if (!isInt(r.interval) || r.interval < 1 || r.interval > MAX_INTERVAL) err(`${p}.interval`, 'فاصل التكرار غير صحيح');
     for (const k of ['startDate', 'nextDate']) if (!isValidISO(r[k])) err(`${p}.${k}`, 'تاريخ غير صحيح');
     if (!optISO(r.endDate)) err(`${p}.endDate`, 'تاريخ نهاية غير صحيح');
   });
@@ -795,4 +813,128 @@ export function validateState(state) {
     });
   }
   return { ok: errors.length === 0, errors, warnings };
+}
+
+// ---------------------------------------------------------------------------
+// Repair: one bad stored value must never make the whole state unusable (SPEC §7.2).
+// ---------------------------------------------------------------------------
+
+/** Default of a settings key (or of one key inside an object setting), or undefined when there is none. */
+function defaultSetting(key, sub) {
+  const d = DEFAULT_SETTINGS[key];
+  if (sub === undefined) return d === undefined ? undefined : clone(d);
+  return isObj(d) && d[sub] !== undefined ? clone(d[sub]) : undefined;
+}
+
+/**
+ * Fixes the out-of-range values validateState rejects that an older version or a bad request could have stored,
+ * keeping everything else as it is: a settings value its validation rejects goes back to its default (an unknown
+ * key inside an object setting is dropped); invalid price points of a holding are dropped (the newest
+ * MAX_PRICE_HISTORY kept) and an invalid current price falls back to the newest valid point (else 0, no date);
+ * a recurring interval is brought into 1..MAX_INTERVAL and a rule whose next date cannot be read is paused (its
+ * next date back to its start); an invalid budget amount is dropped. Never touches money already recorded
+ * (transactions, balances, debts, zakat records). Pure: the input is not mutated.
+ * Returns { state, fixes: [{ path, message }] } (state is the input itself when nothing was fixed).
+ */
+export function repairState(state) {
+  const fixes = [];
+  if (!isObj(state)) return { state, fixes };
+  const out = { ...state };
+  const fix = (path, message) => fixes.push({ path, message });
+
+  if (isObj(state.settings)) {
+    const errs = settingsPatchErrors(state.settings, { strictKeys: false });
+    if (errs.length) {
+      const settings = { ...state.settings };
+      for (const e of errs) {
+        const [key, rest] = String(e.path).split(/\.(.*)/s);
+        const top = key.replace(/\[\d+\]$/, '');
+        if (rest !== undefined && isObj(settings[top])) {
+          const inner = { ...settings[top] };
+          const d = defaultSetting(top, rest);
+          if (d === undefined) delete inner[rest]; else inner[rest] = d;
+          settings[top] = inner;
+        } else {
+          const d = defaultSetting(top);
+          if (d === undefined) delete settings[top]; else settings[top] = d;
+        }
+        fix(`settings.${e.path}`, 'رجّعنا إعداد قيمته مش منطقية لقيمته الافتراضية');
+      }
+      out.settings = settings;
+    }
+  }
+
+  if (Array.isArray(state.holdings)) {
+    let changed = false;
+    const holdings = state.holdings.map((h, i) => {
+      if (!isObj(h)) return h;
+      let next = h;
+      if (h.prices !== undefined && !(Array.isArray(h.prices) && h.prices.every(isValidPricePoint))) {
+        next = { ...next, prices: normalizePrices(h.prices) };
+        fix(`holdings[${i}].prices`, 'شلنا أسعار مش منطقية من سجل أسعار استثمار');
+      }
+      if (next.price !== undefined && !inRange(next.price, 0, MAX_MINOR)) {
+        const last = normalizePrices(next.prices).at(-1);
+        next = { ...next, price: last ? last.price : 0, priceDate: last ? last.date : null };
+        fix(`holdings[${i}].price`, 'رجّعنا سعر استثمار مش منطقي لآخر سعر صحيح متسجّل');
+      }
+      if (next !== h) changed = true;
+      return next;
+    });
+    if (changed) out.holdings = holdings;
+  }
+
+  if (Array.isArray(state.recurring)) {
+    let changed = false;
+    const recurring = state.recurring.map((r, i) => {
+      if (!isObj(r)) return r;
+      let next = r;
+      if (!isInt(r.interval) || r.interval < 1 || r.interval > MAX_INTERVAL) {
+        const interval = isNum(r.interval) ? Math.min(MAX_INTERVAL, Math.max(1, Math.round(r.interval))) : 1;
+        next = { ...next, interval };
+        fix(`recurring[${i}].interval`, `خلّينا فاصل تكرار معاملة متكررة بين 1 و${MAX_INTERVAL}`);
+      }
+      if (!isValidISO(next.nextDate) && isValidISO(next.startDate)) {
+        next = { ...next, nextDate: next.startDate, active: false };
+        fix(`recurring[${i}].nextDate`, 'وقّفنا معاملة متكررة تاريخها الجاي مش مفهوم، راجعها من الإعدادات');
+      }
+      if (next !== r) changed = true;
+      return next;
+    });
+    if (changed) out.recurring = recurring;
+  }
+
+  if (isObj(state.budgets)) {
+    let budgets = state.budgets;
+    for (const [month, map] of Object.entries(state.budgets)) {
+      if (!isObj(map)) continue;
+      const bad = Object.entries(map).filter(([, amount]) => !(isInt(amount) && amount >= 0 && amount <= MAX_MINOR));
+      if (!bad.length) continue;
+      const kept = { ...map };
+      for (const [cat] of bad) {
+        delete kept[cat];
+        fix(`budgets.${month}.${cat}`, 'شلنا مبلغ ميزانية مش منطقي');
+      }
+      budgets = { ...budgets, [month]: kept };
+    }
+    if (budgets !== state.budgets) out.budgets = budgets;
+  }
+
+  return { state: fixes.length ? out : state, fixes };
+}
+
+/**
+ * migrate + validateState + repairState for stored or imported data: { state, fixes, warnings } when usable (only
+ * ledger-consistency errors may remain, SPEC §7.2), or { state: null, errors } when the data cannot be used even
+ * after repair. Throws what migrate throws (not an object, a newer schema version).
+ */
+export function loadableState(raw) {
+  const migrated = migrate(raw);
+  let result = validateState(migrated);
+  if (!result.errors.some((e) => !e.ledger)) return { state: migrated, fixes: [], warnings: result.warnings, errors: result.errors };
+  const repaired = repairState(migrated);
+  if (!repaired.fixes.length) return { state: null, fixes: [], warnings: result.warnings, errors: result.errors };
+  result = validateState(repaired.state);
+  if (result.errors.some((e) => !e.ledger)) return { state: null, fixes: repaired.fixes, warnings: result.warnings, errors: result.errors };
+  return { state: repaired.state, fixes: repaired.fixes, warnings: result.warnings, errors: result.errors };
 }

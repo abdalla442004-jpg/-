@@ -185,14 +185,26 @@ test('undo restores previous states, saves, and the stack is capped at 30', asyn
   assert.equal(storage.saves.at(-1).transactions.length, 5);
 });
 
-test('maintenance changes made by init are not undoable', async () => {
+test('start-up auto-posts come back with one undo; the monthly snapshot alone is not undoable', async () => {
   const stored = seeded((s, env) => {
     s.recurring.push(makeRecurring({ name: 'إيجار', startDate: '2026-12-01', autoPost: true, template: { type: 'expense', amount: 100, accountId: 'acc_cash', categoryId: 'exp_housing' } }, env));
     return s;
   });
   const store = await started(spyStorage(stored));
   assert.equal(store.getState().transactions.length, 1);
+  const { autoPost } = store.status();
+  assert.deepEqual(autoPost.posted.map((p) => [p.name, p.date]), [['إيجار', '2026-12-01']]);
+  assert.deepEqual(autoPost.held, []);
+  assert.equal(autoPost.message, 'اتسجّلت معاملة متكررة واحدة جه معادها (إيجار).');
+  assert.equal(store.canUndo(), true);
+  assert.equal(store.undo(), true);
+  assert.equal(store.getState().transactions.length, 0);
+  assert.equal(store.getState().recurring[0].nextDate, '2026-12-01');
   assert.equal(store.canUndo(), false);
+  // nothing to post: only the snapshot changes, and that is not an undo step
+  const plain = await started(spyStorage(seeded()));
+  assert.equal(plain.canUndo(), false);
+  assert.equal(plain.status().autoPost, null);
 });
 
 // ---------------------------------------------------------------------------
@@ -335,49 +347,66 @@ test('state/replace and state/reset save a backup of the current state first (fi
 
 // ---------------------------------------------------------------------------
 
-test('init auto-posts all pending occurrences of active autoPost rules up to today', async () => {
+test('init auto-posts the pending occurrences of active autoPost rules that are at most 31 days behind', async () => {
   const stored = seeded((s, env) => {
     const tpl = { type: 'expense', amount: egp(100), accountId: 'acc_cash', categoryId: 'exp_housing' };
-    s.recurring.push(makeRecurring({ id: 'r_auto', name: 'إيجار', startDate: '2026-09-15', frequency: 'monthly', autoPost: true, template: tpl }, env));
-    s.recurring.push(makeRecurring({ id: 'r_manual', name: 'يدوي', startDate: '2026-09-15', autoPost: false, template: tpl }, env));
-    s.recurring.push(makeRecurring({ id: 'r_off', name: 'متوقف', startDate: '2026-09-15', autoPost: true, active: false, template: tpl }, env));
-    s.recurring.push(makeRecurring({ id: 'r_end', name: 'منتهي', startDate: '2026-09-15', endDate: '2026-10-20', autoPost: true, template: tpl }, env));
+    s.recurring.push(makeRecurring({ id: 'r_auto', name: 'إيجار', startDate: '2026-11-15', frequency: 'monthly', autoPost: true, template: tpl }, env));
+    s.recurring.push(makeRecurring({ id: 'r_manual', name: 'يدوي', startDate: '2026-11-15', autoPost: false, template: tpl }, env));
+    s.recurring.push(makeRecurring({ id: 'r_off', name: 'متوقف', startDate: '2026-11-15', autoPost: true, active: false, template: tpl }, env));
+    s.recurring.push(makeRecurring({ id: 'r_end', name: 'منتهي', startDate: '2026-11-10', endDate: '2026-11-20', frequency: 'weekly', autoPost: true, template: tpl }, env));
     s.recurring.push(makeRecurring({ id: 'r_future', name: 'قادم', startDate: '2026-12-10', autoPost: true, template: tpl }, env));
     s.recurring.push(makeRecurring({ id: 'r_week', name: 'أسبوعي', startDate: '2026-11-18', frequency: 'weekly', autoPost: true, template: tpl }, env));
     return s;
   });
-  const store = await started(spyStorage(stored));
+  const storage = spyStorage(stored);
+  const store = await started(storage);
   const st = store.getState();
   const by = (id) => st.transactions.filter((t) => t.recurringId === id).map((t) => t.date);
-  assert.deepEqual(by('r_auto'), ['2026-09-15', '2026-10-15', '2026-11-15']);
+  assert.deepEqual(by('r_auto'), ['2026-11-15']);
   assert.deepEqual(by('r_manual'), []);
   assert.deepEqual(by('r_off'), []);
-  assert.deepEqual(by('r_end'), ['2026-09-15', '2026-10-15']);
+  assert.deepEqual(by('r_end'), ['2026-11-10', '2026-11-17']);
   assert.deepEqual(by('r_future'), []);
   assert.deepEqual(by('r_week'), ['2026-11-18', '2026-11-25', '2026-12-02', '2026-12-09']);
   const rule = (id) => st.recurring.find((r) => r.id === id);
   assert.equal(rule('r_auto').nextDate, '2026-12-15');
   assert.equal(rule('r_week').nextDate, '2026-12-16');
-  assert.equal(rule('r_manual').nextDate, '2026-09-15'); // untouched
+  assert.equal(rule('r_manual').nextDate, '2026-11-15'); // untouched
+  assert.equal(store.status().autoPost.posted.length, 7);
+  assert.match(store.status().autoPost.message, /^اتسجّلت 7 معاملات متكررة جه معادها \(/);
+  // more than 3 postings: the state from before them is kept as a backup first
   await store.flush();
+  assert.equal(storage.backups.filter((b) => b.reason === 'before-autopost').length, 1);
+  assert.equal(storage.backups.find((b) => b.reason === 'before-autopost').state.transactions.length, 0);
   // a second start-up posts nothing new
   const again = await started(spyStorage(await (async () => store.storage.inner.load())()));
   assert.equal(again.getState().transactions.length, st.transactions.length);
+  assert.equal(again.status().autoPost, null);
 });
 
-test('auto-post handles long gaps beyond the 24-occurrence window and skips invalid rules', async () => {
+test('a rule further behind than 31 days is never auto-posted: it is held for the user (no catch-up at start-up)', async () => {
   const stored = seeded((s, env) => {
+    s.recurring.push(makeRecurring({ id: 'r_rent', name: 'إيجار', startDate: '2020-01-01', frequency: 'monthly', autoPost: true, template: { type: 'expense', amount: egp(6500), accountId: 'acc_cash', categoryId: 'exp_housing' } }, env));
     s.recurring.push(makeRecurring({ id: 'r_long', name: 'أسبوعي', startDate: '2024-01-01', frequency: 'weekly', autoPost: true, template: { type: 'expense', amount: 1, accountId: 'acc_cash', categoryId: 'exp_food' } }, env));
-    s.recurring.push(makeRecurring({ id: 'r_bad', name: 'حساب محذوف', startDate: '2026-11-01', autoPost: true, template: { type: 'expense', amount: 1, accountId: 'acc_gone', categoryId: 'exp_food' } }, env));
+    s.recurring.push(makeRecurring({ id: 'r_bad', name: 'حساب محذوف', startDate: '2026-11-20', autoPost: true, template: { type: 'expense', amount: 1, accountId: 'acc_gone', categoryId: 'exp_food' } }, env));
     return s;
   });
-  const store = await started(spyStorage(stored));
+  const storage = spyStorage(stored);
+  const store = await started(storage);
   const st = store.getState();
-  const posted = st.transactions.filter((t) => t.recurringId === 'r_long');
-  assert.equal(posted.length, 154); // 2024-01-01 .. 2026-12-07 weekly
-  assert.equal(posted.at(-1).date, '2026-12-07');
-  assert.equal(st.transactions.some((t) => t.recurringId === 'r_bad'), false);
-  assert.equal(st.recurring.find((r) => r.id === 'r_bad').nextDate, '2026-11-01');
+  assert.equal(st.transactions.length, 0);
+  assert.equal(st.recurring.find((r) => r.id === 'r_rent').nextDate, '2020-01-01'); // still pending, for the user
+  assert.equal(st.recurring.find((r) => r.id === 'r_bad').nextDate, '2026-11-20'); // invalid rule: skipped
+  const { held, posted } = store.status().autoPost;
+  assert.deepEqual(posted, []);
+  assert.deepEqual(held.map((h) => [h.ruleId, h.count, h.from, h.to]), [
+    ['r_rent', 84, '2020-01-01', '2026-12-01'],
+    ['r_long', 154, '2024-01-01', '2026-12-07'],
+  ]);
+  assert.match(store.status().autoPost.message, /^فيه 84 مرة فاتت من «إيجار» من يناير 2020 ومتسجّلتش تلقائي/);
+  assert.equal(store.canUndo(), false);
+  await store.flush();
+  assert.equal(storage.backups.some((b) => b.reason === 'before-autopost'), false);
 });
 
 test('init upserts the current month snapshot from the net worth and replaces it on the next start', async () => {
