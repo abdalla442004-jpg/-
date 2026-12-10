@@ -251,7 +251,8 @@ wealth reaches the nisab again.
   الشوافع). The jewelry item notes end with Mizan's own rule, naming no school: Mizan applies the user's choice to every
   gold or silver holding marked as personal-use jewelry (the fatwa's views speak of a woman's jewelry worn for
   adornment). The exempt note also shows under Mizan's default, which the user may never have changed, so it says that
-  the first view is the one Mizan applies by default. Zakat every hawl on real estate bought for trade is disputed
+  the first view is the one Mizan applies by default; the learn screen's «الإعداد الحالي» alert and the zakat screen's
+  method line say the same (under 'zakatable' they say it is the user's choice). Zakat every hawl on real estate bought for trade is disputed
   (fatwa 6851), so every other text that gives it (the item note on real estate counted at 0%, the holding form's
   rate hint, the real-estate asset condition, the learn screen and the zakat screen's method card) calls it Mizan's
   rule and says only that scholars differ, naming no one.

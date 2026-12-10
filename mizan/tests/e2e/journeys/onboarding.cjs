@@ -314,6 +314,10 @@ async function learnGuideFlow({ page, h, assert }) {
   const estateText = blocks.find((t) => t.includes('العقار اللي اشتريته بنية التجارة')) || '';
   assert.ok(!SCHOOLS.test(estateText) && estateText.includes('بقيمته السوقية كل حول') && estateText.includes('ودي قاعدة ميزان، والعلماء مختلفين في زكاته قبل ما يتباع'),
     `trade real estate: the yearly rule labelled as Mizan's, the dispute stated (${estateText})`);
+  // the jewelry setting in force: the demo keeps Mizan's default, said as Mizan's and not as the user's choice
+  const jewelryAlert = await page.locator('#learn-zakat .alert').filter({ hasText: 'الإعداد الحالي' }).innerText();
+  assert.ok(jewelryAlert.includes('ميزان بيمشي عليه افتراضيًا') && !jewelryAlert.includes('اختيارك'),
+    `jewelry: Mizan's default labelled as Mizan's (${jewelryAlert})`);
   const purify = await page.locator('#learn-purify').innerText();
   assert.ok(purify.includes('ميزان بيعامل الفائدة الثابتة') && purify.includes('خلاف معروف بين العلماء المعاصرين') && purify.includes('اختيار ميزان'), 'bank interest as riba is labelled as Mizan\'s choice');
   assert.ok(!purify.includes('هي ربا، وليست دخلًا'), 'no unlabelled ruling on bank interest');

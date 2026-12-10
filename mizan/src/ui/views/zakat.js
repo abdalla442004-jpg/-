@@ -51,7 +51,7 @@ function methodLines(settings) {
     `المقدار: ${pct(ZAKAT_RATE_HIJRI, 1)} عن السنة الهجرية، و${pct(ZAKAT_RATE_GREGORIAN, 3)} لو بتحسب بالسنة الميلادية.`,
     'الحول: سنة كاملة من يوم ما أموالك تبلغ النصاب. الزكاة بتتحسب على أموالك في يوم تمام الحول.',
     'بتدخل في الوعاء: كل النقدية في الحسابات، والاستثمارات بقيمتها السوقية مضروبة في نسبة الزكاة، والديون المرجو سدادها لك.',
-    `الحُلي الشخصي: في زكاته خلاف معروف بين العلماء، وميزان بيمشي على اختيارك في الإعدادات (دلوقتي: ${jewelry.label}).`,
+    `الحُلي الشخصي: في زكاته خلاف معروف بين العلماء، وميزان بيحسبه حسب إعداد زكاة الحُلي (دلوقتي: ${jewelry.label}${settings.zakatJewelry === 'zakatable' ? '، حسب اختيارك' : '، وده افتراض ميزان'}).`,
     [
       // each view with its own condition (sharia:aaoifi-ss35-zakah-shares-funds, sharia:iifa-121-zakah-income-shares,
       // sharia:ifta-8767-zakah-shares): profit only when the company has no zakatable assets, or (fatwa 8767) when it is
