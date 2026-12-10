@@ -428,6 +428,7 @@ async function demoData({ page, h, assert }) {
   const lastBackupText = await page.locator('#settings-data .settings-block', { hasText: 'آخر نسخة احتياطية' }).innerText();
   assert.ok(lastBackupText.includes('منذ 40 يومًا') && lastBackupText.includes('عدّى وقت على آخر نسخة') && !lastBackupText.includes('(اليوم)'),
     `the last backup is still the old one:\n${lastBackupText}`);
+  await h.shot('settings-csv-export.png');
   const refusedBefore = await page.locator('.toast', { hasText: 'الملف ليس ملف نسخة احتياطية صالحًا' }).count();
   await page.locator('input[name="importFile"]').setInputFiles(csv.file);
   await page.waitForFunction(([t, n]) => [...document.querySelectorAll('.toast')].filter((e) => e.textContent.includes(t)).length > n,

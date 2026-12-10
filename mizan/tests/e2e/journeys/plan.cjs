@@ -1,8 +1,8 @@
 // Plan journey: the dashboard and the "وزّع فلوسك" screen on a fresh state (first-run card readable in both themes) and
 // on demo data, guided execution, pending recurring post / skip with undo, hidden amounts, a Saudi-riyal case (riyals
 // as the base currency too), then the same screens inside (fake) Claude. Also: an earlier hawl's unpaid zakat on the
-// dashboard, the first tracked month's net worth, the plan at 320px, an emergency fund short only by currency rounding,
-// and the plan's pure helpers (checked in Node).
+// dashboard (and a hawl closed on its due day: due today, not late), the first tracked month's net worth, the plan at
+// 320px, an emergency fund short only by currency rounding, and the plan's pure helpers (checked in Node).
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
@@ -381,6 +381,63 @@ async function zakatOverdue({ page, h, assert, shotsDir }) {
   await h.dispatch({ type: 'settings/update', patch: { hawlStartDate: start } });
 }
 
+// A hawl closed on the day it completed (the zakat screen asks for it that day) and left for later ('بعدين'): its
+// zakat is due today, not late (late from the next day, as the plan counts it). With an earlier hawl still unpaid as
+// well, the row is late again.
+async function zakatDueToday({ page, h, assert, shotsDir }) {
+  await h.reset();
+  await h.loadDemo();
+  await h.finishOnboarding();
+  // the app's today (the device's own date) and a Gregorian hawl that completes on it
+  const day = await page.evaluate(() => {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  });
+  if (day.slice(5) === '02-29') { console.log('plan journey: the hawl-due-today step skipped (29 February has no date a year back)'); return; }
+  const yearsBack = (n) => `${Number(day.slice(0, 4)) - n}${day.slice(4)}`;
+  await h.dispatch({ type: 'settings/update', patch: { zakatCalendar: 'gregorian', hawlStartDate: yearsBack(1) } });
+  await h.goto('zakat');
+  await h.expectText('حان موعد الزكاة');
+  await h.click('اقفل الحول');
+  // a rate of the valuation day may be asked for first: keep the saved one
+  const confirm = page.locator('.modal', { hasText: 'هنثبّت حساب الزكاة' });
+  const rates = page.locator('.modal', { hasText: 'كمّل بالسعر المحفوظ' });
+  await confirm.or(rates).first().waitFor({ state: 'visible', timeout: 5000 });
+  if (await rates.count()) await rates.getByRole('button', { name: 'كمّل بالسعر المحفوظ' }).click();
+  await confirm.getByRole('button', { name: 'اقفل الحول' }).click();
+  await h.expectToast('اتقفل الحول');
+  await h.expectText('تدفع الزكاة دلوقتي؟');
+  await h.click('بعدين');
+  const st = await h.state();
+  const rec = st.zakatRecords.find((r) => r.hawlEnd === day);
+  assert.ok(rec && rec.due > 0, `the hawl closed today owes zakat: ${JSON.stringify(st.zakatRecords)}`);
+  assert.equal(st.settings.hawlStartDate, day, 'the next hawl starts the day the last one completed');
+  await h.goto('dashboard');
+  const row = page.locator('.dashboard-zakat-overdue');
+  const rowText = async () => (await row.innerText()).replace(/[⁦-⁩]/g, '').replace(/\s+/g, ' ');
+  let text = await rowText();
+  assert.ok(text.includes('زكاة الحول اللي خلص النهارده') && text.includes('حان موعدها النهارده'), `due today: ${text}`);
+  assert.ok(!text.includes('متأخرة'), `not late on the day it falls due: ${text}`);
+  assert.equal(await row.getAttribute('data-hawl'), day);
+  const shown = Number((await row.locator('.amount-num').innerText()).replace(/[^\d.]/g, ''));
+  assert.ok(Math.abs(Math.round(shown * 100) - rec.due) <= 1, `the row shows that hawl's zakat: ${shown} / ${rec.due}`);
+  await page.locator('.dashboard-zakat').screenshot({ path: path.join(shotsDir, 'dashboard-zakat-due-today.png') });
+  // an earlier hawl, ended a year before, still unpaid too (closing it moves the hawl start: put it back)
+  await h.dispatch({
+    type: 'zakat/closeHawl',
+    record: {
+      hawlStart: yearsBack(2), hawlEnd: yearsBack(1), nisab: 4641000, zakatable: 12000000, deductions: 0, net: 12000000,
+      due: 300000, rate: 2.5, currency: 'EGP', dueByCurrency: { EGP: 300000 }, valuationDate: yearsBack(1),
+    },
+  });
+  await h.dispatch({ type: 'settings/update', patch: { hawlStartDate: day } });
+  await h.goto('dashboard');
+  text = await rowText();
+  assert.ok(text.includes('زكاة متأخرة من حولات سابقة') && text.includes('أقدمها'), `with an earlier hawl unpaid: ${text}`);
+  assert.equal(await row.getAttribute('data-hawl'), yearsBack(1), "'ادفع' pays the late hawl first");
+}
+
 // The first tracked month: the months before it are "not tracked yet", not a net worth of zero, so no change is
 // claimed against last month.
 async function firstMonth({ page, h, assert }) {
@@ -554,6 +611,7 @@ module.exports = {
     await fresh(ctx);
     await demo(ctx);
     await zakatOverdue(ctx);
+    await zakatDueToday(ctx);
     await firstMonth(ctx);
     await narrowPlan(ctx);
     await roundingResidue(ctx);

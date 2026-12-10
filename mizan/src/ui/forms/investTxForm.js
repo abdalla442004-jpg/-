@@ -235,7 +235,13 @@ export function openInvestTxForm(ctx, { holdingId, type = 'buy', tx, prefill = {
       if (moneyUnit && v.amount) info.appendChild(h('p.inv-info-line', `الكمية = المبلغ بـ${CURRENCIES[cur].short} (${fmtQty(v.amount / 100)})`));
     } else if (kind === 'sell') {
       const pos = positionAt(v.date);
-      if (pos) info.appendChild(h('p.inv-info-line.muted', `اللي عندك دلوقتي: ${fmtQty(pos.quantity, uLabel)} (متوسط التكلفة ${money(Math.round(pos.costBasis), { currency: cur })} إجمالًا)`));
+      if (pos) {
+        // the holding sheet's two figures: the total cost, and the average cost per unit (as there, not for a holding
+        // counted in money, and only while something is held)
+        const total = `التكلفة الإجمالية ${money(Math.round(pos.costBasis), { currency: cur })}`;
+        const perUnit = !moneyUnit && pos.quantity > 0 ? `، ومتوسط التكلفة للوحدة ${money(Math.round(pos.avgCost), { currency: cur })}` : '';
+        info.appendChild(h('p.inv-info-line.muted', `اللي عندك دلوقتي: ${fmtQty(pos.quantity, uLabel)} (${total}${perUnit})`));
+      }
       const q = derivedQty(v);
       if (pos && v.amount && q && q > 0 && q <= pos.quantity + 1e-6) {
         const costPortion = q >= pos.quantity - 1e-9 ? pos.costBasis : roundMinor((pos.costBasis * q) / pos.quantity);

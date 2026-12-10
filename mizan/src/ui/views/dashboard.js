@@ -442,8 +442,9 @@ function goalsCard(ctx) {
 
 /**
  * Saved (closed) hawls whose zakat is still owed, in the base currency at today's rates, one hawl counted once (as
- * computeZakat counts unpaidRecordsTotal). overdue: earlier hawls, oldest first; current: the open hawl's own record
- * when it was already closed (its zakat belongs to this hawl, not to an earlier one).
+ * computeZakat counts unpaidRecordsTotal). overdue: earlier hawls, oldest first (a hawl closed on the day it completed
+ * is among them, due that day); current: the open hawl's own record when it was already closed (its zakat belongs to
+ * this hawl, not to an earlier one).
  */
 function owedHawls(z) {
   const seen = new Set();
@@ -462,17 +463,26 @@ function owedHawls(z) {
   return { overdue, current, overdueTotal: safe(overdue.reduce((s, o) => s + o.remaining, 0)) };
 }
 
-/** Zakat of an earlier hawl still owed: its own row, apart from the current hawl's estimate, paying the oldest first. */
+/**
+ * Zakat of an earlier hawl still owed: its own row, apart from the current hawl's estimate, paying the oldest first.
+ * Late only once a hawl's due day has passed (due date before today, as the plan and the insights count it): the hawl
+ * closed on the day it completed is due today, not late.
+ */
 function overdueZakatRow(ctx, owed) {
   if (!owed.overdue.length || owed.overdueTotal <= 0) return null;
   const several = owed.overdue.length > 1;
   const oldest = owed.overdue.find((o) => o.key) || null;
+  const late = owed.overdue.some((o) => !o.key || o.key < ctx.today);
   const when = oldest ? `${fmtDate(oldest.key)} · ${hijri(oldest.key)}` : '';
+  const title = !late ? 'زكاة الحول اللي خلص النهارده' : several ? 'زكاة متأخرة من حولات سابقة' : 'زكاة متأخرة من حول سابق';
+  let sub = null;
+  if (!late) sub = 'حان موعدها النهارده';
+  else if (oldest) sub = several ? `أقدمها حول ${when}` : `حول ${when}`;
   return h('div.dashboard-zakat-overdue', { dataset: { hawl: oldest ? oldest.key : '' } },
     h('div.dashboard-zakat-overdue-main',
-      h('strong.dashboard-zakat-overdue-title', several ? 'زكاة متأخرة من حولات سابقة' : 'زكاة متأخرة من حول سابق'),
+      h('strong.dashboard-zakat-overdue-title', title),
       amountText(owed.overdueTotal, { tone: 'neutral' }),
-      oldest ? h('span.small', several ? `أقدمها حول ${when}` : `حول ${when}`) : null),
+      sub ? h('span.small', sub) : null),
     oldest
       ? button('ادفع', {
         variant: 'primary', size: 'sm', ariaLabel: `ادفع زكاة حول ${fmtDate(oldest.key)}`,

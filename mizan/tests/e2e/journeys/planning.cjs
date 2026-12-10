@@ -455,6 +455,9 @@ async function onDemo({ page, h, assert }) {
   await h.expectText('اقتراح ميزانية');
   const rows = await page.locator('.modal .budget-sug-row:not(.budget-sug-head)').count();
   assert.ok(rows > 30, `the suggestion covers more categories than the undo stack keeps (${rows})`);
+  await page.locator('.modal .budget-sug-total').scrollIntoViewIfNeeded();
+  await h.settle(400); // the modal's opening animation
+  await h.shot('budget-suggest-many.png');
   await h.click('طبّق الميزانية');
   await h.expectToast('الميزانية اتضبطت');
   const many = (await h.state()).budgets.default;

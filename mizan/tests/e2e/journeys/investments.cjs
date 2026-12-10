@@ -2,8 +2,8 @@
 // details sheet, delete + undo (holding and transaction), zakat hawl, payment (overdraft note), closing the hawl (its
 // warnings), purification, a Saudi-riyal case, zakat and purification owed in pounds and riyals (SPEC 13.4), closing
 // without a metal price and below the nisab, the prices' date and currency, the prices of the day the hawl completed
-// (every price that day's zakat uses typed), a sale from the advice plan, the drift card, and the same screens in
-// fake-Claude mode.
+// (every price that day's zakat uses typed), a sale from the advice plan (what is held, named as on the holding
+// sheet), the drift card, and the same screens in fake-Claude mode.
 const SAR_NOTE = '// needs SPEC 13 domain';
 
 async function sarSupported(h) {
@@ -543,7 +543,8 @@ async function pricesOfTheDay({ openApp, assert }) {
 }
 
 // ---- a sale from the advice balance plan (a fresh app) comes with the quantity its amount buys at the current price;
-// a long-term class the target leaves out shows its share on the investments screen, without a target
+// the sale form names what is held as the holding sheet does (total cost, average cost per unit); a long-term class the
+// target leaves out shows its share on the investments screen, without a target
 async function sellAndDrift({ openApp, assert }) {
   const { page, h } = await openApp();
   await h.finishOnboarding();
@@ -563,10 +564,30 @@ async function sellAndDrift({ openApp, assert }) {
   // gold is 40% of 100,000 ج.م against a 20% target: 20,000 ج.م to sell, 5 grams at 4,000 ج.م a gram
   assert.equal(await h.modal().locator('[data-name="amount"] input').inputValue(), '20000');
   assert.equal(await h.modal().locator('[data-name="quantity"] input').inputValue(), '5');
+  // what is held: the total cost and the average cost of one gram, each under its own name (the total was once
+  // printed as the average)
+  assert.equal(plain(await h.modal().locator('.inv-info-line').first().innerText()),
+    'اللي عندك دلوقتي: 10 جرام (التكلفة الإجمالية 30,000 ج.م، ومتوسط التكلفة للوحدة 3,000 ج.م)');
   await h.submit();
   await h.expectToast('اتسجل البيع');
   const st = await h.state();
   assert.ok(st.transactions.some((t) => t.type === 'sell' && t.quantity === 5 && t.amount === 2000000), 'sold 5 grams for 20,000');
+  // the holding sheet and its sale give the same average cost per unit; a holding counted in money has none (as on
+  // its sheet)
+  await h.goto('investments');
+  await h.click(`.inv-row[data-holding="${st.holdings.find((x) => x.name === 'ذهب').id}"]`);
+  const sheetAvg = plain(await h.modal().locator('.kv', { hasText: 'متوسط التكلفة للوحدة' }).locator('.kv-value').innerText());
+  assert.equal(sheetAvg, '3,000 ج.م');
+  await h.modal().getByRole('button', { name: 'بيع', exact: true }).click();
+  assert.equal(plain(await h.modal().locator('.inv-info-line').first().innerText()),
+    `اللي عندك دلوقتي: 5 جرام (التكلفة الإجمالية 15,000 ج.م، ومتوسط التكلفة للوحدة ${sheetAvg})`);
+  await closeTop(h);
+  await closeTop(h);
+  await h.click(`.inv-row[data-holding="${st.holdings.find((x) => x.name === 'شهادة إسلامية').id}"]`);
+  await h.modal().getByRole('button', { name: 'بيع', exact: true }).click();
+  assert.equal(plain(await h.modal().locator('.inv-info-line').first().innerText()), 'اللي عندك دلوقتي: 10,000 جنيه (التكلفة الإجمالية 10,000 ج.م)');
+  await closeTop(h);
+  await closeTop(h);
 
   await add({ assetClass: 'foreign_currency', name: 'دولارات', unit: 'usd', openingQuantity: 100, price: 5000, openingCost: 500000 });
   await h.goto('investments');
