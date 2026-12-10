@@ -17,11 +17,14 @@ import {
 } from '../../core/fx.js';
 import { netWorthSeries } from '../../domain/reports.js';
 import { getAdvice, pickDashboardAdvice } from '../../domain/advice.js';
-import { sensitiveText, obligationLabels } from './plan.js';
+import {
+  sensitiveText, obligationLabels, emergencyShown, monthsText,
+} from './plan.js';
+import { undoAction } from '../components/toast.js';
 import { openAccountForm } from '../forms/accountForm.js';
 import { openTxForm } from '../forms/txForm.js';
 import { openMetalPricesForm } from '../forms/investTxForm.js';
-import { openHawlForm } from '../forms/zakatForms.js';
+import { openHawlForm, openZakatPayForm } from '../forms/zakatForms.js';
 import { openSmartEntry } from '../forms/smartEntryForm.js';
 
 const SEVERITY_TONE = { danger: 'danger', warning: 'warning', info: 'info', success: 'success' };
@@ -123,9 +126,14 @@ function netWorthCard(ctx) {
   const nw = ctx.d.netWorth;
   const base = baseOf(ctx);
   const series = seriesFor(ctx.state, ctx.today);
-  const values = series.map((p) => p.netWorth);
-  const prev = series.length >= 2 ? series[series.length - 2].netWorth : null;
+  // A month that ended before anything was recorded has no net worth (its 0 means "not tracked yet"): no change is
+  // measured against it, and the sparkline starts at the first tracked month.
+  const tracked = series.filter((p) => p.hasData !== false);
+  const values = tracked.map((p) => p.netWorth);
+  const prevRow = series.length >= 2 ? series[series.length - 2] : null;
+  const prev = prevRow && prevRow.hasData !== false ? prevRow.netWorth : null;
   const delta = prev === null ? null : safe(nw.total - prev);
+  const span = tracked.length >= 12 || tracked.length < 2 ? 'آخر 12 شهر' : `آخر ${monthsText(ctx.state.settings, tracked.length)}`;
   const parts = [
     { id: 'cash', label: 'السيولة', value: nw.cash },
     { id: 'investments', label: 'الاستثمارات', value: nw.investments },
@@ -145,8 +153,8 @@ function netWorthCard(ctx) {
               icon(delta > 0 ? 'arrowUp' : 'arrowDown', { size: 14 }),
               h('span', `${delta > 0 ? 'زاد' : 'نقص'} `, sm(Math.abs(delta)), ' عن الشهر اللي فات'))
             : null),
-        h('div.dashboard-spark', sparkline({ values, width: 150, height: 48, label: 'صافي ثروتك آخر 12 شهر' }),
-          h('span.muted.small', 'آخر 12 شهر'))),
+        h('div.dashboard-spark', sparkline({ values, width: 150, height: 48, label: `صافي ثروتك ${span}` }),
+          h('span.muted.small', span))),
       h('div.dashboard-parts', parts.map((p) => h('div.dashboard-part', { dataset: { part: p.id } },
         h('span.muted.small', p.label),
         amountText(p.value, { tone: p.out && p.value !== 0 ? 'out' : 'neutral' })))),
@@ -202,7 +210,8 @@ function liquidityMeter(ctx) {
   const idleSeg = liq.idle.amount;
   const em = liq.emergency;
   const defSeg = liq.deficit;
-  const emStatus = em.status === 'complete' ? { t: 'مكتمل', tone: 'success' } : em.status === 'none' ? { t: 'لسه مفيش', tone: 'danger' } : { t: 'بيتبني', tone: 'warning' };
+  const emShown = emergencyShown(ctx, em);
+  const emStatus = emShown.status === 'complete' ? { t: 'مكتمل', tone: 'success' } : emShown.status === 'none' ? { t: 'لسه مفيش', tone: 'danger' } : { t: 'بيتبني', tone: 'warning' };
   const nObl = liq.obligations.items.length;
   const segs = [
     {
@@ -217,7 +226,7 @@ function liquidityMeter(ctx) {
     },
     {
       id: 'emergency', label: 'صندوق الطوارئ', value: em.current, color: 'var(--success)',
-      sub: em.target > 0 ? ['من ', sm(em.target), ` · يغطي ${num(em.coverageMonths, 1)} شهر`] : 'هيتحدد لما نعرف مصاريفك',
+      sub: em.target > 0 ? ['من ', sm(em.target), ` · يغطي ${monthsText(ctx.state.settings, em.coverageMonths)}`] : 'هيتحدد لما نعرف مصاريفك',
       status: emStatus,
     },
     {
@@ -332,15 +341,17 @@ function upcomingCard(ctx) {
   const pending = [...pendingByRule.values()];
   const collect = (d.debts?.upcoming || []).filter((u) => u.debt.direction === 'owed_to_me');
 
+  // The undo action is made right after the dispatch it takes back: once anything else changed the data it warns
+  // instead of undoing that later change (undoAction).
   const post = (p) => {
     const res = ctx.dispatch({ type: 'recurring/post', id: p.rule.id, date: p.date });
     if (!res.ok) { ctx.toast(res.error, { type: 'danger' }); return; }
-    ctx.toast('اتسجّلت العملية', { type: 'success', action: { label: 'تراجع', onClick: () => ctx.store.undo() } });
+    ctx.toast('اتسجّلت العملية', { type: 'success', action: undoAction(ctx.store) });
   };
   const skip = (p) => {
     const res = ctx.dispatch({ type: 'recurring/skip', id: p.rule.id });
     if (!res.ok) { ctx.toast(res.error, { type: 'danger' }); return; }
-    ctx.toast('اتخطّينا العملية دي', { action: { label: 'تراجع', onClick: () => ctx.store.undo() } });
+    ctx.toast('اتخطّينا العملية دي', { action: undoAction(ctx.store) });
   };
 
   const sections = [];

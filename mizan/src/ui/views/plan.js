@@ -475,6 +475,7 @@ function actionCard(ctx, action, index) {
     return { name: acc ? acc.name : 'حساب', amount: f.amount, currency: cur, base: f.amountBase ?? (cur === base ? f.amount : null) };
   });
   const verb = cls.asAccount ? 'حوّل' : 'اشتري';
+  const condSources = conditionSources(action);
   return h('article.card.plan-action', {
     dataset: { action: action.id, step: action.step },
     style: { '--plan-color': cls.color },
@@ -501,7 +502,7 @@ function actionCard(ctx, action, index) {
     h('h4', 'قبل ما تنفّذ اتأكد من'),
     h('ul.plan-checks', action.conditions.map((c, i) => {
       // A condition that names a standard, a resolution or a fatwa links its verified sources right under it.
-      const links = sourceLinks(sourcesFor(conditionSources(action)[i]), { compact: true });
+      const links = sourceLinks(sourcesFor(condSources[i]), { compact: true });
       return h('li', icon('check', { size: 16 }), h('div.plan-check-text', h('span', c), links));
     }))) : null,
   action.vehicles && action.vehicles.length ? details({
@@ -518,9 +519,13 @@ function actionCard(ctx, action, index) {
     from.length > 1 ? h('span.muted.small', `هتتنفّذ على ${digitize(String(from.length))} خطوات، واحدة لكل حساب.`) : null));
 }
 
+/** The step every plan amount is rounded down to (base minor units), read the way allocation.js reads it. */
+const roundingStepOf = (ctx) => Math.max(1, Math.floor(settingNum(ctx.state.settings, 'roundingStep')));
+
 function summaryCard(ctx, plan) {
   const base = baseOf(ctx);
   const s = plan.summary;
+  const step = roundingStepOf(ctx);
   return card({
     cls: 'plan-summary', tone: 'primary',
     children: [
@@ -530,8 +535,21 @@ function summaryCard(ctx, plan) {
         h('div', h('div.plan-sum-label', 'ربح متوقع في السنة'), amountText(safe(s.expectedAnnualProfit), { tone: 'neutral', big: true, currency: base })),
         h('div', h('div.plan-sum-label', 'متوسط العائد المتوقع'), h('span.plan-sum-pct', pct(s.blendedReturnPct, 1)))),
       h('p.plan-sum-note', 'كل الأرقام دي متوقعة مش مضمونة: بتتغير مع أرباح الجهات الفعلية.'),
+      // Each step is rounded down on its own, so the total can be a little under the money planned.
+      step > 1 ? h('p.plan-sum-round', 'المبالغ مقرّبة لتحت لأقرب ', sm(step, { currency: base }), '.') : null,
     ],
   });
+}
+
+/** What the plan leaves liquid, and why: rounding each step down, and parts under the minimum for one step. */
+function leftoverLine(ctx, plan) {
+  const base = baseOf(ctx);
+  const step = roundingStepOf(ctx);
+  const min = settingNum(ctx.state.settings, 'minActionAmount');
+  const why = step > 1
+    ? [': من تقريب المبالغ لتحت، ومن أي جزء أقل من الحد الأدنى للتنفيذ (', sm(min, { currency: base }), ').']
+    : [' لأنه أقل من الحد الأدنى للتنفيذ (', sm(min, { currency: base }), ').'];
+  return h('p.plan-leftover.muted.small', 'الباقي ', sm(plan.summary.leftover, { currency: base }), ' هيفضل سائل عندك', why);
 }
 
 function warningNode(ctx, w) {
@@ -604,6 +622,9 @@ export const view = {
       ? (vs.manualAmount > 0 ? buildAllocationPlan(state, ctx.today, { amount: vs.manualAmount, liquidity: liq }) : null)
       : ctx.d.plan;
 
+    // Everything under the tabs is the tab panel: tabs() gives it role="tabpanel", labels it with the active tab and
+    // points that tab's aria-controls at it.
+    const panel = h('div.plan-panel', { dataset: { mode } });
     const root = h('div.page.plan-page',
       pageHeader({
         title: 'وزّع فلوسك',
@@ -613,11 +634,14 @@ export const view = {
         items: [{ id: 'idle', label: 'فلوسي المركونة' }, { id: 'manual', label: 'مبلغ أحدده' }],
         active: mode,
         cls: 'plan-tabs',
+        label: 'أقسام الخطة',
+        panel,
         onChange: (id) => { vs.mode = id; ctx.rerender(); },
-      }));
+      }),
+      panel);
 
     if (!hasAccounts && !manual) {
-      root.append(emptyState({
+      panel.append(emptyState({
         icon: 'wallet', title: 'لسه مفيش حسابات',
         message: 'ضيف حساباتك وأرصدتها الأول، وميزان يعرف كام فلوس مركونة ويقولك توزّعها إزاي.',
         action: { label: 'ضيف أول حساب', icon: 'plus', onClick: () => openAccountForm(ctx) },
@@ -625,30 +649,28 @@ export const view = {
       return root;
     }
 
-    root.append(liquidityPicture(ctx, liq), h('div.stack-sm', waterfall(), h('p.muted.small.plan-wf-note', 'بنكمّل صندوق الطوارئ الأول، وبعدها أهدافك، والباقي استثمار طويل الأجل.')));
+    panel.append(liquidityPicture(ctx, liq), h('div.stack-sm', waterfall(), h('p.muted.small.plan-wf-note', 'بنكمّل صندوق الطوارئ الأول، وبعدها أهدافك، والباقي استثمار طويل الأجل.')));
 
-    if (manual) root.append(manualForm(ctx, vs));
+    if (manual) panel.append(manualForm(ctx, vs));
 
     if (plan) {
-      for (const w of plan.warnings) root.append(warningNode(ctx, w));
+      for (const w of plan.warnings) panel.append(warningNode(ctx, w));
     }
 
     if (manual && !plan) {
-      root.append(emptyState({ icon: 'sparkles', title: 'اكتب المبلغ وهنقولك توزّعه إزاي', message: 'هنرتّبه: الطوارئ الأول، بعدين أهدافك، وبعدها استثمار طويل الأجل.' }));
+      panel.append(emptyState({ icon: 'sparkles', title: 'اكتب المبلغ وهنقولك توزّعه إزاي', message: 'هنرتّبه: الطوارئ الأول، بعدين أهدافك، وبعدها استثمار طويل الأجل.' }));
     } else if (plan && plan.actions.length) {
-      root.append(summaryCard(ctx, plan));
+      panel.append(summaryCard(ctx, plan));
       if (manual) {
-        root.append(alertBox({ tone: 'info', message: 'اختار الحساب اللي هتحوّل منه وانت بتنفّذ كل خطوة. لو حسابك بعملة غير الأساسية اكتب المبلغ بعملته.' }));
+        panel.append(alertBox({ tone: 'info', message: 'اختار الحساب اللي هتحوّل منه وانت بتنفّذ كل خطوة. لو حسابك بعملة غير الأساسية اكتب المبلغ بعملته.' }));
       }
-      root.append(h('section.plan-actions', { ariaLabel: 'خطوات التوزيع' },
+      panel.append(h('section.plan-actions', { ariaLabel: 'خطوات التوزيع' },
         h('div.section-title', h('h2', 'خطوات التوزيع')),
         h('div.stack', plan.actions.map((a, i) => actionCard(ctx, a, i)))));
-      if (plan.summary.leftover > 0) {
-        root.append(h('p.plan-leftover.muted.small', 'الباقي ', sm(plan.summary.leftover), ' هيفضل سائل عندك لأنه أقل من الحد الأدنى للتنفيذ.'));
-      }
+      if (plan.summary.leftover > 0) panel.append(leftoverLine(ctx, plan));
     } else if (plan && !plan.warnings.some((w) => w.code === 'deficit' || w.code === 'needs_estimate')) {
       const done = !manual && vs.executed;
-      root.append(card({
+      panel.append(card({
         tone: 'success', cls: 'plan-allgood',
         children: h('div.plan-allgood-body', h('span.plan-allgood-icon', icon('check', { size: 26 })),
           h('div', h('h3', done ? 'خلّصت التوزيع. فلوسك كلها شغالة ✓' : 'فلوسك كلها شغالة ✓'),
@@ -659,7 +681,7 @@ export const view = {
       }));
     }
 
-    root.append(card({
+    panel.append(card({
       cls: 'plan-disclaimer',
       children: h('div.plan-disclaimer-body',
         icon('info', { size: 18 }),

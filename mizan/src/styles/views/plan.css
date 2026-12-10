@@ -1,6 +1,10 @@
 /* Plan screen "وزّع فلوسك" (classes prefixed "plan-"). */
 
 .plan-tabs { align-self: flex-start; max-width: 100%; }
+/* The tab panel (everything under the tabs) keeps the page's own spacing, and like the page's children its parts never
+   make it wider than the window. */
+.plan-panel { display: flex; flex-direction: column; gap: inherit; min-width: 0; }
+.plan-panel > * { min-width: 0; }
 
 .plan-rows { display: flex; flex-direction: column; }
 .plan-row { display: flex; flex-direction: column; gap: var(--space-2); padding-block: var(--space-4); border-block-end: 1px solid var(--border); }
@@ -8,17 +12,20 @@
 .plan-row:last-child { border-block-end: 0; padding-block-end: 0; }
 .plan-row-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
 .plan-row-label { font-weight: 600; }
-.plan-row-value { display: inline-flex; align-items: baseline; gap: var(--space-2); }
+.plan-row-value { display: inline-flex; align-items: baseline; gap: var(--space-2); flex-wrap: wrap; min-width: 0; }
 .plan-row-hint { margin: 0; color: var(--text-2); font-size: 0.875rem; line-height: 1.6; }
 .plan-row-gold { background: linear-gradient(90deg, var(--gold-soft), transparent); margin-inline: calc(var(--space-4) * -1); padding-inline: var(--space-4); }
 .plan-row-danger { background: linear-gradient(90deg, var(--danger-soft), transparent); margin-inline: calc(var(--space-4) * -1); padding-inline: var(--space-4); }
 .plan-inline { display: inline-flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
-.plan-ratio { display: inline-flex; align-items: baseline; gap: 4px; }
+/* "X من Y": at 320px a large fund puts "من Y" on the next line instead of pushing the page sideways. */
+.plan-ratio { display: inline-flex; align-items: baseline; gap: 4px; flex-wrap: wrap; min-width: 0; }
 
 .plan-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); }
 .plan-lines > li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--surface-2); font-size: 0.875rem; flex-wrap: wrap; }
 .plan-obl-main { display: inline-flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; min-width: 0; }
 .plan-native { display: inline-flex; align-items: baseline; gap: var(--space-2); flex-wrap: wrap; }
+.plan-line-name { display: inline-flex; flex-direction: column; gap: 2px; min-width: 0; }
+.plan-line-note { font-weight: 600; }
 
 .plan-how { margin-top: var(--space-1); }
 .plan-formula { display: flex; flex-direction: column; gap: var(--space-2); font-size: 0.875rem; color: var(--text-2); }
@@ -46,6 +53,7 @@
 .plan-sum-label { color: var(--muted); font-size: 0.8125rem; }
 .plan-sum-pct { font-size: 1.5rem; font-weight: 800; }
 .plan-sum-note { margin: var(--space-3) 0 0; font-size: 0.8125rem; color: var(--text-2); }
+.plan-sum-round { margin: var(--space-1) 0 0; font-size: 0.8125rem; color: var(--text-2); }
 
 /* action cards */
 .plan-action { gap: var(--space-3); border-inline-start: 5px solid var(--plan-color, var(--primary)); }
@@ -66,10 +74,13 @@
 .plan-from ul { list-style: none; margin: 0; padding: 0; flex: 1 1 200px; display: flex; flex-direction: column; gap: var(--space-1); }
 .plan-from li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--surface-2); flex-wrap: wrap; }
 .plan-conds { padding: var(--space-3); border-radius: var(--radius-sm); background: var(--warning-soft); }
-.plan-conds h4 { margin: 0 0 var(--space-2); font-size: 0.875rem; color: var(--warning); }
+/* --warning-fg: --warning itself is about 4.4:1 on --warning-soft in the light theme. */
+.plan-conds h4 { margin: 0 0 var(--space-2); font-size: 0.875rem; color: var(--warning-fg); }
 .plan-checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); font-size: 0.875rem; }
 .plan-checks li { display: flex; align-items: flex-start; gap: var(--space-2); line-height: 1.6; }
 .plan-checks .icon { flex: none; margin-block-start: 3px; color: var(--success); }
+.plan-check-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.plan-check-text > span { overflow-wrap: anywhere; }
 .plan-vehicle-list { margin: 0; padding-inline-start: var(--space-5); font-size: 0.875rem; display: flex; flex-direction: column; gap: var(--space-1); }
 .plan-action-foot { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
 .plan-exec { min-height: 48px; }
