@@ -87,6 +87,22 @@ async function normalMode({ page, h, assert, errors }) {
   await page.waitForSelector('.modal, .toast', { timeout: 5000 });
   if (await page.locator('.modal').count()) await h.closeModal();
 
+  // A modal belongs to its screen: browser back closes it with the screen; one opened after navigate() stays.
+  await h.goto('transactions');
+  await h.goto('dashboard');
+  await h.click('.fab');
+  await page.waitForSelector('.modal');
+  await page.evaluate(() => history.back());
+  await h.waitView('transactions');
+  await page.waitForSelector('.modal', { state: 'detached', timeout: 5000 });
+  await page.evaluate(() => window.__mizan.navigate('dashboard'));
+  await h.waitView('dashboard');
+  await h.click('.fab');
+  await page.waitForSelector('.modal');
+  await h.settle(150);
+  assert.equal(await page.locator('.modal').count(), 1, 'a modal opened on the new screen stays open');
+  await h.closeModal();
+
   // Data survives a reload.
   await h.dispatch(addAccount());
   await page.evaluate(() => window.__mizan.store.flush());
@@ -127,6 +143,38 @@ async function normalMode({ page, h, assert, errors }) {
   await h.settle(60);
   assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-selected')), 'true');
 
+  // Below 960px the top bar says "ميزان" while the page title is on screen, and the screen's title once it scrolled away
+  // (it used to repeat the h1 right under it).
+  await h.goto('settings');
+  const barTitle = () => page.evaluate(() => { const t = document.querySelector('.topbar-title'); return t && [t.textContent, t.classList.contains('is-route')]; });
+  assert.deepEqual(await barTitle(), ['ميزان', false]);
+  await page.evaluate(() => window.scrollTo(0, 900));
+  await page.waitForFunction(() => document.querySelector('.topbar-title').classList.contains('is-route'), null, { timeout: 5000 });
+  assert.deepEqual(await barTitle(), ['الإعدادات', true]);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.waitForFunction(() => !document.querySelector('.topbar-title').classList.contains('is-route'), null, { timeout: 5000 });
+
+  // Tabs that do not fit (320px): a fade on the side where more tabs hide; the selected tab is scrolled into view, also
+  // in the screen rebuilt after picking it.
+  const vp = page.viewportSize();
+  await page.setViewportSize({ width: 320, height: vp.height });
+  await h.goto('advice');
+  await h.settle(150);
+  const bar = () => page.evaluate(() => {
+    const t = document.querySelector('.advice-tabs');
+    const box = t.getBoundingClientRect();
+    const r = t.querySelector('.tab.is-active').getBoundingClientRect();
+    return { over: t.scrollWidth > t.clientWidth, cls: t.className, inView: r.left >= box.left - 1 && r.right <= box.right + 1 };
+  });
+  let b = await bar();
+  assert.ok(b.over && /is-clipped-left/.test(b.cls) && !/is-clipped-right/.test(b.cls) && b.inView, `advice tabs at the start: ${JSON.stringify(b)}`);
+  await page.locator('.advice-tabs .tab').last().click();
+  await h.settle(200);
+  b = await bar();
+  assert.ok(/is-clipped-right/.test(b.cls) && b.inView, `the last tab picked: in view, fade on the other side (${JSON.stringify(b)})`);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320, 'no sideways page scroll at 320px');
+  await page.setViewportSize(vp);
+
   // An opened section stays open when the screen re-renders (here: hiding amounts).
   await h.goto('learn');
   const second = page.locator('details.learn-section').nth(1);
@@ -137,6 +185,25 @@ async function normalMode({ page, h, assert, errors }) {
   assert.equal(await page.locator('details.learn-section').nth(1).evaluate((d) => d.open), true, 'the opened section is still open');
   assert.equal(await page.locator('details.learn-section').nth(0).evaluate((d) => d.open), true, 'the first section keeps its state');
   await h.click('.app-topbar .eye-btn');
+
+  // Amounts: a third decimal is refused with one message (it was rounded silently); the preview hides with the amounts;
+  // the date caption separates the dates with an Arabic comma (a middle dot read as the Arabic zero).
+  await h.goto('dashboard');
+  await h.click('.fab');
+  await page.waitForSelector('.modal');
+  const amountIn = page.locator('.modal [data-name="amount"] input');
+  const preview = page.locator('.modal [data-name="amount"] .numeric-preview');
+  const amountErr = page.locator('.modal .field[data-field="amount"] .field-error');
+  await amountIn.fill('١٠٫٥٥٥');
+  assert.equal(await preview.innerText(), 'اكتب لحد خانتين عشريتين');
+  await h.submit();
+  assert.equal(await amountErr.innerText(), 'اكتب لحد خانتين عشريتين');
+  assert.equal(await preview.isVisible(), false, 'one message under the field, not two');
+  await amountIn.fill('10.500');
+  assert.equal(await amountErr.isVisible(), false, 'typing clears the message');
+  assert.match(await preview.getAttribute('class'), /\bsensitive\b/, 'the preview is blurred with the other amounts');
+  assert.match(await page.locator('.modal [data-name="date"] .date-caption').innerText(), /^[^·]+، .+ هـ$/);
+  await h.closeModal();
 
   // Esc on a changed form asks before discarding it ('كمّل' keeps it, 'تجاهل' closes it); an untouched form just closes.
   await h.goto('dashboard');
@@ -164,6 +231,41 @@ async function normalMode({ page, h, assert, errors }) {
   await ask.waitFor({ timeout: 5000 });
   await h.click('تجاهل');
   await page.waitForSelector('.modal', { state: 'detached', timeout: 5000 });
+
+  // Start-up: recurring entries posted on their own are announced with an undo; a rule more than a month behind is held
+  // for a decision (dialog: continue from the next date, or record them all). The undo is refused after another change.
+  const days = await page.evaluate(() => {
+    const d = new Date();
+    const at = (n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() - n).toLocaleDateString('en-CA');
+    return { recent: at(10), old: at(95), today: at(0) };
+  });
+  const acc0 = (await h.state()).accounts[0];
+  const rule = (name, date) => ({ type: 'recurring/add', rule: { name, frequency: 'monthly', startDate: date, nextDate: date, autoPost: true, template: { type: 'expense', amount: 10000, accountId: acc0.id } } });
+  await h.dispatch(rule('اشتراك قريب', days.recent));
+  await h.dispatch(rule('إيجار قديم', days.old));
+  const txBefore = (await h.state()).transactions.length;
+  await page.evaluate(() => window.__mizan.store.flush());
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForSelector('html[data-ready]', { state: 'attached' });
+  await h.waitView('dashboard');
+  assert.equal((await h.state()).transactions.length, txBefore + 1, 'the recent occurrence was posted, the old rule was not');
+  // the store's notice (its wording is the store's) carries the one undo for everything posted at start-up
+  const startToast = page.locator('.toast').filter({ has: page.locator('.toast-action', { hasText: 'تراجع' }) }).first();
+  await startToast.waitFor({ timeout: 8000 });
+  await h.expectToast('ومستنية قرارك');
+  await page.locator('.toast', { hasText: 'ومستنية قرارك' }).locator('.toast-action').click();
+  const missed = page.locator('.modal', { hasText: 'معاملات متكررة فاتت' });
+  await missed.waitFor({ timeout: 5000 });
+  assert.match(await missed.innerText(), /إيجار قديم[\s\S]*فاتت[\s\S]*سجّلها كلها[\s\S]*ابدأ من الجاية/);
+  assert.doesNotMatch(await missed.innerText(), /اشتراك قريب/);
+  await missed.getByRole('button', { name: 'ابدأ من الجاية' }).click();
+  await missed.waitFor({ state: 'detached', timeout: 5000 });
+  const old = (await h.state()).recurring.find((r) => r.name === 'إيجار قديم');
+  assert.ok(old.nextDate >= days.today, `continues from the next date (${old.nextDate})`);
+  await h.expectToast('واللي فات مش هيتسجّل');
+  await startToast.locator('.toast-action').click();
+  await h.expectToast('مقدرناش نتراجع');
+  assert.equal((await h.state()).transactions.length, txBefore + 1, 'nothing undone behind the later change');
   assert.deepEqual(errors, []);
 }
 
@@ -292,10 +394,36 @@ async function claudeMode({ openApp, assert }) {
   const app3 = await openApp({ claude: true, seed: { [profilePath]: { junk: true } } });
   await app3.page.waitForSelector('.app-banner[data-banner="readonly"]', { timeout: 8000 });
   assert.ok(await app3.page.locator('.app-banner[data-banner="readonly"] button').count(), 'retry button');
+  await app3.h.waitView('dashboard'); // not onboarding: settings (restore a backup) must stay reachable
   await app3.h.fake('remoteDelete', profilePath);
   await app3.h.click('.app-banner[data-banner="readonly"] button');
   await app3.page.waitForSelector('.app-banner[data-banner="readonly"]', { state: 'detached', timeout: 8000 });
   await app3.context.close();
+
+  // Saving refused for good (permission revoked): read-only, and forms stop pretending to save (no success toast,
+  // nothing changed in memory); hiding amounts still works.
+  const app6 = await openApp({ claude: true });
+  const { page: p6, h: h6 } = app6;
+  await h6.finishOnboarding();
+  await h6.dispatch(addAccount('قبل سحب الإذن'));
+  await p6.evaluate(() => window.__mizan.store.flush());
+  await h6.fake('failNext', 'set', 'permission_denied', 50);
+  await h6.fake('failNext', 'update', 'permission_denied', 50);
+  await h6.dispatch(addAccount('بعد سحب الإذن'));
+  await p6.evaluate(() => window.__mizan.store.flush().catch(() => {}));
+  await p6.waitForSelector('.app-banner[data-banner="readonly"]', { timeout: 8000 });
+  await h6.click('.app-topbar .eye-btn');
+  assert.equal(await p6.evaluate(() => document.body.classList.contains('hide-amounts')), true, 'hiding amounts works while read-only');
+  await h6.click('.app-topbar .eye-btn');
+  const txCount = (await h6.state()).transactions.length;
+  await h6.click('.fab');
+  await p6.waitForSelector('.modal');
+  await p6.locator('.modal [data-name="amount"] input').fill('120');
+  await h6.submit();
+  await h6.expectToast('الحفظ متوقف دلوقتي');
+  assert.equal((await h6.state()).transactions.length, txCount, 'nothing added in memory');
+  assert.equal(await p6.locator('.modal').count(), 1, 'the form stays open with what was typed');
+  await app6.context.close();
 
   // No db capability: the app says so and lets the user retry or knowingly keep the data in this browser only.
   const app4 = await openApp({ claude: true, features: { db: false } });

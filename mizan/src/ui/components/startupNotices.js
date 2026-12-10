@@ -10,6 +10,8 @@ import { toast, undoAction } from './toast.js';
 import { date as fmtDate, digitize } from '../format.js';
 import { dueOccurrences, firstOccurrenceFrom } from '../../domain/recurring.js';
 import { itemCurrency } from '../../core/fx.js';
+import { addDays } from '../../core/dates.js';
+import { AUTO_POST_WINDOW_DAYS } from '../../state/store.js';
 
 const MAX_DUE = 5000; // the store's own limit when it counts held occurrences
 const UNDO_STEPS = 30; // the store keeps 30 undo states
@@ -17,7 +19,7 @@ const BACKUP_OVER = 3; // like the store: more postings than this at once are pr
 
 export const MSG_HELD = 'في معاملات متكررة فاتت ومستنية قرارك.';
 const MSG_AUTOPOST_UNDONE = 'رجّعنا المعاملات دي. معادها لسه فايت، فهتتسجّل تاني لوحدها أول ما تفتح ميزان، إلا لو سجّلتها أو تخطّيتها بنفسك من الإعدادات.';
-const MSG_NOT_BEHIND = 'المعاملة دي مبقاش فايت منها حاجة.';
+const MSG_NOT_BEHIND = 'مبقاش فيه معاملات متكررة فايتة مستنية قرارك.';
 const MSG_GENERIC = 'حصل خطأ غير متوقع، جرّب تاني';
 const TITLE = 'معاملات متكررة فاتت';
 
@@ -37,15 +39,19 @@ export function postedText(n) {
 
 const ruleOf = (state, id) => (state.recurring || []).find((r) => r && r.id === id) || null;
 
-/** The held rules that still have missed occurrences now: [{ rule, dates, next }]. */
+/**
+ * The held rules that are still held now: [{ rule, dates, next }]. Held means what it means for the store: the oldest
+ * pending occurrence is more than AUTO_POST_WINDOW_DAYS old (a rule that continues from today is not held any more).
+ */
 function stillHeld(state, today, held) {
+  const cutoff = addDays(today, -AUTO_POST_WINDOW_DAYS);
   const out = [];
   for (const item of held || []) {
     const rule = ruleOf(state, item.ruleId);
     if (!rule || rule.active === false) continue;
     let dates = [];
     try { dates = dueOccurrences(rule, today, MAX_DUE); } catch { dates = []; }
-    if (!dates.length) continue;
+    if (!dates.length || !(dates[0] < cutoff)) continue;
     let next = null;
     try { next = firstOccurrenceFrom(rule, today); } catch { next = null; }
     out.push({ rule, dates, next });

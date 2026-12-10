@@ -7,13 +7,17 @@ import {
 } from '../components/widgets.js';
 import { field, amountInput, readForm, setErrors } from '../components/form.js';
 import { openModal } from '../components/modal.js';
+import { sourceLinks } from '../components/sourceLinks.js';
 import {
   money, pct, num, relative, digitize,
 } from '../format.js';
 import { ASSET_CLASSES, DEFAULT_SETTINGS, SHARIA_DISCLAIMER } from '../../core/constants.js';
 import { CURRENCIES, isCurrencyCode } from '../../core/currencies.js';
+import { convert, currenciesInUse } from '../../core/fx.js';
+import { sourcesFor } from '../../core/sources.js';
 import { resolveHoldingBucket, activeGoalIds } from '../../domain/ledger.js';
 import { buildAllocationPlan } from '../../domain/allocation.js';
+import { investText } from '../../domain/investHelpers.js';
 import { openAccountForm } from '../forms/accountForm.js';
 import { openTxForm } from '../forms/txForm.js';
 import { openHoldingForm } from '../forms/holdingForm.js';
@@ -92,6 +96,40 @@ export function obligationLabels(items, base) {
   });
 }
 
+/**
+ * Months of expenses as a count: "شهر", "شهرين", "6 شهور", "12 شهر" for a whole number (the way the insights count
+ * them), "1.5 شهر" for a fraction (rounded to one decimal first, so 1.96 is "شهرين", never "2 شهر").
+ */
+export function monthsText(settings, months) {
+  const n = Math.round((Number(months) || 0) * 10) / 10;
+  return Number.isInteger(n) && n >= 1 ? investText(settings).months(n) : `${num(n, 1)} شهر`;
+}
+
+/**
+ * The emergency fund as the plan and the dashboard show it. Money in another currency is valued at a rate and moves
+ * in whole halalas (or piasters), so a fund filled from a riyal account can end a few piasters short of its target
+ * (2,697.84 ر.س is 37,499.98 ج.م at 13.90): with more than one currency in use, a gap of at most one minor unit of a
+ * currency in use (valued in the base currency) is that rounding, not money still to put aside, and the fund counts
+ * as complete. With one currency every amount is exact and nothing is snapped.
+ * -> { status, gap, residue (the gap left out, 0 when none), minorName (of the currency behind the tolerance) }
+ */
+export function emergencyShown(ctx, em) {
+  const { state } = ctx;
+  const base = baseOf(ctx);
+  let tolerance = 0;
+  let minorName = '';
+  for (const code of currenciesInUse(state)) {
+    if (code === base || !CURRENCIES[code]) continue;
+    const perUnit = convert(100, code, base, state.settings, ctx.today) / 100; // base minor units in one minor unit of code
+    const t = Math.max(1, Math.floor(perUnit));
+    if (Number.isFinite(t) && t > tolerance) { tolerance = t; minorName = CURRENCIES[code].minorName; }
+  }
+  if (em.status === 'building' && em.target > 0 && em.gap > 0 && em.gap <= tolerance) {
+    return { status: 'complete', gap: 0, residue: em.gap, minorName };
+  }
+  return { status: em.status, gap: em.gap, residue: 0, minorName };
+}
+
 function stepLabel(a) {
   if (a.step === 'emergency') return 'صندوق الطوارئ';
   if (a.step === 'goal') return `هدف «${a.goalName || 'هدف'}» · أفق ${HORIZON_WORD[a.horizon] || HORIZON_WORD.long}`;
@@ -126,13 +164,20 @@ function planRow({ label, value, hint, tone, children, how: howNode, id }) {
     howNode || null);
 }
 
+/**
+ * The accounts behind a total, one line each. A negative balance (an overdraft or a card) is not part of the money
+ * available: liquidity reserves it as an obligation due now, so its line says where it is counted.
+ */
 function accountLines(ctx, rows, key = 'balance') {
   const base = baseOf(ctx);
   const list = (rows || []).filter((r) => safe(r[key]) !== 0);
   if (!list.length) return null;
   return h('ul.plan-lines', list.map((r) => {
     const cur = curOfAccount(ctx, r.account);
-    return h('li', h('span', r.account.name),
+    const negative = safe(r[key]) < 0;
+    return h('li', { class: negative ? 'is-negative' : '' },
+      h('span.plan-line-name', r.account.name,
+        negative ? h('span.plan-line-note.muted.small', 'محسوب في الالتزامات') : null),
       nativeAmount(ctx, r[key], cur, cur !== base ? (r.balanceBase ?? null) : null));
   }));
 }
@@ -210,22 +255,30 @@ function liquidityPicture(ctx, liq) {
       eq(obl.items.flatMap((it, i) => [i ? ' + ' : '', sm(it.amountBase ?? it.amount)]), ' = ', sm(obl.total))) : null,
   }));
 
-  // 4. emergency fund
-  const emTone = em.status === 'complete' ? 'success' : em.status === 'none' ? 'danger' : 'warning';
-  const emBadge = em.status === 'complete' ? badge('مكتمل', 'success') : em.status === 'none' ? badge('لسه مفيش', 'danger') : badge('بيتبني', 'warning');
+  // 4. emergency fund (a gap left only by currency rounding counts as complete: see emergencyShown)
+  const shown = emergencyShown(ctx, em);
+  const emTone = shown.status === 'complete' ? 'success' : shown.status === 'none' ? 'danger' : 'warning';
+  const emBadge = shown.status === 'complete' ? badge('مكتمل', 'success') : shown.status === 'none' ? badge('لسه مفيش', 'danger') : badge('بيتبني', 'warning');
+  const coverage = `بيغطي ${monthsText(settings, em.coverageMonths)} من ${monthsText(settings, em.targetMonths)} مصاريف`;
+  let emHint = 'هيتحدد الهدف أول ما نعرف متوسط مصاريفك.';
+  if (em.target > 0 && shown.residue > 0) emHint = [coverage, '. الفرق ', sm(shown.residue), ' كسور من تحويل العملة، فالصندوق مكتمل.'];
+  else if (em.target > 0) emHint = [coverage, shown.gap > 0 ? ['، وناقصه ', sm(shown.gap)] : null, '.'];
   rows.push(planRow({
     id: 'emergency',
     label: h('span.plan-inline', 'صندوق الطوارئ', emBadge),
     value: h('span.plan-ratio', amountText(em.current, { tone: 'neutral', big: true }),
       em.target > 0 ? h('span.muted.small', ' من ', amountText(em.target, { tone: 'neutral' })) : null),
-    hint: em.target > 0
-      ? [`بيغطي ${num(em.coverageMonths, 1)} شهر من ${num(em.targetMonths, 0)} شهور مصاريف`, em.gap > 0 ? ['، وناقصه ', sm(em.gap)] : null, '.']
-      : 'هيتحدد الهدف أول ما نعرف متوسط مصاريفك.',
-    children: em.target > 0 ? progressBar({ value: em.current, max: em.target, tone: emTone, label: 'تقدم صندوق الطوارئ' }) : null,
+    hint: emHint,
+    children: em.target > 0
+      ? progressBar({ value: shown.residue > 0 ? em.target : em.current, max: em.target, tone: emTone, label: 'تقدم صندوق الطوارئ' })
+      : null,
     how: how('إزاي اتحسبت؟',
       h('p', 'هدف الصندوق = متوسط المصاريف الشهرية × عدد شهور الطوارئ اللي اخترتها.'),
-      eq(sm(avg), ` × ${num(em.targetMonths, 0)} شهور = `, sm(em.target)),
-      eq('الناقص = ', sm(em.target), ' − ', sm(em.current), ' = ', sm(em.gap))),
+      eq(sm(avg), ` × ${monthsText(settings, em.targetMonths)} = `, sm(em.target)),
+      eq('الناقص = ', sm(em.target), ' − ', sm(em.current), ' = ', sm(em.gap)),
+      shown.residue > 0
+        ? h('p', `الفرق ده أقل من ${shown.minorName} واحدة بسعر الصرف، وجاي من تحويل العملة، فبنعتبر الصندوق مكتمل.`)
+        : null),
   }));
 
   // 5. idle money or deficit
