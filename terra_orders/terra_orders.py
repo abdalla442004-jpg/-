@@ -1,31 +1,26 @@
 # -*- coding: utf-8 -*-
 """
-طلبات تيرا قيد المراجعة
-========================
+داش بورد طلبات تيرا قيد المراجعة
+================================
 
-بيفتح داش بورد إدارة المتجر في كروم، ويعدّي على الطلبات، ويطلّع كل طلب
-لسه متسلّمش في عمود واحد:
-
-    رقم الطلب
-    بيانات العميل
-    اسم المنتج
-    البيانات اللي اختارها العميل (كاملة)
-    ----------------------------------------
-
-التشغيل:
-    python terra_orders.py                 يدوّر على الطلبات قيد المراجعة لوحده
-    python terra_orders.py 220584 220571   طلبات معينة بالرقم
-    python terra_orders.py --reset         يمسح تسجيل الدخول ويبدأ من الأول
+شغّل run.bat (أو: python terra_orders.py) وهيفتحلك داش بورد في المتصفح.
+اضغط "تحديث الطلبات" والسكربت يفتح داش بورد إدارة المتجر في كروم،
+يعدّي على الطلبات، ويعرض كل طلب لسه متسلّمش: رقم الطلب، بيانات العميل،
+اسم المنتج، والبيانات اللي اختارها العميل كاملة.
 
 أول مرة هتتفتح نافذة كروم: سجّل دخول الداش بورد فيها، والسكربت يكمّل لوحده.
 كل حاجة السكربت بيحفظها بتبقى جوه نفس الفولدر بتاعه.
 """
 
-import argparse
+import json
 import os
 import re
 import shutil
 import sys
+import threading
+import time
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # ============================================================
 #                        الإعدادات
@@ -77,8 +72,11 @@ SEPARATOR = "-" * 40
 
 # كل ملفات السكربت بتتحفظ جوه فولدره
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUTPUT_FILE = os.path.join(HERE, "النتيجة.txt")
+RESULTS_FILE = os.path.join(HERE, "results.json")
 BROWSER_PROFILE_DIR = os.path.join(HERE, "browser_login")
+DASHBOARD_HTML = os.path.join(HERE, "dashboard.html")
+# البورت اللي الداش بورد بيشتغل عليه: http://127.0.0.1:8770
+PORT = 8770
 
 # True = كروم يشتغل مخفي (جرّبه بعد أول مرة). False = تشوف النافذة.
 HEADLESS = False
@@ -197,7 +195,7 @@ def find_order_numbers(page):
 def ensure_logged_in(page, url):
     if "/dashboard" in page.url and "login" not in page.url.lower():
         return
-    print("سجّل دخول الداش بورد في نافذة كروم اللي اتفتحت... (مستنيك لحد 5 دقايق)")
+    set_status("login", "سجّل دخول الداش بورد في نافذة كروم اللي اتفتحت (مستنيك لحد 5 دقايق)")
     page.wait_for_url(lambda u: "/dashboard" in u and "login" not in u.lower(), timeout=300_000)
     page.goto(url, wait_until="domcontentloaded")
 
@@ -210,7 +208,7 @@ def read_order(page, number):
         page.get_by_text("العميل", exact=True).first.wait_for(timeout=20_000)
         page.wait_for_timeout(800)
     except Exception:
-        print(f"⚠ الطلب {number}: الصفحة مفتحتش صح")
+        STATE["warnings"].append(f"الطلب {number}: الصفحة مفتحتش صح")
         return None
     body = page.evaluate("document.body.innerText")
     return {
@@ -221,82 +219,180 @@ def read_order(page, number):
     }
 
 
-def format_order(o):
-    products = o["products"]
-    if ONLY_PRODUCT_NAME_CONTAINS:
-        products = [p for p in products if any(w in p[0] for w in ONLY_PRODUCT_NAME_CONTAINS)]
-        if not products:
-            return None
+def order_text(o):
+    """نص الطلب في عمود واحد (ده اللي بيتنسخ بزرار "نسخ الطلب")."""
     lines = []
     for key in SHOW:
         if key == "order_number":
             lines.append(f"رقم الطلب: {o['number']}")
         elif key == "customer":
             lines += [f"{t}: {v}" for t, v in o["customer"]]
-    for name, fields in products:
+    for p in o["products"]:
         if "product_name" in SHOW:
-            lines.append(f"المنتج: {name}")
+            lines.append(f"المنتج: {p['name']}")
         if "customer_fields" in SHOW:
-            if ONLY_FIELDS_CONTAINS:
-                fields = [f for f in fields if any(w in f[0] for w in ONLY_FIELDS_CONTAINS)]
-            lines += [f"{k}: {v}" if k else v for k, v in fields]
-    if not products:
-        lines.append("⚠ الطلب ده مفيهوش اختيارات عميل")
+            lines += [f"{k}: {v}" if k else v for k, v in p["fields"]]
     return "\n".join(lines)
 
 
-def main():
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
-    ap = argparse.ArgumentParser(description="طلبات تيرا قيد المراجعة")
-    ap.add_argument("orders", nargs="*", help="أرقام طلبات معينة (اختياري)")
-    ap.add_argument("--reset", action="store_true", help="امسح تسجيل الدخول وابدأ من الأول")
-    args = ap.parse_args()
+def apply_filters(o):
+    products = [{"name": n, "fields": f} for n, f in o["products"]]
+    if ONLY_PRODUCT_NAME_CONTAINS:
+        products = [p for p in products if any(w in p["name"] for w in ONLY_PRODUCT_NAME_CONTAINS)]
+        if not products:
+            return None
+    if ONLY_FIELDS_CONTAINS:
+        for p in products:
+            p["fields"] = [f for f in p["fields"] if any(w in f[0] for w in ONLY_FIELDS_CONTAINS)]
+    o = dict(o, products=products)
+    o["text"] = order_text(o)
+    o["url"] = ORDER_PAGE_URL.format(number=o["number"])
+    return o
 
-    if args.reset and os.path.isdir(BROWSER_PROFILE_DIR):
-        shutil.rmtree(BROWSER_PROFILE_DIR)
-        print("اتمسح تسجيل الدخول القديم.")
 
+# ------------------------------------------------------------
+#  حالة الداش بورد
+# ------------------------------------------------------------
+
+STATE = {
+    "status": "idle",       # idle / running / login / done / error
+    "message": "",
+    "orders": [],
+    "warnings": [],
+    "updated_at": None,
+    "separator": SEPARATOR,
+}
+LOCK = threading.Lock()
+
+
+def set_status(status, message=""):
+    STATE["status"], STATE["message"] = status, message
+
+
+def load_saved():
+    if os.path.exists(RESULTS_FILE):
+        try:
+            with open(RESULTS_FILE, encoding="utf-8") as f:
+                saved = json.load(f)
+            STATE["orders"] = saved.get("orders", [])
+            STATE["updated_at"] = saved.get("updated_at")
+        except (OSError, ValueError):
+            pass
+
+
+def scrape(numbers=None):
+    """بيفتح كروم ويقرا الطلبات. بيشتغل في الخلفية لما تدوس "تحديث"."""
+    STATE["warnings"] = []
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
-        sys.exit("لازم تسطّب Playwright الأول:\n   python -m pip install playwright")
-
-    with sync_playwright() as p:
-        kw = dict(user_data_dir=BROWSER_PROFILE_DIR, headless=HEADLESS, no_viewport=True)
-        try:
-            ctx = p.chromium.launch_persistent_context(channel="chrome", **kw)
-        except Exception:
-            try:
-                ctx = p.chromium.launch_persistent_context(**kw)
-            except Exception:
-                sys.exit("مش لاقي كروم. سطّب Google Chrome، أو شغّل:\n   python -m playwright install chromium")
-        page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        try:
-            numbers = args.orders or find_order_numbers(page)
-            if not numbers:
-                print("مش لاقي طلبات في صفحة الطلبات. جرّب تكتب أرقام الطلبات بنفسك.")
-                return
-            print(f"بعدّي على {len(numbers)} طلب...")
-            results = []
-            for n in numbers:
-                o = read_order(page, n)
-                if o and (args.orders or o["pending"]):
-                    results.append(o)
-                    print(f"  ✓ {n}")
-        finally:
-            ctx.close()
-
-    blocks = [b for b in (format_order(o) for o in results) if b]
-    if not blocks:
-        print("مفيش طلبات قيد المراجعة.")
+        set_status("error", "Playwright مش متسطّب. اقفل وشغّل run.bat تاني.")
         return
-    text = ("\n" + SEPARATOR + "\n").join(blocks) + "\n" + SEPARATOR + "\n"
-    text += f"\nعدد الطلبات: {len(blocks)}\n"
-    print("\n" + text)
-    with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
-        f.write(text)
-    print(f"اتحفظت في: {OUTPUT_FILE}")
+    try:
+        set_status("running", "بفتح كروم...")
+        with sync_playwright() as p:
+            kw = dict(user_data_dir=BROWSER_PROFILE_DIR, headless=HEADLESS, no_viewport=True)
+            try:
+                ctx = p.chromium.launch_persistent_context(channel="chrome", **kw)
+            except Exception:
+                try:
+                    ctx = p.chromium.launch_persistent_context(**kw)
+                except Exception:
+                    set_status("error", "مش لاقي جوجل كروم على الجهاز. سطّبه وجرّب تاني.")
+                    return
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            try:
+                if not numbers:
+                    set_status("running", "بجيب أرقام الطلبات...")
+                    numbers = find_order_numbers(page)
+                if not numbers:
+                    set_status("error", "مش لاقي طلبات في صفحة الطلبات. اكتب أرقام الطلبات في الخانة وجرّب.")
+                    return
+                found = []
+                for i, n in enumerate(numbers, 1):
+                    set_status("running", f"بقرا طلب {n} ({i} من {len(numbers)})")
+                    o = read_order(page, n)
+                    if o and (o["pending"] or STATE.get("_manual")):
+                        o = apply_filters(o)
+                        if o:
+                            found.append(o)
+            finally:
+                ctx.close()
+        STATE["orders"] = found
+        STATE["updated_at"] = time.strftime("%Y-%m-%d %H:%M")
+        with open(RESULTS_FILE, "w", encoding="utf-8") as f:
+            json.dump({"orders": found, "updated_at": STATE["updated_at"]}, f, ensure_ascii=False)
+        set_status("done", f"خلصت: {len(found)} طلب قيد المراجعة")
+    except Exception as e:  # أي خطأ يظهر في الداش بورد بدل ما السكربت يقع
+        set_status("error", f"حصل خطأ: {e}")
+
+
+# ------------------------------------------------------------
+#  السيرفر المحلي اللي بيعرض الداش بورد
+# ------------------------------------------------------------
+
+class Handler(BaseHTTPRequestHandler):
+    def _send(self, code, body, ctype="application/json; charset=utf-8"):
+        data = body.encode("utf-8") if isinstance(body, str) else body
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path == "/" or self.path.startswith("/?"):
+            with open(DASHBOARD_HTML, encoding="utf-8") as f:
+                self._send(200, f.read(), "text/html; charset=utf-8")
+        elif self.path == "/api/state":
+            self._send(200, json.dumps({k: v for k, v in STATE.items() if not k.startswith("_")},
+                                       ensure_ascii=False))
+        else:
+            self._send(404, "{}")
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(length) or b"{}") if length else {}
+        if self.path == "/api/refresh":
+            with LOCK:
+                if STATE["status"] in ("running", "login"):
+                    return self._send(409, json.dumps({"error": "busy"}))
+                numbers = [n for n in re.findall(r"\d{3,}", str(body.get("orders", "")))]
+                STATE["_manual"] = bool(numbers)
+                set_status("running", "ببدأ...")
+                threading.Thread(target=scrape, args=(numbers or None,), daemon=True).start()
+            self._send(200, "{}")
+        elif self.path == "/api/reset":
+            if STATE["status"] in ("running", "login"):
+                return self._send(409, json.dumps({"error": "busy"}))
+            shutil.rmtree(BROWSER_PROFILE_DIR, ignore_errors=True)
+            set_status("idle", "اتمسح تسجيل الدخول. اضغط تحديث وسجّل دخول من جديد.")
+            self._send(200, "{}")
+        else:
+            self._send(404, "{}")
+
+    def log_message(self, *a):
+        pass
+
+
+def main():
+    load_saved()
+    url = f"http://127.0.0.1:{PORT}"
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    except OSError:
+        print(f"Dashboard is already running. Opening {url}")
+        webbrowser.open(url)
+        return
+    print("Terra orders dashboard is running:")
+    print("   " + url)
+    print("Keep this window open while you use the dashboard. Close it to stop.")
+    if "--no-browser" not in sys.argv:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
 
 
 if __name__ == "__main__":

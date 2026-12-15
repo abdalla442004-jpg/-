@@ -7,4 +7,4 @@ build/
 dist/
 .pytest_cache/
 terra_orders/browser_login/
-terra_orders/النتيجة.txt
+terra_orders/results.json

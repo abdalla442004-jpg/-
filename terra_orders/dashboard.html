@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>الطلبات قيد المراجعة | تيرا ستور</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#0b0b0c; --panel:#141416; --card:#18181b; --card2:#1f1f23;
+    --line:rgba(255,255,255,.08); --line2:rgba(255,255,255,.14);
+    --text:#f4f4f5; --muted:#a1a1aa; --dim:#71717a;
+    --red:#e5484d; --red-bg:rgba(229,72,77,.12); --blue:#3b82f6;
+    --green:#22c55e; --amber:#f5a524; --r:22px;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{
+    background:radial-gradient(1200px 600px at 70% -10%,#1c1c20 0,transparent 60%),var(--bg);
+    color:var(--text);font-family:"IBM Plex Sans Arabic",Tahoma,"Segoe UI",sans-serif;font-size:15px;
+  }
+  button,input{font-family:inherit}
+  .app{display:flex;gap:18px;padding:18px;min-height:100vh}
+
+  /* ---------- القائمة الجانبية ---------- */
+  .side{width:290px;flex-shrink:0;background:var(--panel);border:1px solid var(--line);border-radius:28px;
+        padding:18px;display:flex;flex-direction:column;gap:14px;position:sticky;top:18px;height:calc(100vh - 36px)}
+  .store{display:flex;align-items:center;gap:12px;padding:6px 6px 14px;border-bottom:1px solid var(--line)}
+  .logo{width:48px;height:48px;border-radius:14px;background:#fff;color:#0b0b0c;display:grid;place-items:center;
+        font-weight:800;font-size:26px}
+  .store small{display:block;color:var(--dim);font-size:12px}
+  .store b{font-size:17px}
+  .nav{display:flex;flex-direction:column;gap:6px}
+  .nav a,.nav button{display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:16px;color:var(--text);
+        text-decoration:none;background:none;border:0;font-size:15px;cursor:pointer;text-align:right;width:100%}
+  .nav a:hover,.nav button:hover{background:var(--card2)}
+  .nav .active{background:#fff;color:#0b0b0c;font-weight:600}
+  .nav .active:hover{background:#fff}
+  .badge{margin-inline-start:auto;min-width:24px;height:24px;border-radius:12px;background:var(--red);color:#fff;
+         font-size:12px;display:grid;place-items:center;padding:0 7px;font-weight:600}
+  .ico{width:20px;height:20px;flex-shrink:0;opacity:.9}
+  .side .grow{flex:1}
+  .side .danger{border:1px solid rgba(229,72,77,.35);background:var(--red-bg)}
+
+  /* ---------- الجزء الرئيسي ---------- */
+  main{flex:1;min-width:0;display:flex;flex-direction:column;gap:16px}
+  .top{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:16px 20px;
+       display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+  .crumbs{color:var(--dim);font-size:13px}
+  .crumbs b{color:var(--text);font-size:18px;margin-inline-start:6px}
+  .top .sp{flex:1}
+  .pill{border:1px solid var(--line2);background:var(--card);color:var(--text);border-radius:999px;padding:10px 18px;
+        font-size:14px;cursor:pointer;display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+  .pill:hover{background:var(--card2)}
+  .pill.white{background:#fff;color:#0b0b0c;border-color:#fff;font-weight:600}
+  .pill.white:hover{background:#e4e4e7}
+  .pill:disabled{opacity:.5;cursor:default}
+  .field{background:var(--card);border:1px solid var(--line2);border-radius:999px;padding:10px 16px;color:var(--text);
+         width:260px;font-size:14px;outline:none}
+  .field::placeholder{color:var(--dim)}
+
+  .status{border-radius:var(--r);padding:16px 20px;display:none;align-items:center;gap:12px;border:1px solid var(--line)}
+  .status.show{display:flex}
+  .status.running,.status.login{background:rgba(59,130,246,.1);border-color:rgba(59,130,246,.35)}
+  .status.error{background:var(--red-bg);border-color:rgba(229,72,77,.4)}
+  .status.done{background:rgba(34,197,94,.1);border-color:rgba(34,197,94,.35)}
+  .spin{width:18px;height:18px;border-radius:50%;border:2px solid rgba(255,255,255,.25);border-top-color:#fff;
+        animation:s 0.8s linear infinite}
+  @keyframes s{to{transform:rotate(360deg)}}
+
+  .summary{display:flex;gap:14px;flex-wrap:wrap}
+  .stat{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:16px 20px;min-width:190px}
+  .stat small{color:var(--muted);font-size:13px}
+  .stat b{display:block;font-size:26px;margin-top:4px}
+
+  /* ---------- كارت الطلب ---------- */
+  .orders{display:flex;flex-direction:column;gap:16px}
+  .order{background:var(--panel);border:1px solid var(--line);border-radius:26px;padding:20px;display:flex;
+         flex-direction:column;gap:14px}
+  .ohead{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  .ohead h2{margin:0;font-size:20px}
+  .tag{font-size:12px;padding:5px 12px;border-radius:999px;background:rgba(245,165,36,.14);color:var(--amber);
+       border:1px solid rgba(245,165,36,.3)}
+  .ohead .sp{flex:1}
+  .ogrid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:14px}
+  @media (max-width:1100px){.ogrid{grid-template-columns:1fr}.side{display:none}}
+  .box{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:18px}
+  .box h3{margin:0 0 12px;font-size:17px}
+  .box.pick{border:1.5px solid rgba(229,72,77,.55)}
+  .prod{font-weight:700;margin:4px 0 10px;line-height:1.7}
+  .kv{padding:10px 0;border-top:1px solid var(--line)}
+  .kv:first-of-type{border-top:0}
+  .kv .k{color:var(--muted);font-size:13px;margin-bottom:6px}
+  .kv .v{display:flex;align-items:center;gap:10px;justify-content:space-between}
+  .kv .v span{direction:ltr;unicode-bidi:plaintext;font-size:16px;word-break:break-all}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 0;border-top:1px solid var(--line)}
+  .row:first-of-type{border-top:0}
+  .row .k{color:var(--muted);font-size:14px}
+  .row .v{display:flex;align-items:center;gap:10px}
+  .row .v span{unicode-bidi:plaintext}
+  .copy{width:32px;height:32px;border-radius:10px;border:1px solid var(--line2);background:transparent;color:var(--muted);
+        cursor:pointer;display:grid;place-items:center;flex-shrink:0}
+  .copy:hover{color:#fff;background:var(--card2)}
+  .none{color:var(--dim)}
+
+  .empty{background:var(--panel);border:1px dashed var(--line2);border-radius:26px;padding:60px 20px;text-align:center;color:var(--muted)}
+  .empty b{display:block;color:var(--text);font-size:19px;margin-bottom:8px}
+  .warn{color:var(--amber);font-size:13px}
+
+  .toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(30px);opacity:0;background:#fff;color:#0b0b0c;
+         padding:10px 20px;border-radius:999px;font-weight:600;transition:.25s;pointer-events:none}
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+</style>
+</head>
+<body>
+<div class="app">
+
+  <aside class="side">
+    <div class="store">
+      <div class="logo">T</div>
+      <div><small>المتجر الحالي</small><b>تيرا ستور</b></div>
+    </div>
+    <nav class="nav">
+      <a class="active" href="#">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 4h2l2.4 11.2a2 2 0 0 0 2 1.6h7.7a2 2 0 0 0 2-1.6L21 8H6"/><circle cx="10" cy="20" r="1"/><circle cx="17" cy="20" r="1"/></svg>
+        طلبات قيد المراجعة <span class="badge" id="navCount">0</span>
+      </a>
+      <a href="https://terra-stores.com/dashboard/orders" target="_blank">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 3h7v7"/><path d="M10 14 21 3"/><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/></svg>
+        فتح داش بورد المتجر
+      </a>
+    </nav>
+    <div class="grow"></div>
+    <nav class="nav">
+      <button class="danger" id="resetBtn">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+        إعادة تسجيل الدخول
+      </button>
+    </nav>
+  </aside>
+
+  <main>
+    <div class="top">
+      <div class="crumbs">إدارة الطلبات › <b>الطلبات قيد المراجعة</b></div>
+      <div class="sp"></div>
+      <input class="field" id="nums" placeholder="أرقام طلبات معينة (اختياري)">
+      <button class="pill" id="copyAll">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
+        نسخ كل الطلبات
+      </button>
+      <button class="pill white" id="refresh">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>
+        تحديث الطلبات
+      </button>
+    </div>
+
+    <div class="status" id="status"><div class="spin" id="spin"></div><div id="statusText"></div></div>
+
+    <div class="summary">
+      <div class="stat"><small>طلبات قيد المراجعة</small><b id="count">0</b></div>
+      <div class="stat"><small>آخر تحديث</small><b id="updated" style="font-size:18px;margin-top:10px">—</b></div>
+    </div>
+
+    <div class="orders" id="orders"></div>
+  </main>
+</div>
+<div class="toast" id="toast">اتنسخ ✓</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const COPY_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>';
+let state = {orders: []}, lastKey = "";
+
+async function copy(text){
+  try { await navigator.clipboard.writeText(text); }
+  catch(e){ const t=document.createElement("textarea"); t.value=text; document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove(); }
+  const toast=$("toast"); toast.classList.add("show"); setTimeout(()=>toast.classList.remove("show"),1200);
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-copy]");
+  if (b) copy(b.dataset.copy);
+});
+
+function copyBtn(v){ return `<button class="copy" title="نسخ" data-copy="${esc(v)}">${COPY_ICON}</button>`; }
+
+function render(){
+  const orders = state.orders || [];
+  $("count").textContent = orders.length;
+  $("navCount").textContent = orders.length;
+  $("updated").textContent = state.updated_at || "—";
+
+  const st = state.status, box = $("status");
+  box.className = "status" + (state.message ? " show " + st : "");
+  $("statusText").innerHTML = esc(state.message) +
+    ((state.warnings||[]).length ? `<div class="warn">${state.warnings.map(esc).join("<br>")}</div>` : "");
+  $("spin").style.display = (st === "running" || st === "login") ? "" : "none";
+  $("refresh").disabled = (st === "running" || st === "login");
+
+  const key = JSON.stringify(orders);
+  if (key === lastKey) return;
+  lastKey = key;
+
+  if (!orders.length){
+    $("orders").innerHTML = `<div class="empty"><b>مفيش طلبات قيد المراجعة معروضة</b>
+      اضغط «تحديث الطلبات» عشان أجيب الطلبات من داش بورد المتجر.<br>
+      أول مرة هتتفتح نافذة كروم، سجّل فيها دخول الداش بورد.</div>`;
+    return;
+  }
+  $("orders").innerHTML = orders.map(o => {
+    const cust = (o.customer||[]).map(([k,v]) => `
+      <div class="row"><span class="k">${esc(k)}</span>
+        <span class="v"><span>${v ? esc(v) : '<span class="none">—</span>'}</span>${v ? copyBtn(v) : ""}</span></div>`).join("");
+    const prods = (o.products||[]).map(p => `
+      <div class="prod">${esc(p.name)}</div>
+      ${(p.fields||[]).map(([k,v]) => `
+        <div class="kv">${k ? `<div class="k">${esc(k)}</div>` : ""}
+          <div class="v"><span>${esc(v)}</span>${copyBtn(v)}</div></div>`).join("") || '<div class="none">مفيش بيانات</div>'}
+    `).join("") || '<div class="none">الطلب ده مفيهوش اختيارات عميل</div>';
+    return `
+    <section class="order">
+      <div class="ohead">
+        <h2>طلب <span dir="ltr">#${esc(o.number)}</span></h2><span class="tag">قيد المراجعة</span>
+        <div class="sp"></div>
+        <button class="pill" data-copy="${esc(o.text)}">${COPY_ICON} نسخ الطلب</button>
+        <a class="pill" href="${esc(o.url)}" target="_blank" style="text-decoration:none">فتح في الداش بورد ↗</a>
+      </div>
+      <div class="ogrid">
+        <div class="box pick"><h3>تفاصيل اختارها العميل</h3>${prods}</div>
+        <div class="box"><h3>العميل</h3>${cust}</div>
+      </div>
+    </section>`;
+  }).join("");
+}
+
+async function poll(){
+  try {
+    const r = await fetch("/api/state"); state = await r.json(); render();
+  } catch(e) {
+    state.status="error"; state.message="السكربت مقفول. شغّل run.bat تاني."; render();
+  }
+  const busy = state.status === "running" || state.status === "login";
+  setTimeout(poll, busy ? 1200 : 5000);
+}
+
+$("refresh").onclick = async () => {
+  await fetch("/api/refresh", {method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({orders: $("nums").value})});
+  state.status = "running"; state.message = "ببدأ..."; render();
+};
+$("copyAll").onclick = () => {
+  const sep = state.separator || "----------------------------------------";
+  const all = (state.orders||[]).map(o => o.text).join("\n" + sep + "\n");
+  if (all) copy(all + "\n" + sep);
+};
+$("resetBtn").onclick = async () => {
+  if (!confirm("تمسح تسجيل الدخول المحفوظ وتسجّل من جديد؟")) return;
+  await fetch("/api/reset", {method:"POST"});
+};
+poll();
+</script>
+</body>
+</html>
