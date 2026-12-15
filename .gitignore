@@ -8,3 +8,5 @@ dist/
 .pytest_cache/
 terra_orders/browser_login/
 terra_orders/results.json
+terra_orders/statuses.json
+terra_orders/order_times.json

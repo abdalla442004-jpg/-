@@ -70,9 +70,35 @@ ONLY_FIELDS_CONTAINS = []
 # الخط اللي بين كل طلب والتاني
 SEPARATOR = "-" * 40
 
+# حالات الطلبات اللي بتختارها من الداش بورد (بتتحفظ عندك ومبتتمسحش مع التحديث).
+# تقدر تزوّد حالة أو تغيّر اسمها أو لونها. "subscription": True = تظهر معاها
+# خانة نوع الاشتراك وتاريخ انتهائه.
+# متغيّرش "key" لحالة مستخدمة، عشان الطلبات اللي متسجلة عليها متضيعش.
+ORDER_STATUSES = [
+    {"key": "need_account", "label": "يحتاج إلى إنشاء حساب في شاهد", "color": "#3b82f6"},
+    {"key": "wrong_password", "label": "كلمة مرور غير صحيحة", "color": "#e5484d"},
+    {"key": "has_subscription", "label": "عليه اشتراك", "color": "#22c55e", "subscription": True},
+    {"key": "need_subscription", "label": "يحتاج إلى اشتراك", "color": "#f5a524"},
+]
+
+# الشيفتات بتوقيت مصر: (اسم الشيفت, من, إلى) بنظام 24 ساعة.
+# الشيفت اللي بيعدّي نص الليل (زي 23:00 لـ 05:00) بيتحسب صح.
+SHIFTS = [
+    ("عبد الرحمن", "23:00", "05:00"),
+    ("يمني", "05:00", "13:00"),
+    ("عمر", "13:00", "19:00"),
+    ("رحمه", "19:00", "23:00"),
+]
+SHIFTS_TIMEZONE = "Africa/Cairo"
+
+# اقتراحات لنوع الاشتراك (تقدر تكتب أي نوع تاني بإيدك)
+SUBSCRIPTION_TYPES = ["شاهد VIP", "شاهد VIP مسلسلات", "شاهد VIP رياضة", "شاهد VIP | BigTime"]
+
 # كل ملفات السكربت بتتحفظ جوه فولدره
 HERE = os.path.dirname(os.path.abspath(__file__))
 RESULTS_FILE = os.path.join(HERE, "results.json")
+STATUSES_FILE = os.path.join(HERE, "statuses.json")
+ORDER_TIMES_FILE = os.path.join(HERE, "order_times.json")
 BROWSER_PROFILE_DIR = os.path.join(HERE, "browser_login")
 DASHBOARD_HTML = os.path.join(HERE, "dashboard.html")
 # البورت اللي الداش بورد بيشتغل عليه: http://127.0.0.1:8770
@@ -200,6 +226,28 @@ def ensure_logged_in(page, url):
     page.goto(url, wait_until="domcontentloaded")
 
 
+_ISO = r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}))"
+
+
+def find_created_at(page, number):
+    """بيدوّر على وقت إنشاء الطلب جوه الصفحة. بيرجّع ISO أو None."""
+    try:
+        html = page.content()
+    except Exception:
+        return None
+    # 1) عناصر <time datetime="...">
+    m = re.search(r'<time[^>]*datetime="' + _ISO, html)
+    cands = []
+    # 2) بيانات الصفحة نفسها: "createdAt":"2026-12-15T15:51:38.587Z" (ممكن تكون متعمل لها escape)
+    for m2 in re.finditer(r'\\?"(?:createdAt|created_at|orderDate|placedAt)\\?"\s*:\s*\\?"' + _ISO, html):
+        cands.append((m2.start(), m2.group(1)))
+    if cands:
+        # الأقرب لرقم الطلب (عشان منخدش وقت طلب قديم للعميل)
+        spots = [x.start() for x in re.finditer(re.escape(str(number)), html)] or [0]
+        return min(cands, key=lambda c: min(abs(c[0] - sp) for sp in spots))[1]
+    return m.group(1) if m else None
+
+
 def read_order(page, number):
     url = ORDER_PAGE_URL.format(number=number)
     page.goto(url, wait_until="domcontentloaded")
@@ -213,6 +261,7 @@ def read_order(page, number):
     body = page.evaluate("document.body.innerText")
     return {
         "number": number,
+        "created_at": find_created_at(page, number),
         "pending": PENDING_MARKER in body,
         "customer": read_customer(page),
         "products": read_fields(page) if FIELDS_TITLE in body else [],
@@ -261,6 +310,12 @@ STATE = {
     "warnings": [],
     "updated_at": None,
     "separator": SEPARATOR,
+    "statuses": {},         # رقم الطلب -> {status, sub_type, sub_end, note, updated_at}
+    "status_options": ORDER_STATUSES,
+    "subscription_types": SUBSCRIPTION_TYPES,
+    "shifts": [{"name": n, "from": a, "to": b} for n, a, b in SHIFTS],
+    "timezone": SHIFTS_TIMEZONE,
+    "order_times": {},      # رقم الطلب -> وقت انت حددته بإيدك (بتوقيت مصر)
 }
 LOCK = threading.Lock()
 
@@ -278,6 +333,37 @@ def load_saved():
             STATE["updated_at"] = saved.get("updated_at")
         except (OSError, ValueError):
             pass
+    if os.path.exists(ORDER_TIMES_FILE):
+        try:
+            with open(ORDER_TIMES_FILE, encoding="utf-8") as f:
+                STATE["order_times"] = json.load(f)
+        except (OSError, ValueError):
+            pass
+    if os.path.exists(STATUSES_FILE):
+        try:
+            with open(STATUSES_FILE, encoding="utf-8") as f:
+                STATE["statuses"] = json.load(f)
+        except (OSError, ValueError):
+            pass
+
+
+def save_results():
+    with open(RESULTS_FILE, "w", encoding="utf-8") as f:
+        json.dump({"orders": STATE["orders"], "updated_at": STATE["updated_at"]}, f, ensure_ascii=False)
+
+
+def save_order_times():
+    tmp = ORDER_TIMES_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(STATE["order_times"], f, ensure_ascii=False, indent=1)
+    os.replace(tmp, ORDER_TIMES_FILE)
+
+
+def save_statuses():
+    tmp = STATUSES_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(STATE["statuses"], f, ensure_ascii=False, indent=1)
+    os.replace(tmp, STATUSES_FILE)
 
 
 def scrape(numbers=None):
@@ -318,10 +404,15 @@ def scrape(numbers=None):
                             found.append(o)
             finally:
                 ctx.close()
-        STATE["orders"] = found
+        # الطلبات اللي ليها حالة متسجلة بتفضل ظاهرة حتى لو مبقتش قيد المراجعة
+        found_nums = {str(o["number"]) for o in found}
+        kept = [dict(o, kept=True) for o in STATE["orders"]
+                if str(o["number"]) in STATE["statuses"] and str(o["number"]) not in found_nums]
+        for o in found:
+            o.pop("kept", None)
+        STATE["orders"] = found + kept
         STATE["updated_at"] = time.strftime("%Y-%m-%d %H:%M")
-        with open(RESULTS_FILE, "w", encoding="utf-8") as f:
-            json.dump({"orders": found, "updated_at": STATE["updated_at"]}, f, ensure_ascii=False)
+        save_results()
         set_status("done", f"خلصت: {len(found)} طلب قيد المراجعة")
     except Exception as e:  # أي خطأ يظهر في الداش بورد بدل ما السكربت يقع
         set_status("error", f"حصل خطأ: {e}")
@@ -361,6 +452,45 @@ class Handler(BaseHTTPRequestHandler):
                 STATE["_manual"] = bool(numbers)
                 set_status("running", "ببدأ...")
                 threading.Thread(target=scrape, args=(numbers or None,), daemon=True).start()
+            self._send(200, "{}")
+        elif self.path == "/api/status":
+            num = str(body.get("number", "")).strip()
+            if not num:
+                return self._send(400, "{}")
+            keys = {s["key"] for s in ORDER_STATUSES}
+            st = body.get("status") or ""
+            with LOCK:
+                if st not in keys:
+                    STATE["statuses"].pop(num, None)      # مسح الحالة
+                else:
+                    STATE["statuses"][num] = {
+                        "status": st,
+                        "sub_type": str(body.get("sub_type", ""))[:100],
+                        "sub_end": str(body.get("sub_end", ""))[:20],
+                        "note": str(body.get("note", ""))[:500],
+                        "updated_at": time.strftime("%Y-%m-%d %H:%M"),
+                    }
+                save_statuses()
+            self._send(200, "{}")
+        elif self.path == "/api/order_time":
+            num = str(body.get("number", "")).strip()
+            local = str(body.get("local", "")).strip()
+            if not num or (local and not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", local)):
+                return self._send(400, "{}")
+            with LOCK:
+                if local:
+                    STATE["order_times"][num] = local
+                else:
+                    STATE["order_times"].pop(num, None)
+                save_order_times()
+            self._send(200, "{}")
+        elif self.path == "/api/remove":
+            num = str(body.get("number", "")).strip()
+            with LOCK:
+                STATE["orders"] = [o for o in STATE["orders"] if str(o["number"]) != num]
+                STATE["statuses"].pop(num, None)
+                save_results()
+                save_statuses()
             self._send(200, "{}")
         elif self.path == "/api/reset":
             if STATE["status"] in ("running", "login"):
