@@ -6,4 +6,5 @@ venv/
 build/
 dist/
 .pytest_cache/
-pending_orders.txt
+terra_orders/browser_login/
+terra_orders/النتيجة.txt
