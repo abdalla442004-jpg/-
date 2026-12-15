@@ -15,7 +15,9 @@
 
 التشغيل:
     python pending_orders.py --json orders.json     (من ملف طلبات)
-    python pending_orders.py                         (من الـ API، بعد ما تملا API_BASE و API_TOKEN)
+    python pending_orders.py                         (من الـ MCP بتاع المتجر مباشرة)
+
+أول مرة هيفتحلك المتصفح تسجّل دخول المتجر وتوافق، وبعد كده بيفتكرك.
 
 النتيجة بتتطبع على الشاشة وبتتحفظ في ملف (OUTPUT_FILE).
 
@@ -23,11 +25,18 @@
 """
 
 import argparse
+import base64
+import hashlib
+import http.server
 import json
 import os
+import secrets
 import sys
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
+import webbrowser
 
 # ============================================================
 #                        الإعدادات
@@ -74,14 +83,16 @@ ONLY_FIELDS_CONTAINS = []
 PENDING_STATUS = "completed"            # حالة الطلب
 PENDING_FULFILLMENT = "pending"         # حالة التسليم
 
-# ---------------- إعدادات الـ API (اختياري) ----------------
-# املاهم من لوحة تحكم المتجر عشان السكربت يسحب الطلبات لوحده.
-# ممكن تحطهم كمتغيرات بيئة بدل ما تكتبهم هنا: STORE_API_BASE و STORE_API_TOKEN
-API_BASE = os.environ.get("STORE_API_BASE", "")      # مثال: https://example.com/api/v1
-API_TOKEN = os.environ.get("STORE_API_TOKEN", "")
-ORDERS_PATH = "/orders"                 # بيرجّع قائمة الطلبات
-ORDER_DETAIL_PATH = "/orders/{id}"      # بيرجّع تفاصيل طلب واحد
-PER_PAGE = 50
+# ---------------- إعدادات الاتصال بالـ MCP ----------------
+MCP_URL = "https://terra-stores.com/mcp"
+# الصلاحيات اللي السكربت بيطلبها (قراءة بس، مبيعدّلش حاجة في المتجر)
+MCP_SCOPES = "orders:read products:read customers:read inventory:read"
+# الملف اللي بيتحفظ فيه تسجيل الدخول عشان متسجلش كل مرة
+TOKEN_FILE = os.path.join(os.path.expanduser("~"), ".terra_mcp_token.json")
+# البورت اللي المتصفح بيرجع عليه بعد تسجيل الدخول
+LOGIN_PORT = 8765
+# عدد الطلبات الأخيرة اللي بيدوّر فيها (أقصى حاجة 50)
+RECENT_ORDERS_LIMIT = 50
 
 # الأسماء المحتملة للخانة اللي فيها بيانات العميل داخل كل منتج في الطلب.
 # لو الـ API بتاعك بيسميها اسم تاني، زوّده هنا.
@@ -106,38 +117,226 @@ def _get(obj, *keys, default=""):
     return default
 
 
-def _api_get(path, params=None):
-    url = API_BASE.rstrip("/") + path
-    if params:
-        url += "?" + urllib.parse.urlencode(params)
-    req = urllib.request.Request(url, headers={
-        "Authorization": f"Bearer {API_TOKEN}",
-        "Accept": "application/json",
+# ------------------------------------------------------------
+#  تسجيل الدخول للـ MCP (OAuth) — بيحصل مرة واحدة من المتصفح
+# ------------------------------------------------------------
+
+def _http(method, url, data=None, headers=None, form=False):
+    headers = dict(headers or {})
+    body = None
+    if data is not None:
+        if form:
+            body = urllib.parse.urlencode(data).encode()
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        else:
+            body = json.dumps(data).encode()
+            headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=body, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return r.status, dict(r.headers), r.read().decode("utf-8")
+    except urllib.error.HTTPError as e:
+        return e.code, dict(e.headers), e.read().decode("utf-8", "replace")
+
+
+def _oauth_meta():
+    base = MCP_URL.split("/mcp")[0]
+    _, _, txt = _http("GET", base + "/.well-known/oauth-protected-resource")
+    issuer = json.loads(txt)["authorization_servers"][0]
+    _, _, txt = _http("GET", issuer.rstrip("/") + "/.well-known/oauth-authorization-server")
+    return json.loads(txt)
+
+
+def _save_token(tok):
+    tok["saved_at"] = time.time()
+    with open(TOKEN_FILE, "w", encoding="utf-8") as f:
+        json.dump(tok, f)
+    try:
+        os.chmod(TOKEN_FILE, 0o600)
+    except OSError:
+        pass
+
+
+def login():
+    """يفتح المتصفح تسجّل دخول المتجر، ويحفظ التوكن."""
+    meta = _oauth_meta()
+    redirect = f"http://127.0.0.1:{LOGIN_PORT}/callback"
+    code, _, txt = _http("POST", meta["registration_endpoint"], {
+        "client_name": "Pending orders script",
+        "redirect_uris": [redirect],
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+        "token_endpoint_auth_method": "none",
+        "scope": MCP_SCOPES,
     })
-    with urllib.request.urlopen(req, timeout=30) as r:
-        data = json.loads(r.read().decode("utf-8"))
-    return data.get("data", data) if isinstance(data, dict) else data
+    if code >= 300:
+        sys.exit(f"فشل تسجيل السكربت عند المتجر ({code}): {txt}")
+    client_id = json.loads(txt)["client_id"]
+
+    verifier = base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b"=").decode()
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    state = secrets.token_urlsafe(16)
+    auth_url = meta["authorization_endpoint"] + "?" + urllib.parse.urlencode({
+        "response_type": "code", "client_id": client_id, "redirect_uri": redirect,
+        "scope": MCP_SCOPES, "state": state, "code_challenge": challenge,
+        "code_challenge_method": "S256", "resource": MCP_URL,
+    })
+
+    result = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            result.update({k: v[0] for k, v in q.items()})
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write("<h2>تم تسجيل الدخول، ارجع للسكربت.</h2>".encode())
+
+        def log_message(self, *a):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", LOGIN_PORT), Handler)
+    print("افتح الرابط ده وسجّل دخول المتجر ووافق (لو المتصفح مفتحش لوحده):\n" + auth_url)
+    webbrowser.open(auth_url)
+    while "code" not in result and "error" not in result:
+        server.handle_request()
+    server.server_close()
+    if result.get("state") != state or "code" not in result:
+        sys.exit(f"تسجيل الدخول فشل: {result.get('error_description') or result.get('error') or result}")
+
+    code, _, txt = _http("POST", meta["token_endpoint"], {
+        "grant_type": "authorization_code", "code": result["code"],
+        "redirect_uri": redirect, "client_id": client_id,
+        "code_verifier": verifier, "resource": MCP_URL,
+    }, form=True)
+    if code >= 300:
+        sys.exit(f"فشل استلام التوكن ({code}): {txt}")
+    tok = json.loads(txt)
+    tok["client_id"] = client_id
+    _save_token(tok)
+    print("تم تسجيل الدخول واتحفظ.")
+    return tok
 
 
-def load_from_api():
-    if not API_BASE or not API_TOKEN:
-        sys.exit("لازم تملا API_BASE و API_TOKEN في الإعدادات، أو تشغّل السكربت بـ --json ملف")
-    orders, page = [], 1
-    while True:
-        batch = _api_get(ORDERS_PATH, {"page": page, "per_page": PER_PAGE})
-        if isinstance(batch, dict):
-            batch = _get(batch, "orders", "items", "data", default=[])
-        if not batch:
-            break
-        for o in batch:
-            if is_pending(o):
-                detail = _api_get(ORDER_DETAIL_PATH.format(id=_get(o, "id", "number")))
-                if isinstance(detail, dict) and "order" in detail:
-                    detail = detail["order"]
-                orders.append(detail or o)
-        if len(batch) < PER_PAGE:
-            break
-        page += 1
+def _refresh(tok):
+    if not tok.get("refresh_token"):
+        return None
+    meta = _oauth_meta()
+    code, _, txt = _http("POST", meta["token_endpoint"], {
+        "grant_type": "refresh_token", "refresh_token": tok["refresh_token"],
+        "client_id": tok["client_id"], "resource": MCP_URL,
+    }, form=True)
+    if code >= 300:
+        return None
+    new = json.loads(txt)
+    new["client_id"] = tok["client_id"]
+    new.setdefault("refresh_token", tok["refresh_token"])
+    _save_token(new)
+    return new
+
+
+def get_token():
+    if not os.path.exists(TOKEN_FILE):
+        return login()
+    with open(TOKEN_FILE, encoding="utf-8") as f:
+        tok = json.load(f)
+    expires = tok.get("saved_at", 0) + tok.get("expires_in", 10 ** 9) - 60
+    if time.time() > expires:
+        tok = _refresh(tok) or login()
+    return tok
+
+
+# ------------------------------------------------------------
+#  الكلام مع الـ MCP
+# ------------------------------------------------------------
+
+class MCP:
+    def __init__(self):
+        self.tok = get_token()
+        self.session = None
+        self.next_id = 1
+        self._rpc("initialize", {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "pending-orders-script", "version": "1.0"},
+        })
+        self._rpc("notifications/initialized", None, notify=True)
+
+    def _rpc(self, method, params, notify=False, retried=False):
+        msg = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            msg["params"] = params
+        if not notify:
+            msg["id"] = self.next_id
+            self.next_id += 1
+        headers = {
+            "Authorization": f"Bearer {self.tok['access_token']}",
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": "2025-06-18",
+        }
+        if self.session:
+            headers["Mcp-Session-Id"] = self.session
+        code, resp_headers, txt = _http("POST", MCP_URL, msg, headers)
+        if code == 401 and not retried:
+            self.tok = _refresh(self.tok) or login()
+            return self._rpc(method, params, notify, retried=True)
+        if code >= 300:
+            sys.exit(f"الـ MCP رجّع خطأ ({code}): {txt[:500]}")
+        sid = {k.lower(): v for k, v in resp_headers.items()}.get("mcp-session-id")
+        if sid:
+            self.session = sid
+        if notify or not txt.strip():
+            return None
+        # الرد ممكن يبقى JSON عادي أو SSE (سطور data:)
+        if txt.lstrip().startswith("{"):
+            reply = json.loads(txt)
+        else:
+            reply = None
+            for line in txt.splitlines():
+                if line.startswith("data:"):
+                    obj = json.loads(line[5:].strip())
+                    if obj.get("id") == msg["id"]:
+                        reply = obj
+        if not reply:
+            sys.exit(f"رد مش مفهوم من الـ MCP: {txt[:300]}")
+        if "error" in reply:
+            sys.exit(f"خطأ من الـ MCP: {reply['error']}")
+        return reply.get("result")
+
+    def call(self, tool, args):
+        res = self._rpc("tools/call", {"name": tool, "arguments": args}) or {}
+        if res.get("structuredContent"):
+            data = res["structuredContent"]
+        else:
+            text = "".join(c.get("text", "") for c in res.get("content", []) if c.get("type") == "text")
+            if res.get("isError"):
+                sys.exit(f"أداة {tool} رجّعت خطأ: {text}")
+            data = json.loads(text) if text.strip().startswith(("{", "[")) else text
+        return data.get("data", data) if isinstance(data, dict) else data
+
+
+def load_from_mcp():
+    mcp = MCP()
+    recent = mcp.call("list_recent_orders", {"limit": RECENT_ORDERS_LIMIT})
+    if isinstance(recent, dict):
+        recent = _get(recent, "orders", "items", default=[])
+    orders, product_cache = [], {}
+    for o in recent:
+        if not is_pending(o):
+            continue
+        detail = mcp.call("get_order", {"order": str(_get(o, "number", "id"))})
+        order = detail.get("order", detail) if isinstance(detail, dict) else o
+        # لو الطلب مرجّعش قيم الخانات، نجيب أسماء الخانات المطلوبة من صفحة المنتج
+        for item in order.get("items") or []:
+            pid = item.get("id")
+            if pid and not any(item.get(k) for k in FIELD_KEYS):
+                if pid not in product_cache:
+                    try:
+                        product_cache[pid] = mcp.call("get_product", {"productId": int(pid)}) or {}
+                    except (SystemExit, ValueError):
+                        product_cache[pid] = {}
+                item["_required_fields"] = product_cache[pid].get("customerFields") or []
+        orders.append(order)
     return orders
 
 
@@ -216,7 +415,11 @@ def format_order(order):
         if "customer_fields" in SHOW:
             pairs = field_pairs(item)
             if not pairs:
-                lines.append("⚠ مفيش بيانات عميل متسجلة للمنتج ده في البيانات اللي وصلت")
+                required = item.get("_required_fields") or []
+                if required:
+                    lines.append("⚠ الـ MCP مرجّعش اللي العميل كتبه. الخانات المطلوبة في المنتج: " + "، ".join(required))
+                else:
+                    lines.append("⚠ مفيش بيانات عميل متسجلة للمنتج ده في البيانات اللي وصلت")
             for label, value in pairs:
                 lines.append(f"{label}: {value}" if label else str(value))
     return "\n".join(lines)
@@ -225,10 +428,13 @@ def format_order(order):
 def main():
     ap = argparse.ArgumentParser(description="سحب بيانات الطلبات قيد المراجعة")
     ap.add_argument("--json", help="ملف JSON فيه الطلبات بدل الـ API")
+    ap.add_argument("--login", action="store_true", help="سجّل دخول المتجر من جديد")
     ap.add_argument("--all", action="store_true", help="اعرض كل الطلبات اللي في الملف من غير فلترة قيد المراجعة")
     args = ap.parse_args()
 
-    orders = load_from_json(args.json) if args.json else load_from_api()
+    if args.login:
+        login()
+    orders = load_from_json(args.json) if args.json else load_from_mcp()
     if args.json and not args.all:
         orders = [o for o in orders if is_pending(o)]
 
