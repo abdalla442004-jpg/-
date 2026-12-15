@@ -94,6 +94,19 @@ LOGIN_PORT = 8765
 # عدد الطلبات الأخيرة اللي بيدوّر فيها (أقصى حاجة 50)
 RECENT_ORDERS_LIMIT = 50
 
+# ---------------- إعدادات الداش بورد ----------------
+# الـ MCP مش بيرجّع اللي العميل كتبه، فالسكربت بيقراه من صفحة الطلب في الداش بورد.
+# خليها False لو مش عايز السكربت يفتح الداش بورد.
+READ_FIELDS_FROM_DASHBOARD = True
+DASHBOARD_ORDER_URL = "https://terra-stores.com/dashboard/orders/{number}"
+DASHBOARD_SECTION_TITLE = "تفاصيل اختارها العميل"
+# سطور في القسم ده مش بيانات عميل، فبيتجاهلها
+DASHBOARD_IGNORE_LINES = ["فعّل المنتج", "فعل المنتج"]
+# فولدر بيتحفظ فيه تسجيل دخولك للداش بورد عشان متسجلش كل مرة
+BROWSER_PROFILE_DIR = os.path.join(os.path.expanduser("~"), ".terra_dashboard_browser")
+# True = كروم يشتغل مخفي. خليها False لو الموقع رفض أو لو أول مرة
+HEADLESS_BROWSER = False
+
 # الأسماء المحتملة للخانة اللي فيها بيانات العميل داخل كل منتج في الطلب.
 # لو الـ API بتاعك بيسميها اسم تاني، زوّده هنا.
 FIELD_KEYS = [
@@ -340,6 +353,104 @@ def load_from_mcp():
     return orders
 
 
+# ------------------------------------------------------------
+#  قراءة "تفاصيل اختارها العميل" من صفحة الطلب في الداش بورد
+#  (بيفتح كروم بحسابك إنت، زي ما بتفتح الصفحة بإيدك بالظبط)
+# ------------------------------------------------------------
+
+_SECTION_JS = r"""
+(title) => {
+  const all = Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,h6,div,span,p,strong'));
+  const head = all.find(e => e.childElementCount === 0 && e.textContent.trim() === title);
+  if (!head) return null;
+  let box = head;
+  for (let i = 0; i < 6 && box.parentElement; i++) {
+    box = box.parentElement;
+    const lines = box.innerText.split('\n').filter(s => s.trim());
+    if (lines.length >= 4) break;
+  }
+  const btns = Array.from(box.querySelectorAll('button,svg'));
+  const prev = btns.map(b => b.style.display);
+  btns.forEach(b => b.style.display = 'none');
+  const text = box.innerText;
+  btns.forEach((b, i) => b.style.display = prev[i]);
+  return text;
+}
+"""
+
+
+def _norm(s):
+    return " ".join(str(s).split())
+
+
+def parse_dashboard_section(text, items):
+    """يحوّل نص قسم "تفاصيل اختارها العميل" لخانات لكل منتج."""
+    lines = [_norm(l) for l in text.split("\n") if l.strip()]
+    if lines and lines[0] == DASHBOARD_SECTION_TITLE:
+        lines = lines[1:]
+    lines = [l for l in lines if not any(l.startswith(w) for w in DASHBOARD_IGNORE_LINES)]
+
+    names = {_norm(_get(i, "name", "productName", "product_name")): i for i in items}
+    current = items[0] if len(items) == 1 else None
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line in names:
+            current = names[line]
+            i += 1
+            continue
+        if current is None:
+            i += 1
+            continue
+        labels = [_norm(x) for x in current.get("_required_fields") or []]
+        next_is_label = i + 1 < len(lines) and (lines[i + 1] in labels or lines[i + 1] in names)
+        if (line in labels or not labels) and i + 1 < len(lines) and not next_is_label:
+            current.setdefault("customerFields", []).append({"label": line, "value": lines[i + 1]})
+            i += 2
+        else:
+            i += 1
+
+
+def fill_fields_from_dashboard(orders):
+    todo = [o for o in orders
+            if any(not any(it.get(k) for k in FIELD_KEYS) for it in o.get("items") or [])]
+    if not todo:
+        return
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        print("⚠ عشان أقرا بيانات العملاء من الداش بورد لازم تسطّب Playwright مرة واحدة:\n"
+              "   pip install playwright\n   python -m playwright install chromium")
+        return
+
+    with sync_playwright() as p:
+        kwargs = dict(user_data_dir=BROWSER_PROFILE_DIR, headless=HEADLESS_BROWSER)
+        try:
+            ctx = p.chromium.launch_persistent_context(channel="chrome", **kwargs)
+        except Exception:
+            ctx = p.chromium.launch_persistent_context(**kwargs)
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        try:
+            for order in todo:
+                number = _get(order, "number", "id")
+                url = DASHBOARD_ORDER_URL.format(number=number)
+                page.goto(url, wait_until="domcontentloaded")
+                if "/dashboard/orders" not in page.url:
+                    print("سجّل دخول المتجر في نافذة كروم اللي اتفتحت... (مستنيك لحد 5 دقايق)")
+                    page.wait_for_url("**/dashboard/**", timeout=300_000)
+                    page.goto(url, wait_until="domcontentloaded")
+                try:
+                    page.get_by_text(DASHBOARD_SECTION_TITLE, exact=True).first.wait_for(timeout=20_000)
+                except Exception:
+                    print(f"⚠ الطلب {number}: مش لاقي قسم \"{DASHBOARD_SECTION_TITLE}\" في صفحته")
+                    continue
+                text = page.evaluate(_SECTION_JS, DASHBOARD_SECTION_TITLE)
+                if text:
+                    parse_dashboard_section(text, order.get("items") or [])
+        finally:
+            ctx.close()
+
+
 def load_from_json(path):
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
@@ -435,6 +546,9 @@ def main():
     if args.login:
         login()
     orders = load_from_json(args.json) if args.json else load_from_mcp()
+    if not args.json and READ_FIELDS_FROM_DASHBOARD:
+        orders = [o for o in orders if is_pending(o)]
+        fill_fields_from_dashboard(orders)
     if args.json and not args.all:
         orders = [o for o in orders if is_pending(o)]
 
