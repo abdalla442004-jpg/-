@@ -149,6 +149,19 @@
   .timebar .inp{min-width:0;padding:7px 10px}
   .manual{font-size:12px;color:var(--dim)}
 
+  /* ---------- البحث والتحديد ---------- */
+  .selbar{position:sticky;top:10px;z-index:5;background:rgba(20,20,22,.92);backdrop-filter:blur(8px);
+          border:1px solid var(--line2);border-radius:20px;padding:12px 14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  .search{flex:1;min-width:240px;background:var(--card);border:1px solid var(--line2);border-radius:999px;padding:10px 16px;
+          color:var(--text);font-size:14px;outline:none;font-family:inherit}
+  .search:focus{border-color:rgba(255,255,255,.35)}
+  .chk{display:inline-flex;align-items:center;gap:8px;cursor:pointer;color:var(--muted);font-size:14px;user-select:none}
+  .chk input{width:20px;height:20px;accent-color:#fff;cursor:pointer}
+  .selinfo{color:var(--muted);font-size:13px}
+  .order.sel{border-color:rgba(255,255,255,.55);box-shadow:0 0 0 1px rgba(255,255,255,.25)}
+  .ochk{width:22px;height:22px;accent-color:#fff;cursor:pointer}
+  mark{background:rgba(245,165,36,.35);color:inherit;border-radius:4px;padding:0 2px}
+
   .toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(30px);opacity:0;background:#fff;color:#0b0b0c;
          padding:10px 20px;border-radius:999px;font-weight:600;transition:.25s;pointer-events:none}
   .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
@@ -205,6 +218,16 @@
 
     <div class="tabs" id="shiftTabs"></div>
     <div class="tabs" id="tabs"></div>
+    <div class="selbar">
+      <input class="search" id="search" placeholder="🔍 اعرض الطلبات اللي فيها... (إيميل، اسم، منتج، رقم، ملاحظة، نوع اشتراك)">
+      <label class="chk"><input type="checkbox" id="selAll"> تحديد الكل الظاهر</label>
+      <span class="selinfo" id="selInfo"></span>
+      <button class="link" id="selClear">إلغاء التحديد</button>
+      <button class="pill white" id="copySel">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
+        <span id="copySelText">نسخ الظاهر</span>
+      </button>
+    </div>
     <div class="orders" id="orders"></div>
     <datalist id="subtypes"></datalist>
   </main>
@@ -277,7 +300,28 @@ document.addEventListener("change", e => {
 
 function copyBtn(v){ return `<button class="copy" title="نسخ" data-copy="${esc(v)}">${COPY_ICON}</button>`; }
 
-let filter = "all", shiftFilter = "all";
+let filter = "all", shiftFilter = "all", search = "", shownNums = [];
+const selected = new Set();
+const norm = t => String(t || "").toLowerCase().replace(/[أإآ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي").replace(/\s+/g, " ");
+function matches(o){
+  if (!search.trim()) return true;
+  const s = stOf(o), op = s && optOf(s.status);
+  const hay = norm([fullText(o), o.number, op && op.label, s && s.note].join(" "));
+  return norm(search).trim().split(" ").every(w => hay.includes(w));
+}
+function updateSelBar(){
+  for (const n of [...selected]) if (!(state.orders||[]).some(o => String(o.number) === n)) selected.delete(n);
+  const selShown = shownNums.filter(n => selected.has(n)).length;
+  $("selAll").checked = shownNums.length > 0 && selShown === shownNums.length;
+  $("selAll").indeterminate = selShown > 0 && selShown < shownNums.length;
+  $("selInfo").textContent = `ظاهر ${shownNums.length}` + (selected.size ? ` · محدد ${selected.size}` : "");
+  $("copySelText").textContent = selected.size ? `نسخ المحدد (${selected.size})` : `نسخ الظاهر (${shownNums.length})`;
+  $("selClear").style.display = selected.size ? "" : "none";
+  document.querySelectorAll("[data-sel]").forEach(c => {
+    c.checked = selected.has(c.dataset.sel);
+    c.closest(".order").classList.toggle("sel", c.checked);
+  });
+}
 const pad = n => String(n).padStart(2, "0");
 
 // وقت الطلب بتوقيت مصر: "YYYY-MM-DDTHH:MM"
@@ -403,23 +447,27 @@ function render(){
   $("spin").style.display = (st === "running" || st === "login") ? "" : "none";
   $("refresh").disabled = (st === "running" || st === "login");
 
-  const key = JSON.stringify([orders, state.statuses, state.order_times, filter, shiftFilter]);
-  if (key === lastKey) return;
+  const key = JSON.stringify([orders, state.statuses, state.order_times, filter, shiftFilter, search]);
+  if (key === lastKey) return updateSelBar();
   lastKey = key;
   $("subtypes").innerHTML = (state.subscription_types||[]).map(t => `<option value="${esc(t)}">`).join("");
   renderShiftTabs(orders);
   renderTabs(orders);
 
+  shownNums = [];
   if (!orders.length){
+    updateSelBar();
     $("orders").innerHTML = `<div class="empty"><b>مفيش طلبات قيد المراجعة معروضة</b>
       اضغط «تحديث الطلبات» عشان أجيب الطلبات من داش بورد المتجر.<br>
       أول مرة هتتفتح نافذة كروم، سجّل فيها دخول الداش بورد.</div>`;
     return;
   }
-  const shown = orders.filter(byShift).filter(o => filter === "all" ? true : filter === "none" ? !stOf(o) : (stOf(o)||{}).status === filter);
+  const shown = orders.filter(byShift).filter(matches)
+    .filter(o => filter === "all" ? true : filter === "none" ? !stOf(o) : (stOf(o)||{}).status === filter);
+  shownNums = shown.map(o => String(o.number));
   if (!shown.length){
-    $("orders").innerHTML = `<div class="empty"><b>مفيش طلبات بالحالة دي</b></div>`;
-    return;
+    $("orders").innerHTML = `<div class="empty"><b>مفيش طلبات مطابقة</b>${search ? "جرّب كلمة تانية في البحث" : ""}</div>`;
+    return updateSelBar();
   }
   $("orders").innerHTML = shown.map(o => {
     const s = stOf(o), op = s && optOf(s.status);
@@ -435,6 +483,7 @@ function render(){
     return `
     <section class="order">
       <div class="ohead">
+        <input type="checkbox" class="ochk" data-sel="${esc(o.number)}" title="تحديد الطلب">
         <h2>طلب <span dir="ltr">#${esc(o.number)}</span></h2>
         ${o.kept ? '<span class="tag gray">مش ظاهر في آخر تحديث</span>' : '<span class="tag">قيد المراجعة</span>'}
         ${op ? `<span class="sbadge" style="--c:${op.color}">${esc(op.label)}</span>` : ""}
@@ -451,6 +500,7 @@ function render(){
       ${statusBox(o)}
     </section>`;
   }).join("");
+  updateSelBar();
 }
 
 async function saveStatus(num, patch, rerender){
@@ -464,7 +514,7 @@ async function saveStatus(num, patch, rerender){
   const fresh = await (await fetch("/api/state")).json();
   state.statuses = fresh.statuses;
   if (rerender){ lastKey = ""; render(); }
-  else { lastKey = JSON.stringify([state.orders||[], state.statuses, state.order_times, filter, shiftFilter]); }
+  else { lastKey = JSON.stringify([state.orders||[], state.statuses, state.order_times, filter, shiftFilter, search]); }
   toast("اتحفظ ✓");
 }
 
@@ -483,11 +533,29 @@ $("refresh").onclick = async () => {
     body: JSON.stringify({orders: $("nums").value})});
   state.status = "running"; state.message = "ببدأ..."; render();
 };
-$("copyAll").onclick = () => {
+function copyOrders(list){
   const sep = state.separator || "----------------------------------------";
-  const all = (state.orders||[]).map(fullText).join("\n" + sep + "\n");
-  if (all) copy(all + "\n" + sep);
+  if (!list.length) return toast("مفيش طلبات تتنسخ");
+  copy(list.map(fullText).join("\n" + sep + "\n") + "\n" + sep);
+}
+$("copyAll").onclick = () => copyOrders(state.orders || []);
+$("copySel").onclick = () => {
+  const orders = state.orders || [];
+  const nums = selected.size ? orders.map(o => String(o.number)).filter(n => selected.has(n)) : shownNums;
+  copyOrders(nums.map(n => orders.find(o => String(o.number) === n)).filter(Boolean));
 };
+$("search").oninput = e => { search = e.target.value; render(); };
+$("selAll").onchange = e => {
+  shownNums.forEach(n => e.target.checked ? selected.add(n) : selected.delete(n));
+  updateSelBar();
+};
+$("selClear").onclick = () => { selected.clear(); updateSelBar(); };
+document.addEventListener("change", e => {
+  const c = e.target.closest("[data-sel]");
+  if (!c) return;
+  c.checked ? selected.add(c.dataset.sel) : selected.delete(c.dataset.sel);
+  updateSelBar();
+});
 $("resetBtn").onclick = async () => {
   if (!confirm("تمسح تسجيل الدخول المحفوظ وتسجّل من جديد؟")) return;
   await fetch("/api/reset", {method:"POST"});
