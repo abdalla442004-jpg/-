@@ -1,0 +1,169 @@
+"""Keeps the numbers fresh in the background, each service on its own.
+
+A service that fails never stops the others, and its last good numbers stay.
+"""
+
+from __future__ import annotations
+
+import logging
+import platform as machine
+import re
+import threading
+import time
+
+from . import __version__, db, util, vault
+from .connectors import fx, ga4, google_ads, google_auth, merchant, store, tiktok
+from .net import ApiError
+
+log = logging.getLogger("terra.sync")
+EVERY_MINUTES = 30
+
+
+def _has_accounts(platform: str) -> bool:
+    return bool(db.value("SELECT count(*) FROM ad_accounts WHERE platform=? AND enabled=1 AND id<>''", platform))
+
+
+SOURCES = {
+    "store": ("المتجر", store.sync, store.connected),
+    "tiktok": ("تيك توك", tiktok.sync, lambda: tiktok.connected() and _has_accounts("tiktok")),
+    "google": ("جوجل ادز", google_ads.sync, lambda: google_auth.connected() and db.setting("gads_chosen", False)),
+    "analytics": ("أنلتكس", ga4.sync, lambda: google_auth.connected() and bool(db.setting("ga_property"))),
+    "merchant": ("ميرشنت", merchant.sync, lambda: google_auth.connected() and bool(db.setting("merchant_account"))),
+    "fx": ("سعر الصرف", fx.sync, lambda: True),
+}
+
+
+class Keeper:
+    """Runs each service in its own thread, never two runs of the same one."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.running: dict[str, dict] = {}
+        self.wake = threading.Event()
+        self.stopping = False
+        self.after = lambda source: None
+
+    def start(self) -> None:
+        threading.Thread(target=self._loop, name="keeper", daemon=True).start()
+
+    def stop(self) -> None:
+        self.stopping = True
+        self.wake.set()
+
+    def _loop(self) -> None:
+        while not self.stopping:
+            try:
+                self.refresh()
+            except Exception:
+                log.exception("the refresh could not start")
+            self.wake.wait(max(10, util.num(db.setting("sync_minutes"), EVERY_MINUTES)) * 60)
+            self.wake.clear()
+
+    def refresh(self, sources: list[str] | None = None) -> list[str]:
+        """Starts the connected services that are not already running."""
+        started = []
+        for source in sources or SOURCES:
+            if source not in SOURCES or not SOURCES[source][2]():
+                continue
+            with self.lock:
+                if source in self.running:
+                    continue
+                self.running[source] = {"text": "بنبدأ", "share": None, "since": util.now_iso()}
+            started.append(source)
+            threading.Thread(target=self._run, args=(source,), name=f"sync-{source}", daemon=True).start()
+        return started
+
+    def _run(self, source: str) -> None:
+        began = util.now_iso()
+
+        def progress(text: str, share: float | None = None) -> None:
+            with self.lock:
+                if source in self.running:
+                    self.running[source].update(text=text, share=share)
+
+        try:
+            message = SOURCES[source][1](progress)
+            db.log_sync(source, began, True, message)
+            db.set_setting(f"problem:{source}", None)
+        except ApiError as error:
+            log.warning("%s: %s (%s)", source, error.message, error.detail)
+            db.log_sync(source, began, False, error.message)
+            db.set_setting(f"problem:{source}", {
+                "message": error.message, "code": error.code, "detail": error.detail, "at": util.now_iso(),
+            })
+        except Exception as error:
+            log.exception("%s failed", source)
+            db.log_sync(source, began, False, "حصلت مشكلة غير متوقعة.")
+            db.set_setting(f"problem:{source}", {
+                "message": "حصلت مشكلة غير متوقعة. ابعت تقرير المشكلة من الإعدادات.", "code": "unexpected",
+                "detail": f"{type(error).__name__}: {error}"[:300], "at": util.now_iso(),
+            })
+        finally:
+            with self.lock:
+                self.running.pop(source, None)
+            try:
+                self.after(source)
+            except Exception:
+                log.exception("the step after %s failed", source)
+            db.close()
+
+    def wait(self, timeout: float = 60) -> bool:
+        """Waits for the current runs to end (used when testing)."""
+        until = time.monotonic() + timeout
+        while time.monotonic() < until:
+            with self.lock:
+                if not self.running:
+                    return True
+            time.sleep(0.05)
+        return False
+
+    def status(self) -> dict:
+        with self.lock:
+            running = {source: dict(item) for source, item in self.running.items()}
+        result = {}
+        for source, (name, _, ready) in SOURCES.items():
+            last = db.row("SELECT finished_at, ok, message FROM sync_log WHERE source=? ORDER BY id DESC LIMIT 1", source)
+            good = db.value("SELECT finished_at FROM sync_log WHERE source=? AND ok=1 ORDER BY id DESC LIMIT 1", source)
+            problem = db.setting(f"problem:{source}")
+            result[source] = {
+                "name": name, "ready": bool(ready()), "running": running.get(source), "last_good": good,
+                "message": last["message"] if last else "",
+                "problem": {key: problem[key] for key in ("message", "code", "at")} if problem else None,
+            }
+        return result
+
+
+keeper = Keeper()
+
+
+# ------------------------------------------------------------ problem report
+
+
+def _mask(text: str) -> str:
+    """Hides anything that could be a key, an email or a long number."""
+    text = re.sub(r"[\w.+-]+@[\w-]+\.[\w.-]+", "<email>", str(text))
+    text = re.sub(r"(?=[\w-]*\d)(?=[\w-]*[A-Za-z])[\w-]{20,}", "<key>", text)
+    return re.sub(r"\d{7,}", "<number>", text)
+
+
+def problem_report() -> str:
+    """What is needed to fix a problem, without keys, customers or amounts."""
+    import json
+
+    lines = [
+        f"Terra Dashboard {__version__}", f"{machine.system()} {machine.release()} | Python {machine.python_version()}",
+        f"time {util.now_iso()} | keys encrypted by Windows: { {True: 'yes', False: 'no', None: 'none saved'}[vault.protected()] }", "",
+    ]
+    for table in ("orders", "products", "product_costs", "ad_daily", "campaigns", "visits", "order_sources", "merchant_products"):
+        lines.append(f"{table}: {db.value(f'SELECT count(*) FROM {table}', default=0)} rows")
+    lines.append(f"google ads version: {db.setting('gads_version', google_ads.FIRST_VERSION)}")
+    lines.append("")
+    for source, item in keeper.status().items():
+        problem = db.setting(f"problem:{source}") or {}
+        lines.append(f"[{source}] ready={item['ready']} last_good={item['last_good']}")
+        if problem:
+            lines.append(f"    {problem.get('code', '')} | {_mask(problem.get('detail', ''))}")
+    shape = db.setting("store_shape")
+    if shape:
+        lines += ["", "store reply, field names only:", json.dumps(shape, ensure_ascii=False, indent=1)]
+    return "\n".join(lines)
