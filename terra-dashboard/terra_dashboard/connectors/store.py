@@ -227,9 +227,9 @@ def connect(key: str, base: str = "") -> dict:
             raise ApiError(
                 "المفتاح شغّال، بس شكل رد المتجر مختلف عن المتوقع. ابعت تقرير المشكلة من الإعدادات.", code="shape"
             )
-        products = list_of(_get("/products", credentials, page=1, limit=5))
+        _get("/products", credentials, page=1, limit=5)  # refused when the key may not read products
         vault.put("store", credentials)
-        return {"orders": total_of(sample), "products": len(products or [])}
+        return {"orders": total_of(sample)}
     raise last or ApiError("المتجر رفض المفتاح.", status=401)
 
 

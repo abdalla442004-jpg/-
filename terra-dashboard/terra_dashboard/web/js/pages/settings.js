@@ -1,5 +1,5 @@
 // Connecting the services, and the few numbers only the owner knows.
-import { h, icon, get, post, app, counted, dayText, agoText, digits, percentText, save, UNITS } from '../lib.js';
+import { h, icon, get, post, app, dayText, agoText, digits, percentText, save, UNITS } from '../lib.js';
 import { button, busy, tag, notice, field, input, amountInput, select, toast, confirmBox, dialog, PLATFORM } from '../ui.js';
 import { importDialog } from '../import.js';
 
@@ -69,9 +69,9 @@ function storeSection(data, again) {
   const form = h('form', { class: 'inline-form', onSubmit: (event) => {
     event.preventDefault();
     busy(event.submitter, async () => {
-      const found = await post('store/connect', { key: key.value });
+      await post('store/connect', { key: key.value });
       key.value = '';
-      toast(found.products ? `المتجر اتربط: ${counted(found.products, 'منتج واحد', 'منتجين', 'منتجات', 'منتج')}. بنحمّل الطلبات.` : 'المتجر اتربط. بنحمّل الطلبات.');
+      toast('المتجر اتربط. بنحمّل المنتجات والطلبات، وده بياخد كام دقيقة أول مرة.');
       again();
     });
   } }, key, button(store.connected ? 'غيّر المفتاح' : 'اربط المتجر', { kind: 'primary', type: 'submit' }));

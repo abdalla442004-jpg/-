@@ -39,6 +39,8 @@ async function show({ quiet = false } = {}) {
     app.stale = false;
     try { app.state = await get('state'); } catch { /* the page itself will say what is wrong */ }
     if (turn !== drawn) return;
+    drawStatus();
+    pollSoon();
   }
   drawMenu();
   drawFilters(dated);
@@ -99,6 +101,11 @@ function drawStatus() {
 // Reads the state often while something is loading and rarely when idle, and
 // redraws the page when new numbers arrive.
 let timer;
+function pollSoon() {
+  clearTimeout(timer);
+  timer = setTimeout(poll, document.hidden ? 60000 : app.state?.busy ? 1500 : 20000);
+}
+
 export async function poll() {
   clearTimeout(timer);
   try {
@@ -115,7 +122,7 @@ export async function poll() {
   } catch (error) {
     if (error.code === 'closed') status.replaceChildren(h('div', { class: 'status-text' }, h('strong', null, 'اللوحة مقفولة'), h('span', null, 'افتحها من سطح المكتب')));
   }
-  timer = setTimeout(poll, document.hidden ? 60000 : app.state?.busy ? 1500 : 20000);
+  pollSoon();
 }
 
 function theme(next) {
