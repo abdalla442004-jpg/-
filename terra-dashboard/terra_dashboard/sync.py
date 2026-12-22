@@ -18,10 +18,16 @@ from .profit import PLATFORMS
 
 log = logging.getLogger("terra.sync")
 EVERY_MINUTES = 30
+TICK_SECONDS = 20
+RETRY_SECONDS = 60
 
 
 def _has_accounts(platform: str) -> bool:
     return bool(db.value("SELECT count(*) FROM ad_accounts WHERE platform=? AND enabled=1 AND id<>''", platform))
+
+
+def _rate_is_read() -> bool:
+    return not (db.setting("fx_manual") or {}).get("EGP")  # a rate written by hand needs no list
 
 
 SOURCES = {
@@ -30,7 +36,7 @@ SOURCES = {
     "google": ("جوجل ادز", google_ads.sync, lambda: google_auth.connected() and db.setting("gads_chosen", False)),
     "analytics": ("أنلتكس", ga4.sync, lambda: google_auth.connected() and bool(db.setting("ga_property"))),
     "merchant": ("ميرشنت", merchant.sync, lambda: google_auth.connected() and bool(db.setting("merchant_account"))),
-    "fx": ("سعر الصرف", fx.sync, lambda: True),
+    "fx": ("سعر الصرف", fx.sync, _rate_is_read),
 }
 
 
@@ -42,6 +48,8 @@ class Keeper:
         self.running: dict[str, dict] = {}
         self.wake = threading.Event()
         self.stopping = False
+        self.last = self.tried = 0.0
+        self.pause = RETRY_SECONDS
         self.after = lambda source: None
 
     def start(self) -> None:
@@ -54,11 +62,28 @@ class Keeper:
     def _loop(self) -> None:
         while not self.stopping:
             try:
-                self.refresh()
+                due = self._due(time.time())
+                if due:
+                    self.refresh(due)
             except Exception:
                 log.exception("the refresh could not start")
-            self.wake.wait(max(10, util.num(db.setting("sync_minutes"), EVERY_MINUTES)) * 60)
-            self.wake.clear()
+            self.wake.wait(TICK_SECONDS)
+
+    def _due(self, now: float) -> list[str]:
+        """What to refresh at this moment: everything, only what had no internet, or nothing.
+
+        The clock on the wall is what counts: a computer that slept is brought up
+        to date once it wakes. One that started before its internet did tries
+        again after a minute, then after longer and longer pauses."""
+        every = max(10, util.num(db.setting("sync_minutes"), EVERY_MINUTES)) * 60
+        if not 0 <= now - self.last < every:
+            self.last, self.tried, self.pause = now, now, RETRY_SECONDS
+            return list(SOURCES)
+        offline = [source for source in SOURCES if (db.setting(f"problem:{source}") or {}).get("code") == "offline"]
+        if not offline or now - self.tried < self.pause:
+            return []
+        self.tried, self.pause = now, min(self.pause * 2, every)
+        return offline
 
     def refresh(self, sources: list[str] | None = None) -> list[str]:
         """Starts the connected services that are not already running."""

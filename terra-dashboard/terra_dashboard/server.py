@@ -134,6 +134,13 @@ def _import_commit(body: dict) -> dict:
     return done
 
 
+def _settings(body: dict) -> dict:
+    views.save_settings(body)
+    if "fx_manual" in body:
+        keeper.refresh(["fx"])
+    return {"ok": True}
+
+
 def _apply(body: dict) -> dict:
     return control.apply(str(body.get("token", "")))
 
@@ -179,7 +186,7 @@ WRITE = {
     "costs/drop": _then(views.drop_cost),
     "expenses": _then(views.save_expense),
     "expenses/drop": _then(views.drop_expense),
-    "settings": _then(views.save_settings),
+    "settings": _settings,
     "import/commit": _import_commit,
     "control/preview": control.preview,
     "control/apply": _apply,

@@ -317,6 +317,14 @@ class RatesTest(Connected):
         fx.sync(quiet)
         self.assertEqual(fx.days_missing(), [])
 
+    def test_a_rate_written_by_hand_needs_no_list(self):
+        keeper = sync.Keeper()
+        db.set_setting("fx_manual", {"EGP": 14.5})
+        self.assertEqual(keeper.refresh(["fx"]), [])
+        db.set_setting("fx_manual", None)
+        self.assertEqual(keeper.refresh(["fx"]), ["fx"])
+        self.assertTrue(keeper.wait())
+
     def test_new_ad_days_get_their_rates_right_away(self):
         choose(connect_tiktok())
         keeper = sync.Keeper()
@@ -330,6 +338,35 @@ class RatesTest(Connected):
         with self.assertRaises(ApiError):
             fx.sync(quiet)
         self.assertIsNone(db.value("SELECT per_sar FROM fx"))
+
+
+class TimerTest(DashboardTest):
+    def setUp(self):
+        super().setUp()
+        self.keeper = sync.Keeper()
+        self.now = 1_800_000_000.0
+
+    def after(self, seconds):
+        self.now += seconds
+        return self.keeper._due(self.now)
+
+    def test_everything_every_half_hour(self):
+        self.assertEqual(self.after(0), list(sync.SOURCES))
+        self.assertEqual(self.after(29 * 60), [])
+        self.assertEqual(self.after(60), list(sync.SOURCES))
+        self.assertEqual(self.after(9 * 3600), list(sync.SOURCES))  # the computer was asleep
+        self.assertEqual(self.after(-3600), list(sync.SOURCES))  # its clock was put right
+
+    def test_no_internet_is_tried_again_soon(self):
+        self.after(0)
+        db.set_setting("problem:store", {"code": "offline", "message": "", "at": ""})
+        db.set_setting("problem:google", {"code": "reconnect", "message": "", "at": ""})
+        self.assertEqual(self.after(30), [])
+        self.assertEqual(self.after(30), ["store"])
+        self.assertEqual(self.after(60), [])
+        self.assertEqual(self.after(60), ["store"])
+        db.set_setting("problem:store", None)
+        self.assertEqual(self.after(600), [])
 
 
 class ControlTest(Connected):

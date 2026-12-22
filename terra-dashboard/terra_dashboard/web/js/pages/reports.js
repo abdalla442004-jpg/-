@@ -4,7 +4,7 @@ import { button, busy, empty, toast, tag, PLATFORM } from '../ui.js';
 
 export async function draw({ go, reload }) {
   const [{ months }, files] = await Promise.all([get('statement'), get('reports')]);
-  if (!months.some((month) => month.totals.orders || month.totals.ads)) return empty('لسه مفيش شهور نعرضها', 'أول ما الطلبات تتحمّل من المتجر، كشف الأرباح هيظهر هنا.', button('اربط المتجر', { kind: 'primary', onClick: () => go('settings', { section: 'store' }) }));
+  if (!months.some((month) => month.totals.orders)) return empty('لسه مفيش شهور نعرضها', 'أول ما الطلبات تتحمّل من المتجر، كشف الأرباح هيظهر هنا.', button('اربط المتجر', { kind: 'primary', onClick: () => go('settings', { section: 'store' }) }));
   return [statement(months), pdf(files, reload)];
 }
 

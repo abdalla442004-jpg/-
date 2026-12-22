@@ -17,6 +17,8 @@ export async function draw({ query, period, reload, go }) {
       button('اربط الإعلانات', { kind: 'primary', onClick: () => go('settings', { section: 'tiktok' }) }),
       button('استورد ملف', { onClick: () => go('settings', { section: 'import' }) })));
   }
+  const lost = data.gaps.rates.length ? ['الصرف مش بالريال، ومن غير سعر الصرف مش بيتحسب. السعر بيتقرا من النت لوحده، أو اكتبه بإيدك.', button('اكتب السعر', { small: true, onClick: () => go('settings', { section: 'fx' }) })] : null;
+  if (lost && !totals.ads) return empty('سعر الصرف مش موجود', ...lost);
   if (query.open) {
     const [where, account, id] = query.open.split('~');
     history.replaceState(null, '', '#/ads');
@@ -25,6 +27,7 @@ export async function draw({ query, period, reload, go }) {
   const used = platforms.filter((item) => item.spend > 0 || item.store?.orders);
   const share = totals.sales ? totals.ads / totals.sales : null;
   return [
+    lost ? notice('bad', ...lost) : null,
     h('div', { class: 'tiles' },
       tile('صرف الإعلانات', money(totals.ads), { below: versus(data.before, all(data.before.now), all(data.before.spend), 'none', money) }),
       tile('إعلانات كل طلب', money(totals.ad_per_order), { note: data.margin_rate !== null && totals.orders ? ['الطلب بيسيب ', money(totals.left_before_ads / totals.orders), ' قبلها'] : 'على كل طلبات المتجر' }),
