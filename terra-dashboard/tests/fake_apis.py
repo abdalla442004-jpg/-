@@ -38,7 +38,7 @@ CAMPAIGNS = [
     ("tiktok", "1890000000000003", "كتالوج | 3 منتجات", 140, 0.02, "WEB_CONVERSIONS", True, 1.6),
     ("tiktok", "1890000000000004", "زيارات المتجر", 210, 0.0, "TRAFFIC", False, 0),
     ("google", "21000000001", "Search | SA | Brand", 160, 0.07, "SEARCH", True, 0),
-    ("google", "21000000002", "Performance Max | SA", 120, 0.05, "PERFORMANCE_MAX", True, 0.9),
+    ("google", "21000000002", "Performance Max | SA", 120, 0.05, "PERFORMANCE_MAX", True, 0),
 ]
 TIKTOK_ACCOUNT, GOOGLE_ACCOUNT, MANAGER = "7580000000000000001", "1112223333", "9998887777"
 
@@ -269,13 +269,22 @@ class FakeServices:
         mine = [item for item in CAMPAIGNS if item[0] == "google"]
         dates = re.search(r"BETWEEN '([\d-]+)' AND '([\d-]+)'", query)
         if dates:
-            rows = [{
+            spent = [(campaign, day, item) for (platform, campaign, day), item in self.world.ads.items()
+                     if platform == "google" and dates.group(1) <= day <= dates.group(2) and item["spend"]]
+            if "segments.conversion_action_category" in query:
+                if re.search(r"metrics\.(cost_micros|clicks|impressions)", query):
+                    return 400, {"error": {"code": 400, "message": "Request contains an invalid argument.", "status": "INVALID_ARGUMENT", "details": [
+                        {"errors": [{"errorCode": {"queryError": "PROHIBITED_SEGMENT_WITH_METRIC_IN_SELECT_OR_WHERE_CLAUSE"}}]}]}}
+                return 200, {"results": [{
+                    "campaign": {"id": campaign}, "segments": {"date": day, "conversionActionCategory": category},
+                    "metrics": {"conversions": number, "conversionsValue": value},
+                } for campaign, day, item in spent for category, number, value in (
+                    ("PURCHASE", item["purchases"], item["value"]), ("PAGE_VIEW", item["clicks"], 0.0)) if number]}
+            return 200, {"results": [{
                 "campaign": {"id": campaign}, "segments": {"date": day}, "metrics": {
                     "costMicros": str(round(item["spend"] * 1e6)), "impressions": str(item["impressions"]), "clicks": str(item["clicks"]),
-                    "conversions": item["purchases"], "conversionsValue": item["value"]},
-            } for (platform, campaign, day), item in self.world.ads.items()
-                if platform == "google" and dates.group(1) <= day <= dates.group(2) and item["spend"]]
-            return 200, {"results": rows}
+                    "conversions": item["purchases"] + item["clicks"], "conversionsValue": item["value"]},
+            } for campaign, day, item in spent]}
         only = re.search(r"campaign\.id = (\d+)", query)
         return 200, {"results": [{
             "campaign": {"id": campaign, "name": name, "status": "ENABLED" if self.world.state[campaign] == "on" else "PAUSED",

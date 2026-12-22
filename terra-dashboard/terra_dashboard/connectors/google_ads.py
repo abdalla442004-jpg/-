@@ -3,13 +3,17 @@ owner can make from here (on/off and budget)."""
 
 from __future__ import annotations
 
+import logging
 import re
+from collections import defaultdict
 from datetime import timedelta
 
 from .. import db, util
 from ..net import ApiError
 from ..profit import ads_known
 from . import google_auth
+
+log = logging.getLogger("terra.google")
 
 BASE = "https://googleads.googleapis.com"
 FIRST_VERSION, LAST_VERSION = 26, 40
@@ -174,6 +178,10 @@ def sync(progress=lambda text, share=None: None) -> str:
             "purchases": float(row["metrics"].get("conversions") or 0),
             "value": float(row["metrics"].get("conversionsValue") or 0), "source": "api",
         } for row in rows]
+        bought = _purchases(customer, login, start, end)
+        if bought is not None:
+            for item in daily:
+                item["purchases"], item["value"] = bought.get((item["campaign_id"], item["day"]), (0.0, 0.0))
         save_daily(PLATFORM, customer, start.isoformat(), end.isoformat(), campaigns, daily)
         since = min(since, start)
         db.set_setting(f"gads_history:{customer}", True)
@@ -181,6 +189,31 @@ def sync(progress=lambda text, share=None: None) -> str:
         _read_goals(customer, login)
     ads_known(PLATFORM, since.isoformat(), end.isoformat())
     return util.campaigns(total)
+
+
+def _purchases(customer: str, login: str, start, end) -> dict[tuple[str, str], list[float]] | None:
+    """The purchases of each campaign and day, and their value.
+
+    Google's `conversions` adds up every goal, an opened page too. It only tells
+    the goals apart in a question that leaves out spend and clicks. When it
+    refuses to, the caller keeps Google's own total.
+    """
+    try:
+        rows = search(customer, f"""
+          SELECT segments.date, segments.conversion_action_category, campaign.id,
+            metrics.conversions, metrics.conversions_value
+          FROM campaign WHERE segments.date BETWEEN '{start}' AND '{end}'
+        """, login)
+    except ApiError as error:
+        log.warning("purchases: %s (%s)", error.message, error.detail)
+        return None
+    found = defaultdict(lambda: [0.0, 0.0])
+    for row in rows:
+        if row["segments"].get("conversionActionCategory") == "PURCHASE":
+            entry = found[str(row["campaign"]["id"]), row["segments"]["date"]]
+            entry[0] += float(row["metrics"].get("conversions") or 0)
+            entry[1] += float(row["metrics"].get("conversionsValue") or 0)
+    return found
 
 
 def save_daily(platform: str, account: str, start: str, end: str, campaigns: list[dict], daily: list[dict]) -> None:

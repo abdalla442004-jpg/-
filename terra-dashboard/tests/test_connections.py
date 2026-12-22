@@ -197,6 +197,28 @@ class GoogleTest(Connected):
         self.assertEqual(db.setting("gads_goals"), {"count": 1, "purchase": 0, "primary": 0})
         self.assertEqual(db.value("SELECT budget FROM campaigns WHERE id='21000000001'"), 192)
 
+    def test_only_purchases_are_counted_as_orders(self):
+        connect_google()
+        choose(google_ads.accounts())
+        day = util.today().isoformat()
+        entry = self.world.ads["google", "21000000001", day]
+        entry.update(purchases=3, value=120.0, clicks=40)
+        saved = "SELECT purchases, value FROM ad_daily WHERE campaign_id='21000000001' AND day=?"
+        google_ads.sync(quiet)
+        self.assertEqual(db.row(saved, day), {"purchases": 3, "value": 120.0})
+        self.assertEqual(db.value("SELECT sum(purchases) FROM ad_daily WHERE platform='google'"), 3)
+
+        # When Google does not tell the goals apart, its own total is kept.
+        ask = google_ads.search
+
+        def refuse(customer, query, login=""):
+            if "conversion_action_category" in query:
+                raise ApiError("لا", status=400)
+            return ask(customer, query, login)
+        with mock.patch.object(google_ads, "search", refuse), self.assertLogs("terra.google", "WARNING"):
+            google_ads.sync(quiet)
+        self.assertEqual(db.row(saved, day), {"purchases": 43, "value": 120.0})
+
     def test_ads_moves_to_the_next_version_when_one_is_retired(self):
         connect_google()
         db.set_setting("gads_version", 24)
