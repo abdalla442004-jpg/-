@@ -8,6 +8,7 @@ from datetime import timedelta
 
 from .. import db, util
 from ..net import ApiError
+from ..profit import ads_known
 from . import google_auth
 
 BASE = "https://googleads.googleapis.com"
@@ -151,7 +152,7 @@ def sync(progress=lambda text, share=None: None) -> str:
     accounts_used = db.rows("SELECT * FROM ad_accounts WHERE platform=? AND enabled=1", PLATFORM)
     if not accounts_used:
         raise ApiError("اختار حساب جوجل ادز من الربط والإعدادات.", code="choose")
-    end = util.today()
+    since = end = util.today()
     total = 0
     for account in accounts_used:
         customer, login = account["id"], account["login_id"]
@@ -174,10 +175,11 @@ def sync(progress=lambda text, share=None: None) -> str:
             "value": float(row["metrics"].get("conversionsValue") or 0), "source": "api",
         } for row in rows]
         save_daily(PLATFORM, customer, start.isoformat(), end.isoformat(), campaigns, daily)
+        since = min(since, start)
         db.set_setting(f"gads_history:{customer}", True)
         total += len(campaigns)
         _read_goals(customer, login)
-    db.set_setting(f"ads_until:{PLATFORM}", end.isoformat())
+    ads_known(PLATFORM, since.isoformat(), end.isoformat())
     return util.campaigns(total)
 
 

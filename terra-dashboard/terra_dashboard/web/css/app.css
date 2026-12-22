@@ -369,5 +369,5 @@ h3 { font-size: 14.5px; font-weight: 600; }
 .hidden-input { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; } label:has(.hidden-input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
 .drop { display: grid; justify-items: center; gap: 4px; padding: 36px 20px; border: 2px dashed var(--line-strong); border-radius: var(--radius); cursor: pointer; text-align: center; position: relative; } .drop:hover, .drop.over { background: var(--sunk); border-color: var(--ink); }
 .fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; margin-top: 4px; }
-.sample { font-size: 13px; } .sample td, .sample th { white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.sample { font-size: 13px; } .sample td, .sample th { white-space: nowrap; } .sample .cut { max-width: 220px; }
 @media (max-width: 640px) { .block-head { flex-wrap: wrap; } .segmented { max-width: 100%; overflow-x: auto; } .form-row, .form-row.three { grid-template-columns: minmax(0, 1fr); } .funnel li { grid-template-columns: 110px minmax(0, 1fr) 90px; } }

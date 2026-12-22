@@ -14,6 +14,7 @@ import time
 from . import __version__, db, util, vault
 from .connectors import fx, ga4, google_ads, google_auth, merchant, store, tiktok
 from .net import ApiError
+from .profit import PLATFORMS
 
 log = logging.getLogger("terra.sync")
 EVERY_MINUTES = 30
@@ -102,6 +103,8 @@ class Keeper:
             with self.lock:
                 self.running.pop(source, None)
             try:
+                if source in PLATFORMS and fx.days_missing():
+                    self.refresh(["fx"])
                 self.after(source)
             except Exception:
                 log.exception("the step after %s failed", source)

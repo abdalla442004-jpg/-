@@ -123,6 +123,8 @@ def overview(query: dict) -> dict:
     now = profit.summary(start, end, book, orders)
     old = before(query, start, end)
     earlier = profit.summary(old["from"], old["to"], book)
+    if not profit.ads_complete(earlier["gaps"]):
+        earlier["totals"].update(ads=None, ad_per_order=None)
     whole = now if not old["until"] else profit.summary(
         start, old["until"], book, [order for order in orders if order["day"] <= old["until"]])
     ads = profit.campaigns(start, end, book, orders)
@@ -132,7 +134,7 @@ def overview(query: dict) -> dict:
     judged.sort(key=lambda item: -item["result"]["amount"])
     return {
         "now": now,
-        "before": {**old, "totals": earlier["totals"], "verdict": earlier["verdict"], "now": whole["totals"]},
+        "before": {**old, "totals": earlier["totals"], "complete": earlier["complete"], "now": whole["totals"]},
         "even_sales": break_even(now),
         "notes": insights.build(now, ads, products, problems()),
         "campaigns": judged,
@@ -163,9 +165,11 @@ def ads(query: dict) -> dict:
         days[item["day"]][item["platform"]] += book.ad_sar(item["spend"], item["currency"], item["day"])
     summary = profit.summary(start, end, book, orders)
     whole = [item for day, item in days.items() if day <= (old["until"] or end)]
+    spent = {item["platform"]: item["spend"] for item in earlier["platforms"]}
+    known = profit.ads_complete(profit.ads_gaps(old["from"], old["to"]))
     return {
         **found,
-        "before": {**old, "spend": {item["platform"]: item["spend"] for item in earlier["platforms"]},
+        "before": {**old, "spend": {key: spent.get(key, 0.0) if known else None for key in PLATFORMS},
                    "now": {key: sum(item[key] for item in whole) for key in PLATFORMS}},
         "days": list(days.values()),
         "totals": summary["totals"],

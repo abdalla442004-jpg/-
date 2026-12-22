@@ -10,6 +10,7 @@ from datetime import timedelta
 
 from .. import db, net, util, vault
 from ..net import ApiError
+from ..profit import ads_known
 from .google_ads import save_daily
 
 BASE = "https://business-api.tiktok.com/open_api/v1.3"
@@ -209,6 +210,7 @@ def sync(progress=lambda text, share=None: None) -> str:
     if not chosen:
         raise ApiError("اختار حساب تيك توك من الربط والإعدادات.", code="choose")
     end = util.today()
+    since = end.isoformat()
     total = 0
     for account in chosen:
         advertiser = {"advertiser_id": account["id"]}
@@ -232,8 +234,9 @@ def sync(progress=lambda text, share=None: None) -> str:
             used = [row for row in daily if row["spend"] or row["impressions"] or row["purchases"]]
             save_daily(PLATFORM, account["id"], start, last, campaigns if index == 0 else [], used)
         db.set_setting(f"tiktok_history:{account['id']}", True)
+        since = min(since, windows[-1][0])
         total += len(campaigns)
-    db.set_setting(f"ads_until:{PLATFORM}", end.isoformat())
+    ads_known(PLATFORM, since, end.isoformat())
     return util.campaigns(total)
 
 

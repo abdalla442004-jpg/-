@@ -260,6 +260,9 @@ class TikTokTest(Connected):
         self.assertEqual(db.value("SELECT count(*) FROM ad_groups"), len(self.world.groups))
         self.assertEqual(db.value("SELECT kind FROM campaigns WHERE id='1890000000000001'"), "SEARCH")
         self.assertEqual(db.setting("ads_until:tiktok"), util.today().isoformat())
+        self.assertEqual(db.setting("ads_from:tiktok"), (util.today() - timedelta(days=tiktok.HISTORY_DAYS)).isoformat())
+        tiktok.sync(quiet)
+        self.assertEqual(db.setting("ads_from:tiktok"), (util.today() - timedelta(days=tiktok.HISTORY_DAYS)).isoformat())
 
     def test_used_or_wrong_address(self):
         tiktok.save_app("7500000000000000009", "x" * 40, "https://terra-stores.com/")
@@ -289,9 +292,38 @@ class RatesTest(Connected):
         self.assertEqual(db.value("SELECT count(*) FROM fx WHERE currency='EGP'"), 25)
         self.assertAlmostEqual(db.value("SELECT per_sar FROM fx WHERE currency='EGP' ORDER BY day DESC LIMIT 1"),
                                14 + util.today().day / 100)
+        self.assertEqual(fx.days_missing(), [])
         self.world.calls.clear()
         fx.sync(quiet)
         self.assertEqual(len(self.called("/fx/")), 1)
+
+    def test_a_day_the_list_misses_takes_the_closest_one(self):
+        # The list of the fake service has no 13th of any month.
+        month = util.add_months(util.month_of(util.today()), -1)
+        for day in ("12", "13", "14"):
+            self.spend("tiktok", "1", f"{month}-{day}", 100)
+        fx.sync(quiet)
+        held = {row["day"][-2:]: row["per_sar"] for row in db.rows("SELECT day, per_sar FROM fx WHERE currency='EGP' AND day LIKE ?", f"{month}-%")}
+        self.assertEqual(held, {"12": 14.12, "13": 14.14, "14": 14.14})
+
+    def test_days_out_of_reach_wait_for_the_next_run(self):
+        month = util.add_months(util.month_of(util.today()), -1)
+        for day in ("10", "11"):
+            self.spend("tiktok", "1", f"{month}-{day}", 100)
+        self.world.fail[f"/fx/{month}-10"] = (503, {})
+        fx.sync(quiet)
+        self.assertEqual(fx.days_missing(), [f"{month}-10"])
+        self.world.fail.clear()
+        fx.sync(quiet)
+        self.assertEqual(fx.days_missing(), [])
+
+    def test_new_ad_days_get_their_rates_right_away(self):
+        choose(connect_tiktok())
+        keeper = sync.Keeper()
+        self.assertEqual(keeper.refresh(["tiktok"]), ["tiktok"])
+        self.assertTrue(keeper.wait())
+        self.assertGreater(db.value("SELECT count(DISTINCT day) FROM ad_daily WHERE spend > 0"), 20)
+        self.assertEqual(fx.days_missing(), [])
 
     def test_a_broken_rate_is_not_saved(self):
         self.world.fail["/fx/"] = (200, {"date": "2026-12-22", "sar": {"egp": 0.07, "usd": 3.75}})

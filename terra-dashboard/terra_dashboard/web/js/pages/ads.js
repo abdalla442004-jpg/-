@@ -1,5 +1,5 @@
 // Every campaign: what the store received next to what the platform says.
-import { h, get, money, moneyText, count, counted, percent, percentText, times, agoText, unit } from '../lib.js';
+import { h, get, money, moneyText, count, counted, percent, percentText, times, dayText, agoText, unit } from '../lib.js';
 import { button, versus, tile, result, tag, table, notice, empty, segmented, select, input, signed, platform, PLATFORM, dialog, against } from '../ui.js';
 import { lineDays } from '../charts.js';
 import { switchButton, budgetButton, stateLabel, changeText } from '../control.js';
@@ -29,19 +29,27 @@ export async function draw({ query, period, reload, go }) {
       tile('صرف الإعلانات', money(totals.ads), { below: versus(data.before, all(data.before.now), all(data.before.spend), 'none', money) }),
       tile('إعلانات كل طلب', money(totals.ad_per_order), { note: data.margin_rate !== null && totals.orders ? ['الطلب بيسيب ', money(totals.left_before_ads / totals.orders), ' قبلها'] : 'على كل طلبات المتجر' }),
       tile('الإعلانات من المبيعات', percent(share, 1), { note: data.margin_rate !== null ? `متعدّيش ${percentText(data.margin_rate)} وإلا تخسر` : null }),
-      tile(`كل ${unit()} إعلانات قصاده مبيعات`, h('span', { class: 'money' }, times(totals.return), totals.return ? h('small', null, ` ${unit()}`) : null), { note: 'مبيعات المتجر كلها ÷ الصرف' })),
+      tile(`كل ${unit()} إعلانات قصاده مبيعات`, h('span', { class: 'money' }, times(data.gaps.store ? null : totals.return), totals.return ? h('small', null, ` ${unit()}`) : null), { note: 'مبيعات المتجر كلها ÷ الصرف' })),
     h('p', { class: 'against' }, against(data.before)),
     data.notes.length ? h('section', { class: 'block' }, h('ul', { class: 'notes flat' }, data.notes.map((note) => noteLine({ ...note, page: note.filter ? note.page : 'home' }, (_, asked) => { Object.assign(pick, { result: asked.filter, state: 'all', platform: 'all', text: '' }); reload(); })))) : null,
     h('div', { class: 'cols' }, used.map((item) => platformBlock(item, data))),
     coverageLine(data, go),
     campaignsBlock(data, period, reload),
-    h('div', { class: 'cols' }, used.filter((item) => item.spend > 0).map((item) => lineDays(`صرف ${item.name} كل يوم`, data.days, [
-      { name: 'الصرف', color: '--ads', value: (day) => day[item.platform] }], { height: 190 }))),
+    h('div', { class: 'cols' }, used.filter((item) => item.spend > 0).map((item) => spendDays(item, data))),
     data.changes.length ? changesBlock(data.changes) : null,
   ];
 }
 
-const all = (held) => Object.values(held).reduce((total, value) => total + value, 0);
+// Days whose spend is not in the dashboard are left out: they are unknown, not zero.
+function spendDays(item, { days, gaps }) {
+  const since = gaps.ads_before.find((gap) => gap.platform === item.platform)?.from, until = gaps.ads_behind.find((gap) => gap.platform === item.platform)?.until;
+  const known = days.filter((day) => (!since || day.day >= since) && (!until || day.day <= until));
+  const note = [since ? `من ${dayText(since)}` : '', until ? `لحد ${dayText(until)}` : ''].filter(Boolean).join(' ');
+  return lineDays(`صرف ${item.name} كل يوم`, known, [{ name: 'الصرف', color: '--ads', value: (day) => day[item.platform] }],
+    { height: 190, note: note ? `${note} بس، باقي الأيام أرقامها مش عندنا` : null });
+}
+
+const all = (held) => (Object.values(held).includes(null) ? null : Object.values(held).reduce((total, value) => total + value, 0));
 const sum = (items, key) => items.reduce((total, item) => total + (item[key] || 0), 0);
 
 // The same four questions answered twice: by the store and by the platform.

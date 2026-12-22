@@ -56,9 +56,9 @@ function check(found, name, kind, box, onDone) {
     }
   }) });
   box.body.replaceChildren(
-    h('p', null, h('strong', null, name), h('small', null, ` ${counted(found.rows, 'صف واحد', 'صفين', 'صفوف', 'صف')}`)),
+    h('p', null, h('bdi', null, h('strong', null, name)), h('small', null, ` ${counted(found.rows, 'صف واحد', 'صفين', 'صفوف', 'صف')}`)),
     h('div', { class: 'scroller' }, h('table', { class: 'sample' }, h('thead', null, h('tr', null, found.columns.map((label) => h('th', null, label)))),
-      h('tbody', null, found.sample.map((cells) => h('tr', null, cells.map((cell) => h('td', null, cell))))))),
+      h('tbody', null, found.sample.map((cells) => h('tr', null, cells.map((cell) => h('td', null, h('span', { class: 'cut', dir: 'auto' }, cell)))))))),
     h('div', { class: 'fields' }, platform ? field('المنصة *', platform) : null, field('عملة المبالغ *', currency), main.map(row)),
     rest.length ? h('details', null, h('summary', null, 'باقي الأعمدة'), h('div', { class: 'fields' }, rest.map(row))) : null,
     trouble,

@@ -62,7 +62,7 @@ class ImporterTest(DashboardTest):
         self.assertEqual((done["from"], done["to"]), ("2026-12-01", "2026-12-02"))
         self.assertAlmostEqual(self.total(), 2530.5)
         self.assertAlmostEqual(self.total("value"), 3600.75)
-        self.assertEqual(db.setting("ads_until:tiktok"), "2026-12-02")
+        self.assertEqual((db.setting("ads_from:tiktok"), db.setting("ads_until:tiktok")), ("2026-12-01", "2026-12-02"))
 
     def test_google_export_in_its_own_encoding(self):
         seen, done = self.load(GOOGLE.encode("utf-16"))
@@ -89,6 +89,17 @@ class ImporterTest(DashboardTest):
         _, done = self.load(TIKTOK)
         self.assertEqual((done["saved"], done["kept"]), (2, 1))
         self.assertEqual(db.value("SELECT spend FROM ad_daily WHERE campaign_id='77' AND day='2026-12-01'"), 1300)
+
+    def test_numbers_excel_has_rounded_are_not_used(self):
+        self.assertEqual(importer._long_number("7512345678901234567"), "7512345678901234567")
+        self.assertEqual(importer._long_number("123-456-7890"), "1234567890")
+        for rounded in ("7.51235E+18", "7512345678901230000", "1.8123456789012E+15", "1812345678901230"):
+            self.assertEqual(importer._long_number(rounded), "", rounded)
+        # Kept without an account, so linking TikTok replaces it instead of adding to it.
+        self.load("Campaign name,Campaign ID,Account ID,By Day,Cost,Currency\n"
+                  "مبيعات,1.81235E+15,7.51235E+18,2026-12-01,900,EGP\n", platform="tiktok")
+        self.assertEqual(db.rows("SELECT account_id, campaign_id FROM ad_daily"),
+                         [{"account_id": "", "campaign_id": "name:مبيعات"}])
 
     def test_report_without_days_is_refused(self):
         with self.assertRaises(ApiError) as caught:

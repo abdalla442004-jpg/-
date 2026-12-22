@@ -60,7 +60,8 @@ export function delta(now, old, good = 'up') {
 
 // `before` holds both sides of the comparison. While the only day is still
 // running, the earlier number is shown without judging it.
-export const versus = (before, now, old, good, show) => (before.running ? h('span', { class: 'delta' }, 'إمبارح كله ', show(old ?? 0)) : delta(now, old, good));
+// An earlier number of null is one the dashboard does not have.
+export const versus = (before, now, old, good, show) => (old === null || !before.running ? delta(now, old, good) : h('span', { class: 'delta' }, 'إمبارح كله ', show(old ?? 0)));
 
 export function tile(label, value, { below, note } = {}) {
   return h('div', { class: 'tile' }, h('div', { class: 'tile-label' }, label), h('div', { class: 'tile-value' }, value),

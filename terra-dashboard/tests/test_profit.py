@@ -95,6 +95,23 @@ class ProfitTest(DashboardTest):
         self.assertTrue(gaps["expenses"])
         self.assertIsNone(profit.margin_rate(profit.paid_orders(DAY, DAY, profit.Book())))
 
+    def test_ads_that_start_inside_the_period_are_a_gap(self):
+        """A file of the last days must not turn the days before it into free ads."""
+        self.example()
+        before = "2026-11-01"
+        self.order(1, before, 900, [(1, 1, 900)])
+        self.assertTrue(profit.summary(before, DAY)["complete"])
+        profit.ads_known("google", DAY, DAY)
+        result = profit.summary(before, DAY)
+        self.assertEqual(result["gaps"]["ads_before"], [{"platform": "google", "name": "جوجل", "from": DAY}])
+        self.assertEqual((result["verdict"], result["complete"]), ("so_far", False))
+        self.assertTrue(profit.summary(DAY, DAY)["complete"])
+        # Days before the first order of the store need no ads.
+        self.assertEqual(profit.ads_gaps("2025-01-01", "2025-02-01")["ads_before"], [])
+        # Linking the account reads the older days, and the gap is gone.
+        profit.ads_known("google", "2025-11-01", DAY)
+        self.assertTrue(profit.summary(before, DAY)["complete"])
+
     def test_a_missing_exchange_rate_is_reported_not_ignored(self):
         self.example()
         db.set_setting("fx_manual", None)

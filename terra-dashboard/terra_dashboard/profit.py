@@ -157,7 +157,8 @@ def summary(start: str, end: str, book: Book | None = None, orders: list[dict] |
     totals["ad_per_order"] = util.ratio(totals["ads"], totals["orders"])
     known = sales - unknown_sales
     totals["known_cost_share"] = util.ratio(known, sales)
-    gaps = _gaps(start, end, book, totals, no_cost, fees_missing, no_items)
+    gaps = _gaps(start, end, book, no_cost, fees_missing, no_items)
+    found = verdict(totals, gaps)
     return {
         "from": start,
         "to": end,
@@ -168,7 +169,9 @@ def summary(start: str, end: str, book: Book | None = None, orders: list[dict] |
             for key, entry in sorted(platforms.items(), key=lambda pair: -pair[1]["spend"])
         ],
         "gaps": gaps,
-        "verdict": verdict(totals, gaps),
+        "verdict": found,
+        # Only complete profits can be held against each other.
+        "complete": found in ("win", "loss", "even") and not has_gap(gaps),
         "margin_rate": margin_rate(orders),
     }
 
@@ -209,20 +212,36 @@ def _ad_ratios(entry: dict) -> dict:
     }
 
 
-def _gaps(start, end, book, totals, no_cost, fees_missing, no_items) -> dict:
+def ads_known(platform: str, first: str, last: str) -> None:
+    """Remembers which days of spend are in the dashboard. Outside them nothing
+    spent and nothing known look the same, and the profit has to say which."""
+    since, until = db.setting(f"ads_from:{platform}"), db.setting(f"ads_until:{platform}")
+    db.set_setting(f"ads_from:{platform}", min(since or first, first))
+    db.set_setting(f"ads_until:{platform}", max(until or last, last))
+
+
+def ads_gaps(start: str, end: str) -> dict:
+    """The days of a period whose ad spend is not in the dashboard."""
+    first_needed = max(start, db.value("SELECT min(day) FROM orders") or start)  # no store, no ads to miss
     last_needed = min(end, util.today().isoformat())
-    ads = []
-    any_ads = False
+    found = {"ads_missing": True, "ads_before": [], "ads_behind": []}
     for platform, name in PLATFORMS.items():
-        first = db.value("SELECT min(day) FROM ad_daily WHERE platform=?", platform)
-        until = db.setting(f"ads_until:{platform}")
-        if first is None and until is None:
+        since, until = db.setting(f"ads_from:{platform}"), db.setting(f"ads_until:{platform}")
+        if not until:
             continue
-        any_ads = True
-        if until and until < last_needed and until >= start:
-            ads.append({"platform": platform, "name": name, "until": until})
-        elif until and until < start:
-            ads.append({"platform": platform, "name": name, "until": until, "none": True})
+        found["ads_missing"] = False
+        if since and first_needed < since and first_needed <= last_needed:
+            found["ads_before"].append({"platform": platform, "name": name, "from": since})
+        if until < last_needed:
+            found["ads_behind"].append({"platform": platform, "name": name, "until": until})
+    return found
+
+
+def ads_complete(gaps: dict) -> bool:
+    return not (gaps["ads_missing"] or gaps["ads_before"] or gaps["ads_behind"])
+
+
+def _gaps(start, end, book, no_cost, fees_missing, no_items) -> dict:
     return {
         "store": db.value("SELECT count(*) FROM orders", default=0) == 0,
         "store_loading": bool(db.setting("store_history_from")) and (db.setting("store_history_from") > start),
@@ -231,16 +250,13 @@ def _gaps(start, end, book, totals, no_cost, fees_missing, no_items) -> dict:
         "items": no_items,
         "expenses": not book.expenses.items,
         "rates": sorted(book.rates.missing),
-        "ads_missing": not any_ads,
-        "ads_behind": ads,
+        **ads_gaps(start, end),
     }
 
 
 def has_gap(gaps: dict) -> bool:
     """Something that would lower the profit is still unknown."""
-    return bool(
-        gaps["fees"] or gaps["costs"] or gaps["items"] or gaps["rates"] or gaps["ads_missing"] or gaps["ads_behind"]
-    )
+    return bool(gaps["fees"] or gaps["costs"] or gaps["items"] or gaps["rates"]) or not ads_complete(gaps)
 
 
 def verdict(totals: dict, gaps: dict) -> str:
@@ -661,5 +677,6 @@ def months(last: str, count: int, book: Book | None = None) -> list[dict]:
         end = min(end, util.today().isoformat())
         if start > end:
             continue
-        result.append({"month": month, **summary(start, end, book)["totals"]})
+        found = summary(start, end, book)
+        result.append({"month": month, "complete": not has_gap(found["gaps"]), **found["totals"]})
     return result

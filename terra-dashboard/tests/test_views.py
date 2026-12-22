@@ -60,6 +60,20 @@ class BeforeTest(DashboardTest):
         self.assertEqual(found["before"]["totals"]["sales"], 180)
 
 
+    def test_unknown_ads_of_the_earlier_days_are_not_compared(self):
+        for back in range(0, 14):
+            self.order(back + 1, ago(back), 100, [(1, 1, 100)])
+        self.campaign("tiktok", "1", "حملة")
+        self.spend("tiktok", "1", ago(2), 50)
+        query = {"from": ago(6), "to": ago(0)}
+        self.assertIsNotNone(views.overview(query)["before"]["totals"]["ads"])
+        profit.ads_known("tiktok", ago(6), ago(0))
+        found = views.overview(query)["before"]
+        self.assertEqual((found["totals"]["ads"], found["totals"]["ad_per_order"], found["complete"]), (None, None, False))
+        self.assertGreater(found["totals"]["sales"], 0)
+        self.assertEqual(views.ads(query)["before"]["spend"], {"tiktok": None, "google": None})
+
+
 class NotesTest(DashboardTest):
     def test_amounts_are_marked_for_the_browser_and_plain_for_paper(self):
         text = f"صرفت {insights.money(-1234.5)} و{insights.money(2.5)} و{insights.money(7)}."

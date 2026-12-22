@@ -19,7 +19,7 @@ from xml.etree import ElementTree
 from . import db, util
 from .money import ALWAYS, CURRENCIES
 from .net import ApiError
-from .profit import PLATFORMS
+from .profit import PLATFORMS, ads_known
 
 MAX_UNPACKED = 120 * 1024 * 1024
 FIELDS = {
@@ -310,6 +310,17 @@ def _cell(row: list[str], mapping: dict, field: str) -> str:
     return row[column] if column is not None and 0 <= column < len(row) else ""
 
 
+def _long_number(text: str) -> str:
+    """An account or campaign number, or nothing when Excel has rounded it.
+
+    Excel keeps 15 digits and writes 7512345678901234567 back as 7.51235E+18.
+    A wrong number would count the same spend twice once the platform is linked.
+    """
+    digits = re.sub(r"\D", "", text)
+    rounded = re.search(r"\d[eE]\+?\d", text) or (len(digits) > 15 and not digits[15:].strip("0"))
+    return "" if rounded else digits
+
+
 def _platform_of(text: str) -> str:
     name = util.clean_name(text)
     if "tiktok" in name or "tik tok" in name or "تيك" in name:
@@ -342,8 +353,8 @@ def _commit_ads(rows: list[list[str]], mapping: dict, platform: str, currency: s
             raise FileProblem("اختار المنصة: تيك توك ولا جوجل.")
         if money not in CURRENCIES:
             raise FileProblem("اختار عملة المبالغ اللي في الملف.")
-        account = re.sub(r"\D", "", _cell(row, mapping, "account_id"))
-        campaign = re.sub(r"\D", "", _cell(row, mapping, "campaign_id"))
+        account = _long_number(_cell(row, mapping, "account_id"))
+        campaign = _long_number(_cell(row, mapping, "campaign_id"))
         same = known.get((where, util.clean_name(name)))
         if not campaign and same:
             account, campaign = account or same["account_id"], same["id"]
@@ -392,8 +403,7 @@ def _commit_ads(rows: list[list[str]], mapping: dict, platform: str, currency: s
     for item in table.values():
         spans[item["platform"]].append(item["day"])
     for where, found in spans.items():
-        until = db.setting(f"ads_until:{where}")
-        db.set_setting(f"ads_until:{where}", max(filter(None, (until, max(found)))))
+        ads_known(where, min(found), max(found))
     every = [item["day"] for item in table.values()]
     return {"saved": saved, "kept": kept, "skipped": skipped, "from": min(every), "to": max(every),
             "campaigns": len(campaigns)}

@@ -87,6 +87,13 @@ class ReportsTest(ThreeMonths):
         self.assertIn("الربح لحد دلوقتي", text)
         self.assertIn("تكلفة منتج واحد", text)
 
+    def test_months_with_missing_numbers_are_named_under_the_bars(self):
+        self.assertNotIn("محسوب من غير الأرقام الناقصة", self.page())
+        self.order("extra", "2026-10-03", 50, [(7, 1, 50)])
+        self.assertIn("صافي أكتوبر محسوب من غير الأرقام الناقصة", self.page())
+        self.order("more", "2026-11-03", 50, [(7, 1, 50)])
+        self.assertIn("صافي كل الشهور دي محسوب من غير الأرقام الناقصة", self.page())
+
     @unittest.skipIf(os.name == "nt", "the stand-in browser is a shell script")
     def test_the_file_is_saved_and_found_again(self):
         with on("2026-12-22"), self.browser(f"target.write_bytes({PDF!r})"):

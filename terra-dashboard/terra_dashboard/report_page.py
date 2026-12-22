@@ -251,7 +251,7 @@ def build(month: str, start: str, end: str) -> str:
     whole = end == util.month_bounds(month)[1]
     query = {"from": start, "to": end, "compare": "month"}
     months = [item for item in profit.months(month, 6, book) if item["month"] != month]
-    months.append({"month": month, **now["totals"]})
+    months.append({"month": month, "complete": not profit.has_gap(now["gaps"]), **now["totals"]})
     names = {"now": util.MONTHS_AR[int(month[5:7]) - 1], "old": util.MONTHS_AR[int(first[5:7]) - 1]}
     pages = [
         _summary(now, old, ads, products, names, whole, end),
@@ -304,6 +304,7 @@ def missing_parts(gaps: dict) -> list[str]:
         found.append("عمولة الدفع")
     if gaps["ads_missing"]:
         found.append("صرف الإعلانات")
+    found += [f"إعلانات {item['name']} قبل {util.day_name(item['from'])}" for item in gaps["ads_before"]]
     found += [f"إعلانات {item['name']} بعد {util.day_name(item['until'])}" for item in gaps["ads_behind"]]
     if gaps["rates"]:
         found.append("سعر الصرف")
@@ -315,10 +316,11 @@ def missing_parts(gaps: dict) -> list[str]:
 
 
 def _summary(now: dict, old: dict | None, ads: dict, products: list[dict], names: dict, whole: bool, end: str) -> str:
-    totals, before = now["totals"], old["totals"] if old else {}
-    sure = ("win", "loss", "even")
+    totals, before = now["totals"], dict(old["totals"]) if old else {}
+    if old and not profit.ads_complete(old["gaps"]):
+        before.update(ads=None, ad_per_order=None)
     lines = []
-    if old and now["verdict"] in sure and old["verdict"] in sure and abs(totals["profit"] - before["profit"]) >= 1:
+    if old and now["complete"] and old["complete"] and abs(totals["profit"] - before["profit"]) >= 1:
         moved = totals["profit"] - before["profit"]
         same = "" if whole else "نفس الأيام من "
         lines.append(f"{'أحسن' if moved > 0 else 'أقل'} من {same}{names['old']} بـ {money(abs(moved), 0)}.")
@@ -338,7 +340,7 @@ def _summary(now: dict, old: dict | None, ads: dict, products: list[dict], names
         ("متوسط الطلب", money(totals["average"]), change(totals["average"], before.get("average"))),
         ("الإعلانات", money(None if unknown else totals["ads"], 0), change(totals["ads"], before.get("ads"), "none")),
         ("إعلانات كل طلب", money(None if unknown else totals["ad_per_order"]), change(totals["ad_per_order"], before.get("ad_per_order"), "down")),
-        ("الصافي من المبيعات", percent(margin, 1), f"كان {percent(before['margin'], 1)}" if before.get("margin") is not None else ""),
+        ("الصافي من المبيعات", percent(margin, 1), f"كان {percent(before['margin'], 1)}" if old and old["complete"] and before["margin"] is not None else ""),
     ]
     # What concerns today's connection is not news about a past month.
     notes = [note for note in insights.build(now, ads, products, {}) if note["key"] != "store_check"][:6]
@@ -391,6 +393,10 @@ def _statement(now: dict, old: dict | None, book: profit.Book, months: list[dict
     if len(months) > 1:
         charts = ('<div class="pair">' + month_columns("المبيعات شهر بشهر، بالريال", months, "sales", month)
                   + month_columns("الصافي شهر بشهر، بالريال", months, "profit", month) + "</div>")
+        lacking = [util.MONTHS_AR[int(item["month"][5:7]) - 1] for item in months if not item["complete"]]
+        if lacking:
+            which = "كل الشهور دي" if len(lacking) == len(months) else " و".join(lacking)
+            charts += f'<p class="note">صافي {which} محسوب من غير الأرقام الناقصة، يعني الحقيقي أقل.</p>'
     note = f"{util.orders(int(totals['orders']))} مدفوع، فيهم {digits(totals['units'], 0)} قطعة." if totals["orders"] > 2 else ""
     return section("كشف الأرباح والخسائر", table(head, rows, kind="statement"), charts, note=note, fresh=True)
 

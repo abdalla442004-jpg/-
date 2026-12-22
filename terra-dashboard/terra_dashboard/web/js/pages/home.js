@@ -1,6 +1,6 @@
 // The first page answers one question: winning or losing, and why.
 import { h, icon, get, post, app, money, moneyText, count, counted, digits, shown, unit, percentText, dayText, monthText, told } from '../lib.js';
-import { button, busy, versus, tile, table, empty, against, signed, platform, toast } from '../ui.js';
+import { button, busy, versus, tile, table, empty, against, signed, platform, tag, toast } from '../ui.js';
 import { profitDays, lineDays, ranked, splitBar } from '../charts.js';
 
 const LEVELS = { critical: 'octagon-alert', serious: 'triangle-alert', warning: 'info', good: 'circle-check' };
@@ -52,7 +52,7 @@ function hero(now, before, even, period, go) {
   const [word, kind, sign] = WORDS[verdict];
   const amount = verdict === 'so_far' || verdict === 'loading' ? money(totals.profit) : money(Math.abs(totals.profit));
   const change = before.now.profit - before.totals.profit;
-  const comparable = !before.running && ['win', 'loss', 'even'].includes(verdict) && ['win', 'loss', 'even'].includes(before.verdict);
+  const comparable = !before.running && now.complete && before.complete;
   const per = totals.sales ? shown(totals.profit) / shown(totals.sales) * 100 : null;
   const missing = missingParts(gaps, go);
   return h('section', { class: `hero ${kind}` },
@@ -84,6 +84,7 @@ function missingParts(gaps, go) {
     gaps.costs.length ? link(`تكلفة ${counted(gaps.costs.length, 'منتج واحد', 'منتجين', 'منتجات', 'منتج')}`, 'products', { filter: 'missing' }) : null,
     gaps.fees ? link('عمولة الدفع', 'settings', { section: 'fees' }) : null,
     gaps.ads_missing ? link('صرف الإعلانات', 'settings', { section: 'tiktok' }) : null,
+    ...gaps.ads_before.map((item) => link(`إعلانات ${item.name} قبل ${dayText(item.from)}`, 'settings', { section: item.platform })),
     ...gaps.ads_behind.map((item) => link(`إعلانات ${item.name} بعد ${dayText(item.until)}`, 'settings', { section: item.platform })),
     gaps.rates.length ? link('سعر الصرف', 'settings', { section: 'fx' }) : null,
     gaps.expenses ? link('المصروفات الشهرية', 'expenses') : null,
@@ -183,7 +184,7 @@ function monthsBlock(months, go) {
   const now = app.state.today.slice(0, 7);
   return h('section', { class: 'block' }, h('div', { class: 'block-head' }, h('h2', null, 'شهر بشهر'), button('التقارير', { kind: 'ghost', small: true, onClick: () => go('reports') })),
     table([
-      { key: 'month', label: 'الشهر', cell: (row) => [monthText(row.month), row.month === now ? h('small', { class: 'soft' }, ' لحد النهارده') : null] },
+      { key: 'month', label: 'الشهر', cell: (row) => [monthText(row.month), row.month === now ? h('small', { class: 'soft' }, ' لحد النهارده') : null, row.complete ? null : [' ', tag('ناقص بيانات', 'warn')]] },
       { key: 'orders', label: 'الطلبات', align: 'num', cell: (row) => count(row.orders) },
       { key: 'sales', label: 'المبيعات', align: 'num', cell: (row) => money(row.sales, { bare: true, places: 0 }) },
       { key: 'cost', label: 'التكلفة والعمولة', align: 'num', cell: (row) => money(row.cost + row.fees, { bare: true, places: 0 }) },

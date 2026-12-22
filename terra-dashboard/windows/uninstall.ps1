@@ -6,7 +6,7 @@ $Name = "لوحة تيرا ستور"
 $Root = Join-Path $env:LOCALAPPDATA "TerraDashboard"
 $Arabic = [Windows.Forms.MessageBoxOptions]::RightAlign -bor [Windows.Forms.MessageBoxOptions]::RtlReading
 
-$question = "تمسح أرقامك ومفاتيح الربط كمان؟`n`nنعم: يتمسح كل حاجة.`nلا: يتمسح البرنامج بس، وأرقامك تفضل لو ثبّته تاني."
+$question = "تمسح أرقامك ومفاتيح الربط كمان؟`n`nنعم (Yes): يتمسح كل حاجة.`nلا (No): يتمسح البرنامج بس، وأرقامك تفضل لو ثبّته تاني."
 $answer = [Windows.Forms.MessageBox]::Show($question, $Name, "YesNoCancel", "Question", "Button2", $Arabic)
 if ($answer -eq "Cancel") { exit }
 
@@ -17,7 +17,9 @@ Get-Process -Name python, pythonw -ErrorAction SilentlyContinue |
 Start-Sleep -Seconds 1
 
 foreach ($place in "Desktop", "Programs", "Startup") {
-    $shortcut = Join-Path ([Environment]::GetFolderPath($place)) "$Name.lnk"
+    $folder = [Environment]::GetFolderPath($place)
+    if (-not $folder) { continue }
+    $shortcut = Join-Path $folder "$Name.lnk"
     if (Test-Path -LiteralPath $shortcut) { Remove-Item -LiteralPath $shortcut -Force }
 }
 
