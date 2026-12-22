@@ -91,10 +91,13 @@ class ImporterTest(DashboardTest):
         self.assertEqual(db.value("SELECT spend FROM ad_daily WHERE campaign_id='77' AND day='2026-12-01'"), 1300)
 
     def test_numbers_excel_has_rounded_are_not_used(self):
-        self.assertEqual(importer._long_number("7512345678901234567"), "7512345678901234567")
-        self.assertEqual(importer._long_number("123-456-7890"), "1234567890")
+        self.assertEqual(importer._long_numbers(["7512345678901234567", "123-456-7890", ""]), ["7512345678901234567", "1234567890", ""])
         for rounded in ("7.51235E+18", "7512345678901230000", "1.8123456789012E+15", "1812345678901230"):
-            self.assertEqual(importer._long_number(rounded), "", rounded)
+            self.assertEqual(importer._long_numbers([rounded]), [""], rounded)
+        # A real number may end in a zero; its neighbours show that Excel did not write it.
+        self.assertEqual(importer._long_numbers(["1812345678901230", "1812345678901237"]), ["1812345678901230", "1812345678901237"])
+        self.assertEqual(importer._long_numbers(["1812345678901230", "1812345678901240"]), ["", ""])
+        self.assertEqual(importer._long_numbers(["7512345678901230000", "7512345678901234567"]), ["", "7512345678901234567"])
         # Kept without an account, so linking TikTok replaces it instead of adding to it.
         self.load("Campaign name,Campaign ID,Account ID,By Day,Cost,Currency\n"
                   "مبيعات,1.81235E+15,7.51235E+18,2026-12-01,900,EGP\n", platform="tiktok")

@@ -310,15 +310,21 @@ def _cell(row: list[str], mapping: dict, field: str) -> str:
     return row[column] if column is not None and 0 <= column < len(row) else ""
 
 
-def _long_number(text: str) -> str:
-    """An account or campaign number, or nothing when Excel has rounded it.
+def _long_numbers(texts: list[str]) -> list[str]:
+    """Account or campaign numbers, each empty when Excel has rounded it.
 
-    Excel keeps 15 digits and writes 7512345678901234567 back as 7.51235E+18.
-    A wrong number would count the same spend twice once the platform is linked.
+    Excel keeps 15 digits: 7512345678901234567 comes back as 7.51235E+18 or as
+    7512345678901230000. A wrong number would count the same spend twice once
+    the platform is linked. Some real numbers of 16 digits do end in a zero, so
+    those are only doubted when every long number of the column ends that way.
     """
-    digits = re.sub(r"\D", "", text)
-    rounded = re.search(r"\d[eE]\+?\d", text) or (len(digits) > 15 and not digits[15:].strip("0"))
-    return "" if rounded else digits
+    numbers = [re.sub(r"\D", "", text) for text in texts]
+    tails = [number[15:] for number in numbers]
+    excel = not any(tail.strip("0") for tail in tails)
+
+    def rounded(text: str, tail: str) -> bool:
+        return bool(re.search(r"\d[eE]\+?\d", text) or tail and not tail.strip("0") and (excel or len(tail) > 2))
+    return ["" if rounded(text, tail) else number for text, number, tail in zip(texts, numbers, tails)]
 
 
 def _platform_of(text: str) -> str:
@@ -341,7 +347,8 @@ def _commit_ads(rows: list[list[str]], mapping: dict, platform: str, currency: s
     campaigns: dict[tuple, dict] = {}
     accounts: dict[tuple, dict] = {}
     skipped = 0
-    for row, day in zip(rows, days):
+    numbers = [_long_numbers([_cell(row, mapping, field) for row in rows]) for field in ("account_id", "campaign_id")]
+    for row, day, account, campaign in zip(rows, days, *numbers):
         name = _cell(row, mapping, "campaign")
         spend = util.num(_cell(row, mapping, "spend"))
         if day is None or spend is None or not name:
@@ -353,8 +360,6 @@ def _commit_ads(rows: list[list[str]], mapping: dict, platform: str, currency: s
             raise FileProblem("اختار المنصة: تيك توك ولا جوجل.")
         if money not in CURRENCIES:
             raise FileProblem("اختار عملة المبالغ اللي في الملف.")
-        account = _long_number(_cell(row, mapping, "account_id"))
-        campaign = _long_number(_cell(row, mapping, "campaign_id"))
         same = known.get((where, util.clean_name(name)))
         if not campaign and same:
             account, campaign = account or same["account_id"], same["id"]
