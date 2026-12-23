@@ -18,6 +18,8 @@ class UpgradeTest(DashboardTest):
                     "INSERT INTO ad_accounts (platform, id, name, currency, status, enabled) VALUES (?, ?, ?, 'EGP', ?, ?)", [
                         ("tiktok", "71", "شغّال", "STATUS_ENABLE", 1), ("tiktok", "72", "مش معلّم", "STATUS_ENABLE", 0),
                         ("tiktok", "73", "من ملف", "", 1)])
+            db.set_setting("merchant_account", {"id": "555", "name": "متجري"})
+            db.set_setting("sync_minutes", 60)
             self.assertEqual(db.value("PRAGMA user_version"), 1)
             db.close()
 
@@ -30,6 +32,8 @@ class UpgradeTest(DashboardTest):
         # What the owner linked is still read, with nothing to choose again.
         self.assertEqual([row["id"] for row in profit.accounts_read("tiktok")], ["71"])
         self.assertEqual(db.value("SELECT count(*) FROM searches"), 0)
+        self.assertEqual((db.setting("merchant_account"), db.setting("sync_minutes")), (None, 60))
+        self.assertEqual(db.value("SELECT count(*) FROM sqlite_master WHERE name LIKE 'merchant%'"), 0)
 
     def test_an_upgrade_that_fails_leaves_the_file_as_it_was(self):
         self.first_version()

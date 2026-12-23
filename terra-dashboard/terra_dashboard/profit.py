@@ -10,7 +10,7 @@ even with gaps, but a profit with gaps is only "what is left so far".
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import timedelta
 
 from . import db, util
@@ -225,6 +225,16 @@ def _ad_ratios(entry: dict) -> dict:
 def accounts_read(service: str) -> list[dict]:
     """The ad accounts one sign-in keeps up to date: ticked, and open to it."""
     return db.rows("SELECT * FROM ad_accounts WHERE sign_in=? AND enabled=1 AND access='open'", service)
+
+
+def account_names() -> dict[tuple, str]:
+    """What to call each ad account. Two of one name are told apart by their number."""
+    found = db.rows("SELECT platform, id, name FROM ad_accounts")
+    same = Counter((item["platform"], item["name"]) for item in found)
+    return {
+        (item["platform"], item["id"]): item["name"] if item["name"] and same[(item["platform"], item["name"])] == 1
+        else f"{item['name'] or 'حساب'} ({item['id'][-4:]})" for item in found
+    }
 
 
 def ads_known(service: str, first: str, last: str) -> None:
@@ -463,17 +473,17 @@ def campaigns(start: str, end: str, book: Book | None = None, orders: list[dict]
     """Every campaign: what its platform says next to what the store received."""
     book = book or Book()
     orders = paid_orders(start, end, book) if orders is None else orders
-    rate = margin_rate(orders)
+    rate, names = margin_rate(orders), account_names()
     table: dict[tuple, dict] = {}
     for item in db.rows(
-        "SELECT c.*, a.name AS account_name, a.currency AS account_currency, a.enabled AS account_enabled "
+        "SELECT c.*, a.currency AS account_currency, a.enabled AS account_enabled "
         "FROM campaigns c LEFT JOIN ad_accounts a ON a.platform=c.platform AND a.id=c.account_id"
     ):
         if item["account_enabled"] == 0:
             continue
         table[(item["platform"], item["account_id"], item["id"])] = {
             "platform": item["platform"], "account_id": item["account_id"], "id": item["id"], "name": item["name"],
-            "account_name": item["account_name"] or "", "currency": item["account_currency"] or "",
+            "account_name": names.get((item["platform"], item["account_id"]), ""), "currency": item["account_currency"] or "",
             "state": item["state"], "delivery": item["delivery"], "kind": item["kind"], "budget": item["budget"],
             "budget_kind": item["budget_kind"], "budget_shared": item["budget_shared"], "smart": item["smart"],
             "spend_own": 0.0, **_empty_ads(),
@@ -482,7 +492,7 @@ def campaigns(start: str, end: str, book: Book | None = None, orders: list[dict]
         key = (item["platform"], item["account_id"], item["campaign_id"])
         entry = table.setdefault(key, {
             "platform": item["platform"], "account_id": item["account_id"], "id": item["campaign_id"],
-            "name": item["campaign_id"].removeprefix("name:"), "account_name": "", "currency": item["currency"],
+            "name": item["campaign_id"].removeprefix("name:"), "account_name": names.get(key[:2], ""), "currency": item["currency"],
             "state": "unknown", "delivery": "", "kind": "", "budget": None, "budget_kind": "", "budget_shared": 0,
             "smart": 0, "spend_own": 0.0, **_empty_ads(),
         })
@@ -673,6 +683,66 @@ def channels(start: str, end: str, book: Book | None = None, orders: list[dict] 
     for entry in result:
         entry["rate"] = util.ratio(entry["orders"] if from_store else entry["seen_purchases"], entry["sessions"])
     return {"channels": result, "coverage": coverage, "basis": "store" if from_store else "analytics"}
+
+
+# What keeps an ad from being shown while everything is switched on, by a word in TikTok's own state.
+HELD = (("DENY", "denied"), ("AUDIT", "review"), ("BALANCE", "balance"), ("EXCEED", "budget"), ("NOT_START", "waiting"), ("DONE", "done"))
+
+
+def _ad_state(item: dict) -> str:
+    """on, or what stops the ad: itself, its campaign, its group, or TikTok."""
+    if item["state"] != "on":
+        return item["state"]
+    for level in ("campaign", "group"):
+        if item[f"{level}_state"] in ("off", "removed"):
+            return level
+    # A campaign may have been switched on from here since this was read.
+    if not item["delivery"] or "DELIVERY_OK" in item["delivery"] or "DISABLE" in item["delivery"]:
+        return "on"
+    return next((state for word, state in HELD if word in item["delivery"]), "held")
+
+
+def single_ads(start: str, end: str, book: Book | None = None, orders: list[dict] | None = None) -> dict:
+    """Every single ad by its platform's own numbers: the store knows which
+    campaign an order came from, and not which of its ads."""
+    book = book or Book()
+    orders = paid_orders(start, end, book) if orders is None else orders
+    rate, affordable, names = margin_rate(orders), _affordable(orders), account_names()
+    left = {(item["platform"], item["id"]) for item in db.rows("SELECT platform, id FROM ad_accounts WHERE enabled=0")}
+    table: dict[tuple, dict] = {}
+    for item in db.rows(
+        "SELECT s.*, c.name AS campaign_name, c.state AS campaign_state, g.name AS group_name, g.state AS group_state FROM ads s "
+        "LEFT JOIN campaigns c ON c.platform=s.platform AND c.account_id=s.account_id AND c.id=s.campaign_id "
+        "LEFT JOIN ad_groups g ON g.platform=s.platform AND g.account_id=s.account_id AND g.id=s.group_id"
+    ):
+        table[(item["platform"], item["account_id"], item["id"])] = {
+            "platform": item["platform"], "account_id": item["account_id"], "id": item["id"], "name": item["name"],
+            "account_name": names.get((item["platform"], item["account_id"]), ""), "campaign_id": item["campaign_id"],
+            "campaign_name": item["campaign_name"] or "", "group_name": item["group_name"] or "", "state": _ad_state(item),
+            "plays": 0.0, "stayed": 0.0, "seconds": 0.0, **_empty_ads(),
+        }
+    for item in db.rows("SELECT * FROM ad_results WHERE day BETWEEN ? AND ?", start, end):
+        key = (item["platform"], item["account_id"], item["ad_id"])
+        entry = table.setdefault(key, {
+            "platform": item["platform"], "account_id": item["account_id"], "id": item["ad_id"], "name": "",
+            "account_name": names.get(key[:2], ""), "campaign_id": "", "campaign_name": "", "group_name": "", "state": "removed",
+            "plays": 0.0, "stayed": 0.0, "seconds": 0.0, **_empty_ads(),
+        })
+        _add_ads(entry, item, book.ad_sar(item["spend"], item["currency"], item["day"]), book)
+        for part in ("plays", "stayed", "seconds"):
+            entry[part] += item[part]
+    result = []
+    for key, entry in table.items():
+        if key[:2] in left:
+            continue
+        entry = {
+            **_ad_ratios(entry), "store": None,
+            "watched": util.ratio(entry["seconds"], entry["plays"]), "stay_rate": util.ratio(entry["stayed"], entry["plays"]),
+        }
+        entry["result"] = _campaign_result(entry, rate, "", affordable)
+        result.append(entry)
+    result.sort(key=lambda item: (-item["spend"], item["state"] != "on", item["name"]))
+    return {"ads": result, "margin_rate": rate}
 
 
 def campaign_days(platform: str, account_id: str, campaign_id: str, start: str, end: str) -> list[dict]:

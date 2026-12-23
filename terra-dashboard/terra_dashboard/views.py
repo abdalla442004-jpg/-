@@ -3,7 +3,6 @@ unless it sits next to its own currency."""
 
 from __future__ import annotations
 
-import json
 import re
 from collections import defaultdict
 from datetime import timedelta
@@ -182,6 +181,19 @@ def ads(query: dict) -> dict:
     }
 
 
+def single(query: dict) -> dict:
+    """Every TikTok ad on its own."""
+    start, end = period(query)
+    book = profit.Book()
+    found = profit.single_ads(start, end, book)
+    return {
+        **found,
+        "linked": tiktok_auth.connected() and bool(profit.accounts_read("tiktok")),
+        "problem": db.setting("single_ads_problem"),
+        "no_rate": sorted(book.rates.missing),
+    }
+
+
 def campaign(query: dict) -> dict:
     start, end = period(query)
     key = (query.get("platform", ""), query.get("account", ""), query.get("id", ""))
@@ -308,54 +320,6 @@ def search(query: dict) -> dict:
     }
 
 
-REASONS = {
-    "image_link_broken": "رابط الصورة مش شغّال", "image_link_missing": "مفيش صورة", "missing_image": "مفيش صورة",
-    "image_too_small": "الصورة صغيرة", "image_link_internal_error": "جوجل مقدرش يحمّل الصورة",
-    "promotional_overlay": "على الصورة كتابة أو عرض", "image_single_color": "الصورة لون واحد",
-    "price_mismatch": "السعر في ميرشنت غير سعر الموقع", "price_updated": "جوجل عدّل السعر من الموقع",
-    "missing_price": "مفيش سعر", "availability_mismatch": "التوفر في ميرشنت غير الموقع",
-    "availability_updated": "جوجل عدّل التوفر من الموقع", "landing_page_error": "صفحة المنتج مش بتفتح",
-    "landing_page_crawling_error": "جوجل مقدرش يفتح صفحة المنتج", "desktop_landing_page_error": "الصفحة مش بتفتح على الكمبيوتر",
-    "mobile_landing_page_error": "الصفحة مش بتفتح على الموبايل", "page_not_crawled": "جوجل لسه مزارش الصفحة",
-    "missing_gtin": "رقم المنتج العالمي ناقص", "identifier_exists": "بيانات تعريف المنتج ناقصة",
-    "missing_shipping": "الشحن ناقص", "missing_tax": "الضريبة ناقصة", "pending_review": "لسه بيتراجع",
-    "pending_initial_policy_review": "لسه بيتراجع", "personalized_advertising_policy": "سياسة الإعلانات المخصصة",
-    "description_missing": "الوصف ناقص", "missing_description": "الوصف ناقص", "title_too_long": "الاسم طويل",
-    "digital_books_policy": "سياسة المنتجات الرقمية", "copyrighted_content_policy": "سياسة حقوق الملكية",
-    "trademark_policy": "سياسة العلامات التجارية", "unsupported_shopping_content": "نوع منتج مش مدعوم",
-}
-
-
-def merchant(query: dict) -> dict:
-    start, end = period(query)
-    items = db.rows(
-        "SELECT p.*, coalesce(d.clicks, 0) AS clicks, coalesce(d.impressions, 0) AS impressions FROM merchant_products p "
-        "LEFT JOIN (SELECT offer_id, sum(clicks) AS clicks, sum(impressions) AS impressions FROM merchant_daily "
-        "WHERE day BETWEEN ? AND ? GROUP BY offer_id) d ON d.offer_id=p.offer_id ORDER BY clicks DESC, title", start, end)
-    counts: dict[str, int] = defaultdict(int)
-    reasons: dict[str, dict] = {}
-    for item in items:
-        item["issues"] = json.loads(item["issues"])
-        counts[item["status"]] += 1
-        for issue in item["issues"]:
-            issue["text"] = REASONS.get(issue["code"], issue["code"].replace("_", " "))
-        for issue in {found["code"]: found for found in item["issues"]}.values():
-            entry = reasons.setdefault(issue["code"], {"code": issue["code"], "text": issue["text"], "products": 0,
-                                                      "severity": issue["severity"]})
-            entry["products"] += 1
-            if issue["severity"] == "DISAPPROVED":
-                entry["severity"] = "DISAPPROVED"
-    seen = {item["day"]: item for item in db.rows(
-        "SELECT day, sum(clicks) AS clicks, sum(impressions) AS impressions FROM merchant_daily "
-        "WHERE day BETWEEN ? AND ? GROUP BY day", start, end)}
-    return {
-        "ready": bool(db.setting("merchant_account")), "products": items, "counts": counts,
-        "reasons": sorted(reasons.values(), key=lambda entry: -entry["products"]),
-        "issues": db.rows("SELECT * FROM merchant_issues ORDER BY id"),
-        "days": [seen.get(day, {"day": day, "clicks": 0, "impressions": 0}) for day in util.day_list(start, end)],
-    }
-
-
 # ------------------------------------------------------------ statement
 
 
@@ -417,7 +381,7 @@ def _google_page() -> dict:
     """Google's services with the email and the choice of each. The ads show every
     email that is linked, and where one more would go."""
     app, more = google_auth.client(), google_auth.another()
-    chosen = {"analytics": "ga_property", "search": "search_site", "merchant": "merchant_account"}
+    chosen = {"analytics": "ga_property", "search": "search_site"}
     return {
         "client": {"project": app["project"]} if app else None, "site": store.SITE,
         "services": {

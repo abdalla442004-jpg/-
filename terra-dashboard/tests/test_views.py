@@ -102,12 +102,11 @@ class NotesTest(DashboardTest):
         ended = {"message": "دخول جوجل انتهى.", "code": "reconnect"}
         problems = {"google": {"name": "جوجل ادز", **ended}, "analytics": {"name": "أنلتكس", **ended},
                     "search": {"name": "سيرش كونسول", "message": "إيميل تاني", "code": "email"},
-                    "merchant": {"name": "ميرشنت", "message": "مشكلة تانية", "code": ""}, "tiktok": {"name": "تيك توك", **ended}}
+                    "tiktok": {"name": "تيك توك", **ended}}
         with mock.patch.object(views, "problems", return_value=problems):
             notes = [item for item in views.overview({"from": ago(2), "to": ago(0)})["notes"] if item["key"].startswith("sync:")]
         self.assertEqual([(item["title"], item["section"], item["label"]) for item in notes], [
             ("جوجل ادز وأنلتكس: التحديث واقف", "google", "سجّل دخول"), ("سيرش كونسول: التحديث واقف", "search", "افتح الربط"),
-            ("ميرشنت: التحديث واقف", "merchant", "افتح الربط"),
             ("تيك توك: التحديث واقف", "tiktok", "سجّل دخول")])
 
     def test_a_small_loss_is_not_news(self):

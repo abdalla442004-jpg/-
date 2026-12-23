@@ -31,18 +31,16 @@ SCOPES = {
     **dict.fromkeys(ADS, "https://www.googleapis.com/auth/adwords"),
     "analytics": "https://www.googleapis.com/auth/analytics.readonly",
     "search": "https://www.googleapis.com/auth/webmasters.readonly",
-    "merchant": "https://www.googleapis.com/auth/content",
 }
 NAMES = {
     "google": "جوجل ادز", **{service: f"جوجل ادز {service[-1]}" for service in ADS[1:]},
-    "analytics": "أنلتكس", "search": "سيرش كونسول", "merchant": "ميرشنت",
+    "analytics": "أنلتكس", "search": "سيرش كونسول",
 }
 APIS = {
     "googleads.googleapis.com": "Google Ads API",
     "analyticsdata.googleapis.com": "Google Analytics Data API",
     "analyticsadmin.googleapis.com": "Google Analytics Admin API",
     "searchconsole.googleapis.com": "Google Search Console API",
-    "merchantapi.googleapis.com": "Merchant API",
 }
 RECONNECT = "دخول جوجل انتهى. سجّل دخول تاني، وأرقامك القديمة موجودة."
 _tokens: dict[str, tuple[str, float]] = {}
@@ -217,6 +215,14 @@ def disconnect(service: str) -> None:
     _let_go(held)
 
 
+def drop_merchant() -> None:
+    """Merchant Center is no longer read here, so a sign-in it had is ended."""
+    held = vault.get("merchant")
+    if held:
+        vault.drop("merchant")
+        _let_go(held)
+
+
 def _let_go(held: dict | None) -> None:
     """Tells Google that a sign-in is over. Google then closes everything the same
     person opened for this project, so nothing is said while another service here
@@ -263,8 +269,6 @@ def explain(service: str, url: str, status: int, content) -> ApiError:
     detail = f"{words} [{', '.join(dict.fromkeys(codes))}]" if codes else words
     if "SERVICE_DISABLED" in text or "has not been used in project" in words:
         code, message = "disabled", f"خدمة {api} مش متفعّلة في مشروع جوجل بتاعك. فعّلها من «خطوات التجهيز» واستنى دقيقتين."
-    elif "not registered with the merchant account" in words or "GCP_NOT_REGISTERED" in text:
-        code, message = "unregistered", "ميرشنت محتاج تسجيل مشروعك مرة واحدة. اضغط «سجّل المشروع» في ربط ميرشنت."
     elif "ACCESS_TOKEN_SCOPE_INSUFFICIENT" in text or "insufficient authentication scopes" in words:
         code, message = "scope", f"الموافقة على {name} ناقصة. سجّل دخول تاني ووافق على كل الصلاحيات."
     elif status == 401:

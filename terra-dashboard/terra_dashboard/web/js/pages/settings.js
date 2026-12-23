@@ -3,12 +3,12 @@ import { h, icon, get, post, app, kept, keep, dayText, agoText, digits, percentT
 import { button, busy, tag, notice, field, input, amountInput, select, toast, confirmBox, dialog, table, PLATFORM } from '../ui.js';
 import { importDialog } from '../import.js';
 
-const APIS = ['googleads', 'analyticsdata', 'analyticsadmin', 'searchconsole', 'merchantapi'].map((name) => `${name}.googleapis.com`).join(',');
+const APIS = ['googleads', 'analyticsdata', 'analyticsadmin', 'searchconsole'].map((name) => `${name}.googleapis.com`).join(',');
 // Google's services: what each one is for, and what is chosen in it. Each has a
 // sign-in of its own, because each may belong to another email.
 const GOOGLE = {
   google: ['الحملات والصرف والتحكم', 'حساب الإعلانات'], analytics: ['كل طلب جه من أنهي حملة', 'الموقع'],
-  search: ['الناس بتكتب إيه في جوجل وبتلاقي المتجر', 'الموقع'], merchant: ['المنتجات الظاهرة والمرفوضة في تسوّق جوجل', 'الحساب'],
+  search: ['الناس بتكتب إيه في جوجل وبتلاقي المتجر', 'الموقع'],
 };
 const kind = (key) => key.replace(/\d$/, '');  // the ads can have several sign-ins: google, google2…
 const link = (href, label, kind = '') => h('a', { class: `btn ${kind}`, href, target: '_blank', rel: 'noopener noreferrer' }, h('span', null, label), icon('external-link', 15));
@@ -76,7 +76,6 @@ function wayOut(data, key, source, again) {
   if (kind(key) in GOOGLE && OTHER.includes(reason)) return login(data, key, 'ادخل بإيميل تاني', { small: true }, true);
   const retry = button('جرّب تاني', { small: true, onClick: (event) => busy(event.currentTarget, () => (source.ready ? post('sync', { sources: [key] }).then(again) : settle(key, again))) });
   if (kind(key) in GOOGLE && step) return [button('افتح الخطوة', { small: true, onClick: () => googleGuide(data, step) }), reason === 'client' ? null : retry];
-  if (reason === 'unregistered') return button('سجّل المشروع', { small: true, onClick: () => registerProject(data.google.services.merchant.email, again) });
   return retry;
 }
 
@@ -202,7 +201,7 @@ const GUIDE = [
     [['projectcreate', 'افتح صفحة المشروع']]],
   ['فعّل الخدمات', ['اختار المشروع اللي عملته، واضغط ', code('Next'), ' وبعدها ', code('Enable'), '. لو فيه خدمة متفعّلة قبل كده مش هيحصل لها حاجة.'],
     [[`flows/enableapi?apiid=${APIS}`, 'افتح صفحة التفعيل']]],
-  ['الإيميلات المسموح لها', ['في الصفحة الأولى، لو لقيت ', code('Get started'), ' اضغطها، واكتب اسم وإيميلك، واختار ', code('External'), '. وفي التانية، تحت ', code('Test users'), '، اضغط ', code('Add users'), ' واكتب كل إيميل هتسجّل بيه دخول: إيميلات الإعلانات، وإيميل أنلتكس، وإيميل سيرش كونسول، وإيميل ميرشنت.'],
+  ['الإيميلات المسموح لها', ['في الصفحة الأولى، لو لقيت ', code('Get started'), ' اضغطها، واكتب اسم وإيميلك، واختار ', code('External'), '. وفي التانية، تحت ', code('Test users'), '، اضغط ', code('Add users'), ' واكتب كل إيميل هتسجّل بيه دخول: إيميلات الإعلانات، وإيميل أنلتكس، وإيميل سيرش كونسول.'],
     [['auth/overview', 'الصفحة الأولى'], ['auth/audience', 'الصفحة التانية']]],
   ['تصريح الإعلانات', ['لو المستوى المكتوب ', code('Explorer'), ' يبقى تمام، عدّي الخطوة دي. حده 2,880 عملية في اليوم، واللوحة بتستخدم حوالي 200 لكل حساب إعلانات. ولو لسه مفيش مستوى: اضغط ', code('Manage'), '، وفي Overview افتح ', code('Upgrade access level'), ' واضغط ', code('Apply for access'), '.'],
     [['apis/library/googleads.googleapis.com', 'افتح Google Ads API']]],
@@ -279,7 +278,7 @@ function googleGuide(data, at) {
 
 // ------------------------------------------------------------ choosing accounts
 
-const TITLES = { analytics: 'اختار موقع المتجر في أنلتكس', search: 'اختار موقع المتجر في سيرش كونسول', merchant: 'اختار حساب ميرشنت' };
+const TITLES = { analytics: 'اختار موقع المتجر في أنلتكس', search: 'اختار موقع المتجر في سيرش كونسول' };
 
 async function pickOne(name, again) {
   const { options, chosen } = await get('google/options', { service: name });
@@ -314,21 +313,6 @@ async function pickAccounts(where, again) {
     options.some((item) => item.closed) ? [h('h3', null, 'مش مفتوحة بالدخول ده'), h('p', { class: 'soft' }, 'أرقامها القديمة محفوظة هنا ومش هتتحدّث. لو حساب منهم مش بتاع المتجر، شيل العلامة وصرفه مش هيتحسب.'), list(true)] : null,
     h('div', { class: 'dialog-actions' }, button('احفظ', { kind: 'primary', type: 'submit' }))), { onClose: closed });
   });
-}
-
-function registerProject(known, again) {
-  const email = input({ type: 'email', dir: 'ltr', placeholder: 'name@gmail.com', value: known });
-  const box = dialog('سجّل المشروع في ميرشنت', h('form', { class: 'form', onSubmit: (event) => {
-    event.preventDefault();
-    busy(event.submitter, async () => {
-      await post('merchant/register', { email: email.value });
-      box.close();
-      toast('المشروع اتسجّل. ممكن ياخد 5 دقايق لحد ما الأرقام تظهر.');
-      again();
-    });
-  } }, h('p', null, 'جوجل بيطلب تسجيل مشروعك مرة واحدة. اكتب الإيميل اللي بتفتح بيه ميرشنت، وجوجل هيبعت عليه أي تنبيه يخص الربط.'),
-  field('إيميل ميرشنت', email), h('div', { class: 'dialog-actions' }, button('سجّل المشروع', { kind: 'primary', type: 'submit' }))));
-  email.focus();
 }
 
 // ------------------------------------------------------------ store

@@ -13,7 +13,7 @@ import time
 from functools import partial
 
 from . import __version__, db, util, vault
-from .connectors import fx, ga4, google_ads, google_auth, merchant, search_console, store, tiktok, tiktok_auth
+from .connectors import fx, ga4, google_ads, google_auth, search_console, store, tiktok, tiktok_auth
 from .net import ApiError
 from .profit import AD_SERVICES, accounts_read
 
@@ -40,7 +40,6 @@ SOURCES = {
        for service in google_auth.ADS},
     "analytics": _google("analytics", ga4.sync, lambda: db.setting("ga_property")),
     "search": _google("search", search_console.sync, lambda: db.setting("search_site")),
-    "merchant": _google("merchant", merchant.sync, lambda: db.setting("merchant_account")),
     "fx": ("سعر الصرف", fx.sync, _rate_is_read),
 }
 
@@ -184,7 +183,7 @@ def problem_report() -> str:
         f"time {util.now_iso()} | keys encrypted by Windows: { {True: 'yes', False: 'no', None: 'none saved'}[vault.protected()] }", "",
     ]
     for table in ("orders", "products", "product_costs", "ad_daily", "campaigns", "visits", "order_sources", "searches",
-                  "merchant_products"):
+                  "ads", "ad_results"):
         lines.append(f"{table}: {db.value(f'SELECT count(*) FROM {table}', default=0)} rows")
     lines.append(f"google ads version: {db.setting('gads_version', google_ads.FIRST_VERSION)}")
     lines.append("")

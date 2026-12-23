@@ -262,6 +262,45 @@ CREATE TABLE searches (
 ALTER TABLE ad_accounts ADD COLUMN sign_in TEXT NOT NULL DEFAULT '';
 UPDATE ad_accounts SET sign_in=platform WHERE access<>'';
 UPDATE settings SET key='gads_goals:google' WHERE key='gads_goals';
+""", """
+-- Every single ad, and what it did day by day. TikTok only, for now.
+CREATE TABLE ads (
+  platform TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  campaign_id TEXT NOT NULL DEFAULT '',
+  group_id TEXT NOT NULL DEFAULT '',
+  name TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'unknown',
+  delivery TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (platform, account_id, id)
+) WITHOUT ROWID;
+
+CREATE TABLE ad_results (
+  platform TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  ad_id TEXT NOT NULL,
+  day TEXT NOT NULL,
+  currency TEXT NOT NULL,
+  spend REAL NOT NULL DEFAULT 0,
+  impressions REAL NOT NULL DEFAULT 0,
+  clicks REAL NOT NULL DEFAULT 0,
+  purchases REAL NOT NULL DEFAULT 0,
+  value REAL NOT NULL DEFAULT 0,
+  plays REAL NOT NULL DEFAULT 0,
+  stayed REAL NOT NULL DEFAULT 0,
+  seconds REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY (platform, account_id, ad_id, day)
+) WITHOUT ROWID;
+CREATE INDEX ad_results_by_day ON ad_results (day);
+
+-- Merchant Center left the dashboard. None of it counted in the profit.
+DROP TABLE merchant_products;
+DROP TABLE merchant_daily;
+DROP TABLE merchant_issues;
+DELETE FROM settings WHERE key IN ('merchant_account', 'merchant_history', 'problem:merchant');
+DELETE FROM sync_log WHERE source='merchant';
 """)
 
 

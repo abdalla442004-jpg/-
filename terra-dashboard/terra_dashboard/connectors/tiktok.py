@@ -1,8 +1,9 @@
-"""TikTok Ads: campaigns, ad groups and daily results, and the changes the owner
-can make from here (on/off and budget). Nothing here can delete anything."""
+"""TikTok Ads: campaigns, ad groups, single ads and daily results, and the changes
+the owner can make from here (on/off and budget). Nothing here can delete anything."""
 
 from __future__ import annotations
 
+import logging
 import time
 from datetime import timedelta
 
@@ -12,9 +13,11 @@ from ..profit import accounts_read, ads_known
 from . import tiktok_auth
 from .google_ads import save_daily
 
+log = logging.getLogger("terra.tiktok")
 PLATFORM = "tiktok"
 HISTORY_DAYS, REFRESH_DAYS, WINDOW = 400, 30, 30
 PAGE = 150  # replies of this many rows were seen to arrive whole
+AD_PAGE = 100  # and the rows of single ads are longer
 BUSY = {40100, 40016, 50000, 50002, 51010}
 STATES = {"ENABLE": "on", "DISABLE": "off"}
 CAMPAIGN_FIELDS = [
@@ -26,10 +29,13 @@ GROUP_FIELDS = [
     "adgroup_id", "adgroup_name", "campaign_id", "operation_status", "secondary_status", "budget", "budget_mode",
     "scheduled_budget",
 ]
+AD_FIELDS = ["ad_id", "ad_name", "adgroup_id", "campaign_id", "operation_status", "secondary_status"]
 METRICS = ["spend", "impressions", "clicks", "complete_payment", "total_complete_payment_rate", "currency"]
+AD_METRICS = [*METRICS, "video_play_actions", "average_video_play", "video_watched_6s"]
 # Without this a deleted campaign disappears from the report, and what it spent
 # would vanish from the profit.
 WITH_DELETED = [{"field_name": "campaign_status", "filter_type": "IN", "filter_value": '["STATUS_ALL"]'}]
+ADS_WITH_DELETED = [{**WITH_DELETED[0], "field_name": "ad_status"}]
 
 
 def _call(tool: str, values: dict, retries: int = 3) -> dict:
@@ -71,10 +77,10 @@ def accounts() -> list[dict]:
 # ------------------------------------------------------------ reading
 
 
-def _pages(tool: str, values: dict) -> list[dict]:
+def _pages(tool: str, values: dict, size: int = PAGE) -> list[dict]:
     found, page = [], 1
     while True:
-        data = _call(tool, {**values, "page": page, "page_size": PAGE})
+        data = _call(tool, {**values, "page": page, "page_size": size})
         found += data.get("list", [])
         about = data.get("page_info") or {}
         if page >= int(about.get("total_page") or 1):
@@ -127,6 +133,30 @@ def read_day(raw: dict, account: dict) -> dict:
     }
 
 
+def read_ad(raw: dict, account: str) -> dict:
+    status = raw.get("secondary_status", "")
+    return {
+        "platform": PLATFORM, "account_id": account, "id": str(raw["ad_id"]), "campaign_id": str(raw.get("campaign_id", "")),
+        "group_id": str(raw.get("adgroup_id", "")), "name": raw.get("ad_name", ""),
+        "state": "removed" if "DELETE" in status else STATES.get(raw.get("operation_status"), "unknown"),
+        "delivery": status, "updated_at": util.now_iso(),
+    }
+
+
+def read_ad_day(raw: dict, account: dict) -> dict:
+    metrics, dimensions = raw["metrics"], raw["dimensions"]
+    plays = util.num(metrics.get("video_play_actions"), 0)
+    return {
+        "platform": PLATFORM, "account_id": account["id"], "ad_id": str(dimensions["ad_id"]),
+        "day": dimensions["stat_time_day"][:10], "currency": metrics.get("currency") or account["currency"],
+        "spend": util.num(metrics.get("spend"), 0), "impressions": util.num(metrics.get("impressions"), 0),
+        "clicks": util.num(metrics.get("clicks"), 0), "purchases": util.num(metrics.get("complete_payment"), 0),
+        "value": util.num(metrics.get("total_complete_payment_rate"), 0), "plays": plays,
+        "stayed": util.num(metrics.get("video_watched_6s"), 0),  # those who watched six seconds
+        "seconds": plays * util.num(metrics.get("average_video_play"), 0),
+    }
+
+
 def sync(progress=lambda text, share=None: None) -> str:
     chosen = accounts_read(PLATFORM)
     if not chosen:
@@ -160,7 +190,50 @@ def sync(progress=lambda text, share=None: None) -> str:
         since = min(since, windows[-1][0])
         total += len(campaigns)
     ads_known(PLATFORM, since, end.isoformat())
+    _sync_single(chosen, end, progress)
     return util.campaigns(total)
+
+
+def _sync_single(chosen: list[dict], end, progress) -> None:
+    """Every ad on its own, for its page alone. The profit was worked out from the
+    campaigns before this, so whatever goes wrong here is said on that page only."""
+    problem = None
+    for account in chosen:
+        try:
+            _read_single(account, end, progress)
+        except ApiError as error:
+            log.warning("single ads: %s (%s)", error.message, error.detail)
+            problem = error.message
+        except Exception:
+            log.exception("single ads failed")
+            problem = "حصلت مشكلة غير متوقعة. ابعت تقرير المشكلة من الإعدادات."
+    db.set_setting("single_ads_problem", problem)
+
+
+def _read_single(account: dict, end, progress) -> None:
+    advertiser, key = {"advertiser_id": account["id"]}, f"tiktok_ads_history:{account['id']}"
+    progress(f"بنقرا إعلانات {account['name']}")
+    ads = [read_ad(raw, account["id"]) for raw in _pages("ad_get", {
+        **advertiser, "fields": AD_FIELDS, "filtering": {"primary_status": "STATUS_ALL"},
+    }, AD_PAGE)]
+    with db.writing() as connection:  # one that is no longer listed keeps its name and its numbers
+        connection.execute("UPDATE ads SET state='removed' WHERE platform=? AND account_id=?", (PLATFORM, account["id"]))
+        db.upsert(connection, "ads", ("platform", "account_id", "id"), ads)
+    passed = db.days_since_read(key, account["id"])
+    days = HISTORY_DAYS if passed is None else REFRESH_DAYS - 1 + passed
+    windows = list(util.chunks(end - timedelta(days=days), end, WINDOW))
+    for index, (start, last) in enumerate(windows):
+        progress(f"بنقرا أرقام كل إعلان في {account['name']}", index / len(windows))
+        daily = [read_ad_day(raw, account) for raw in _pages("report_integrated_get", {
+            **advertiser, "report_type": "BASIC", "data_level": "AUCTION_AD", "dimensions": ["ad_id", "stat_time_day"],
+            "metrics": AD_METRICS, "filtering": ADS_WITH_DELETED, "start_date": start, "end_date": last,
+        }, AD_PAGE)]
+        with db.writing() as connection:
+            connection.execute("DELETE FROM ad_results WHERE platform=? AND account_id=? AND day BETWEEN ? AND ?",
+                               (PLATFORM, account["id"], start, last))
+            db.upsert(connection, "ad_results", ("platform", "account_id", "ad_id", "day"),
+                      [row for row in daily if row["spend"] or row["impressions"] or row["purchases"]])
+    db.was_read(key, account["id"], end)
 
 
 # ------------------------------------------------------------ changes

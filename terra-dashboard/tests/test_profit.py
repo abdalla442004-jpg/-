@@ -213,6 +213,49 @@ class FeesTest(DashboardTest):
         self.assertEqual(fees.of("customer_wallet", 100), 0)
 
 
+class SingleAdsTest(DashboardTest):
+    def ad(self, ad_id, spend, *, account="acc", purchases=0, value=0, state="on", delivery="AD_STATUS_DELIVERY_OK"):
+        with db.writing() as connection:
+            db.upsert(connection, "ads", ("platform", "account_id", "id"), [{
+                "platform": "tiktok", "account_id": account, "id": ad_id, "campaign_id": "1", "name": f"إعلان {ad_id}",
+                "state": state, "delivery": delivery}])
+            db.upsert(connection, "ad_results", ("platform", "account_id", "ad_id", "day"), [{
+                "platform": "tiktok", "account_id": account, "ad_id": ad_id, "day": "2026-11-03", "currency": "SAR", "spend": spend,
+                "purchases": purchases, "value": value, "plays": 100, "stayed": 25, "seconds": 400}])
+
+    def found(self):
+        return {ad["id"]: ad for ad in profit.single_ads("2026-11-01", "2026-11-30")["ads"]}
+
+    def test_each_ad_wins_or_loses_on_its_own(self):
+        db.set_setting("fees", {"default": {"percent": 0, "fixed": 0, "vat": 0}, "methods": {}})
+        self.product(1, "منتج", 100)
+        self.cost(1, 60)  # so 40 of every 100 is left
+        self.order(1, "2026-11-03", 100, [(1, 1, 100)])
+        self.campaign("tiktok", "1", "حملة", currency="SAR")
+        self.ad("11", 100, purchases=5, value=500)
+        self.ad("12", 100, purchases=1, value=100)
+        self.ad("13", 200)
+        self.ad("14", 10, delivery="AD_STATUS_AUDIT_DENY")
+        ads = self.found()
+        self.assertEqual({key: (ad["result"]["state"], ad["result"]["amount"]) for key, ad in ads.items()},
+                         {"11": ("win", 100), "12": ("loss", -60), "13": ("waste", -200), "14": ("early", -10)})
+        self.assertEqual((ads["11"]["watched"], ads["11"]["stay_rate"], ads["11"]["state"], ads["14"]["state"]), (4, 0.25, "on", "denied"))
+
+    def test_the_account_of_each_ad(self):
+        """Two accounts of one name are told apart, and one that was left out is not shown."""
+        for account in ("70001111", "70002222", "70003333"):
+            self.campaign("tiktok", "1", "حملة", account=account, currency="SAR")
+        with db.writing() as connection:
+            connection.execute("UPDATE ad_accounts SET name='تيرا' WHERE id='70003333'")
+        for ad_id, account in (("1", "70001111"), ("2", "70002222"), ("3", "70003333")):
+            self.ad(ad_id, 10, account=account)
+        self.assertEqual({key: ad["account_name"] for key, ad in self.found().items()},
+                         {"1": "حساب (1111)", "2": "حساب (2222)", "3": "تيرا"})
+        with db.writing() as connection:
+            connection.execute("UPDATE ad_accounts SET enabled=0 WHERE id='70003333'")
+        self.assertEqual(sorted(self.found()), ["1", "2"])
+
+
 class CampaignTest(DashboardTest):
     def setUp(self):
         super().setUp()

@@ -13,7 +13,7 @@ from tests.base import DashboardTest
 from tests.fake_apis import GOOGLE_ACCOUNT, SITE, STORE_KEY, TIKTOK_ACCOUNT, FakeServices, World, agree
 from terra_dashboard import control, db, profit, sync, util, vault, views
 from terra_dashboard.connectors import (
-    fx, ga4, google_ads, google_auth, merchant, search_console, signin, store, tiktok, tiktok_auth,
+    fx, ga4, google_ads, google_auth, search_console, signin, store, tiktok, tiktok_auth,
 )
 from terra_dashboard.net import ApiError
 
@@ -29,7 +29,7 @@ def quiet(text, share=None):
 
 def connect_google(*services, other=False):
     google_auth.save_client(CLIENT)
-    for service in services or ("google", "analytics", "search", "merchant"):
+    for service in services or ("google", "analytics", "search"):
         google_auth.finish(**agree(google_auth.begin(service, HOME, other)))
 
 
@@ -163,7 +163,7 @@ class StoreTest(Connected):
 
 
 class GoogleTest(Connected):
-    READERS = {"google": google_ads.accounts, "analytics": ga4.properties, "search": search_console.sites, "merchant": merchant.accounts}
+    READERS = {"google": google_ads.accounts, "analytics": ga4.properties, "search": search_console.sites}
 
     def linked(self):
         """The services that can be read, tried one by one with new keys."""
@@ -181,7 +181,7 @@ class GoogleTest(Connected):
 
     def test_each_service_is_opened_by_its_own_email(self):
         connect_google()
-        self.assertEqual(self.linked(), ["google", "analytics", "search", "merchant"])
+        self.assertEqual(self.linked(), ["google", "analytics", "search"])
         for service in self.READERS:
             found = google_auth.about(service)
             self.assertEqual((found["connected"], found["email"]), (True, f"{service}@example.com"))
@@ -208,19 +208,19 @@ class GoogleTest(Connected):
         connect_google()
         held = vault.get("analytics")
         vault.put("analytics", {**held, "refresh_token": "ended"})
-        self.assertEqual(self.linked(), ["google", "search", "merchant"])
+        self.assertEqual(self.linked(), ["google", "search"])
         self.assertEqual(db.setting("problem:analytics")["code"], "reconnect")
         self.assertIn("سجّل دخول", db.setting("problem:analytics")["message"])
         self.assertIsNone(db.setting("problem:google"))
         connect_google("analytics")
         self.assertIsNone(db.setting("problem:analytics"))
-        self.assertEqual(self.linked(), ["google", "analytics", "search", "merchant"])
+        self.assertEqual(self.linked(), ["google", "analytics", "search"])
 
     def test_leaving_one_leaves_the_others(self):
         connect_google()
         google_auth.disconnect("analytics")
         self.assertEqual(self.told_google(), 1)
-        self.assertEqual(self.linked(), ["google", "search", "merchant"])
+        self.assertEqual(self.linked(), ["google", "search"])
         self.assertEqual(google_auth.about("analytics"), {"connected": False, "email": "", "until": None})
         self.world.fail["/google/revoke"] = (500, {})
         google_auth.disconnect("search")  # an answer from Google is not needed for the key to go
@@ -234,9 +234,9 @@ class GoogleTest(Connected):
         connect_google()
         google_auth.disconnect("analytics")
         # Google would have closed Search Console too, so it was told nothing.
-        self.assertEqual((self.told_google(), self.linked()), (0, ["google", "search", "merchant"]))
+        self.assertEqual((self.told_google(), self.linked()), (0, ["google", "search"]))
         google_auth.disconnect("search")
-        self.assertEqual((self.told_google(), self.linked()), (1, ["google", "merchant"]))
+        self.assertEqual((self.told_google(), self.linked()), (1, ["google"]))
 
     def test_another_email_takes_the_place_of_the_first(self):
         connect_google()
@@ -248,7 +248,7 @@ class GoogleTest(Connected):
         self.assertEqual(google_auth.about("analytics")["email"], "second@example.com")
         self.assertEqual([item["id"] for item in ga4.properties()], ["777"])
         self.assertEqual(self.told_google(), 1)
-        self.assertEqual(self.linked(), ["google", "analytics", "search", "merchant"])
+        self.assertEqual(self.linked(), ["google", "analytics", "search"])
 
     def test_an_answer_without_the_box_ticked_changes_nothing(self):
         self.world.ticked = False
@@ -299,13 +299,13 @@ class GoogleTest(Connected):
         self.assertFalse(any(map(google_auth.connected, google_auth.SCOPES)))
 
     def test_a_project_file_that_no_longer_works(self):
-        connect_google("merchant")
+        connect_google("search")
         google_auth._tokens.clear()
         self.world.fail["/google/token"] = (401, {"error": "deleted_client", "error_description": "The OAuth client was deleted."})
         with self.assertRaises(ApiError) as caught:
-            merchant.accounts()
+            search_console.sites()
         self.assertEqual(caught.exception.code, "client")
-        self.assertTrue(google_auth.connected("merchant"))
+        self.assertTrue(google_auth.connected("search"))
 
     def test_an_email_that_does_not_open_the_service(self):
         for service in ("google", "analytics"):
@@ -334,20 +334,15 @@ class GoogleTest(Connected):
 
     def test_nothing_of_the_property_before_stays(self):
         """Its orders could be taken for the store's own, because numbers repeat."""
-        connect_google("analytics", "merchant")
+        connect_google("analytics")
         long_ago = (util.today() - timedelta(days=900)).isoformat()
         with db.writing() as connection:
             connection.execute("INSERT INTO order_sources (transaction_id, day, source, medium, campaign, campaign_id, revenue) "
                                "VALUES ('77', ?, 'x', 'y', '', '', 1)", (long_ago,))
-            connection.execute("INSERT INTO merchant_daily (day, offer_id, title, clicks, impressions) VALUES (?, '1', '', 1, 1)",
-                               (long_ago,))
-        for key, account, service in (("ga_property", "333", ga4), ("merchant_account", "555", merchant)):
-            db.set_setting(key, {"id": account, "name": account})
-            service.sync(quiet)
+        db.set_setting("ga_property", {"id": "333", "name": "333"})
+        ga4.sync(quiet)
         self.assertGreater(db.value("SELECT count(*) FROM order_sources"), 100)
-        self.assertGreater(db.value("SELECT count(*) FROM merchant_daily"), 100)
-        self.assertEqual([db.value(f"SELECT count(*) FROM {table} WHERE day=?", long_ago) for table in ("order_sources", "merchant_daily")],
-                         [0, 0])
+        self.assertEqual(db.value("SELECT count(*) FROM order_sources WHERE day=?", long_ago), 0)
 
     def test_the_daily_limit_of_the_project(self):
         connect_google("google")
@@ -475,21 +470,6 @@ class GoogleTest(Connected):
         before = db.value("SELECT count(*) FROM visits")
         ga4.sync(quiet)
         self.assertEqual(db.value("SELECT count(*) FROM visits"), before)
-
-    def test_merchant(self):
-        connect_google()
-        self.assertEqual(merchant.accounts(), [{"id": "555", "name": "متجري"}])
-        db.set_setting("merchant_account", {"id": "555", "name": "متجري"})
-        self.world.fail["/merchant/reports"] = (401, {"error": {"code": 401, "status": "UNAUTHENTICATED",
-            "message": "GCP project with id x is not registered with the merchant account."}})
-        with self.assertRaises(ApiError) as caught:
-            merchant.sync(quiet)
-        self.assertEqual(caught.exception.code, "unregistered")
-        merchant.register("555", "owner@example.com")
-        merchant.sync(quiet)
-        self.assertEqual(db.value("SELECT count(*) FROM merchant_products"), len(self.world.products))
-        self.assertEqual(db.value("SELECT count(*) FROM merchant_issues"), 1)
-        self.assertGreater(db.value("SELECT sum(clicks) FROM merchant_daily"), 0)
 
 
 class SearchTest(Connected):
@@ -724,6 +704,40 @@ class TikTokTest(Connected):
         tiktok_auth.disconnect()  # an answer from TikTok is not needed for the keys to go
         self.assertFalse(tiktok_auth.connected())
         tiktok_auth.disconnect()
+
+
+class SingleAdsTest(Connected):
+    """Each TikTok ad on its own page, and whatever goes wrong with it stays there."""
+
+    def setUp(self):
+        super().setUp()
+        choose(connect_tiktok())
+        self.days_shown = {"from": (util.today() - timedelta(days=self.days)).isoformat(), "to": util.today().isoformat()}
+
+    def spent(self, table):
+        return db.value(f"SELECT sum(spend) FROM {table} WHERE platform='tiktok'")
+
+    def test_the_ads_add_up_to_their_campaigns(self):
+        tiktok.sync(quiet)
+        self.assertAlmostEqual(self.spent("ad_results"), self.spent("ad_daily"), places=1)
+        page = views.single(self.days_shown)
+        self.assertEqual((len(page["ads"]), page["linked"], page["problem"]), (len(self.world.singles), True, None))
+        for ad in page["ads"]:
+            self.assertEqual(ad["account_name"], "حساب الإعلانات")
+            self.assertEqual(ad["state"], "on" if self.world.state[ad["campaign_id"]] == "on" else "campaign")
+        before = self.spent("ad_results")
+        tiktok.sync(quiet)
+        self.assertAlmostEqual(self.spent("ad_results"), before, places=4)
+
+    def test_what_goes_wrong_is_said_on_its_page_only(self):
+        self.world.fail["/tiktok/tool/ad_get"] = {"code": 40002, "message": "No permission"}
+        with self.assertLogs("terra.tiktok", "WARNING"):
+            tiktok.sync(quiet)
+        self.assertGreater(self.spent("ad_daily"), 0)
+        self.assertIn("No permission", views.single(self.days_shown)["problem"])
+        self.world.fail.clear()
+        tiktok.sync(quiet)
+        self.assertIsNone(views.single(self.days_shown)["problem"])
 
 
 class RatesTest(Connected):
@@ -1071,9 +1085,9 @@ class LongPauseTest(Connected):
     """Weeks without a refresh, as when a sign-in ended and nobody was there to renew it."""
 
     days, per_day = 100, 4
-    SERVICES = (google_ads, tiktok, ga4, search_console, merchant)
+    SERVICES = (google_ads, tiktok, ga4, search_console)
     TABLES = {"ad_daily": "spend", "visits": "sessions", "visit_pages": "sessions", "searches": "impressions",
-              "merchant_daily": "impressions"}
+              "ad_results": "spend"}
 
     def setUp(self):
         super().setUp()
@@ -1081,7 +1095,6 @@ class LongPauseTest(Connected):
         choose(google_ads.accounts() + connect_tiktok())
         db.set_setting("ga_property", {"id": "333", "name": "الموقع"})
         db.set_setting("search_site", {"id": SITE, "name": "terra-stores.com"})
-        db.set_setting("merchant_account", {"id": "555", "name": "متجري"})
 
     def refresh(self, *services, ago=0):
         with mock.patch.object(util, "today", return_value=util.today() - timedelta(days=ago)):
@@ -1126,10 +1139,10 @@ class LongPauseTest(Connected):
         self.assertAlmostEqual(db.value("SELECT sum(spend) FROM ad_daily WHERE platform='tiktok'"), self.spent(), places=1)
 
     def test_a_clock_that_was_ahead(self):
-        self.refresh(tiktok, merchant, ago=-20)
+        self.refresh(tiktok, ago=-20)
         with db.writing() as connection:
             connection.execute("DELETE FROM ad_daily")
-        self.refresh(tiktok, merchant)
+        self.refresh(tiktok)
         self.assertAlmostEqual(db.value("SELECT sum(spend) FROM ad_daily WHERE platform='tiktok'"), self.spent(), places=1)
 
     def test_a_refresh_soon_after_reads_only_the_last_days(self):
@@ -1147,7 +1160,6 @@ class KeeperTest(Connected):
         choose(google_ads.accounts() + connect_tiktok())
         db.set_setting("ga_property", {"id": "333", "name": "الموقع"})
         db.set_setting("search_site", {"id": SITE, "name": "terra-stores.com"})
-        db.set_setting("merchant_account", {"id": "555", "name": "متجري"})
         keeper = sync.Keeper()
         linked = [source for source in sync.SOURCES if source not in google_auth.ADS[1:]]
         self.assertEqual(sorted(keeper.refresh()), sorted(linked))

@@ -17,7 +17,7 @@ from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from terra_dashboard import util
-from terra_dashboard.connectors import fx, ga4, google_ads, google_auth, merchant, search_console, store, tiktok_auth
+from terra_dashboard.connectors import fx, ga4, google_ads, google_auth, search_console, store, tiktok_auth
 
 STORE_KEY = "terra_live_test_0123456789abcdef"
 PRODUCTS = [
@@ -44,6 +44,8 @@ CAMPAIGNS = [
     ("google", "21000000001", "Search | SA | Brand", 160, 0.07, "SEARCH", True, 0),
     ("google", "21000000002", "Performance Max | SA", 120, 0.05, "PERFORMANCE_MAX", True, 0),
 ]
+SINGLES = ("فيديو السعر", "فيديو العميل بيجرّب", "كتالوج متحرك", "فيديو قديم")
+SPENT, SOLD = (0.5, 0.25, 0.19, 0.06), (0.7, 0.3, 0, 0)  # how a campaign's day is shared among its four ads
 TIKTOK_ACCOUNT, GOOGLE_ACCOUNT, MANAGER = "7580000000000000001", "1112223333", "9998887777"
 SITE = "sc-domain:terra-stores.com"
 SEARCHES = [
@@ -77,6 +79,11 @@ class World:
                 "budget": float(round(item[3] * 0.6 / 10) * 10),
             } for item in CAMPAIGNS if item[0] == "tiktok" for number in (int(item[1][-1]) * 10 + 1, int(item[1][-1]) * 10 + 2)
         }
+        # Two ads in each group. The first of a campaign sells most, and the last two never sell.
+        self.singles = {f"{group}{number}": {
+            "campaign": item["campaign"], "group": group, "name": f"{SINGLES[(int(group[-1]) - 1) * 2 + number - 1]} | {item['name']}",
+            "place": (int(group[-1]) - 1) * 2 + number - 1,
+        } for group, item in self.groups.items() for number in (1, 2)}
         self.calls = []
         self.fail = {}
         # Whom the owner picks on Google's page for each service, and what that person can open there. The ads
@@ -88,7 +95,6 @@ class World:
             "search": {"search@example.com": {
                 "https://old-shop.example/": "siteOwner", "https://terra-stores.com/": "siteOwner", SITE: "SITE_FULL_USER",
                 "https://not-mine.example/": "siteUnverifiedUser"}},
-            "merchant": {"merchant@example.com": {"555": "متجري"}},
         }
         self.google = {"codes": {}, "refresh": {}, "access": {}, "turn": 0}
         self.testing, self.ticked = True, True  # the project is unpublished, and the owner ticks what is asked
@@ -178,6 +184,20 @@ class World:
                 return ("tiktok", "cpc", name, key) if platform == "tiktok" else ("google", "cpc", name, key)
         return rng.choice([("(direct)", "(none)", "(direct)", "(not set)"), ("google", "organic", "(organic)", "(not set)"),
                            ("tiktok.com", "referral", "(referral)", "(not set)")])
+
+    def single_days(self):
+        """What each ad did each day: together, exactly what its campaign did."""
+        for (platform, campaign, day), item in self.ads.items():
+            mine = [(key, ad["place"]) for key, ad in self.singles.items() if ad["campaign"] == campaign]
+            first = round(item["purchases"] * SOLD[0])
+            sold = (first, item["purchases"] - first, 0, 0)
+            for key, place in mine if platform == "tiktok" else ():
+                share = SPENT[place]
+                yield key, day, {
+                    "spend": item["spend"] * share, "impressions": item["impressions"] * share, "clicks": item["clicks"] * share,
+                    "purchases": sold[place], "value": item["value"] * sold[place] / item["purchases"] if item["purchases"] else 0,
+                    "plays": item["impressions"] * share * 0.9, "stayed": item["impressions"] * share * 0.9 * (0.34, 0.27, 0.12, 0.08)[place],
+                    "watch": (6.4, 5.1, 2.3, 1.6)[place]}
 
     def paid(self, start, end):
         return [order for order in self.orders if order["status"] == "completed" and start <= util.riyadh_day(order["createdAt"]) <= end]
@@ -283,7 +303,7 @@ class FakeServices:
             (google_auth, "AUTH_URL", f"{self.base}/google/auth"), (google_auth, "TOKEN_URL", f"{self.base}/google/token"), (google_auth, "REVOKE_URL", f"{self.base}/google/revoke"),
             (google_ads, "BASE", f"{self.base}/ads"), (ga4, "DATA", f"{self.base}/ga"), (ga4, "ADMIN", f"{self.base}/gaadmin"),
             (search_console, "BASE", f"{self.base}/search"),
-            (merchant, "BASE", f"{self.base}/merchant"), (tiktok_auth, "SERVER", f"{self.base}/tiktok/mcp"),
+            (tiktok_auth, "SERVER", f"{self.base}/tiktok/mcp"),
             (fx, "LATEST", (f"{self.base}/fx/latest",)), (fx, "PAST", (f"{self.base}/fx/{{day}}",)), (fx, "OTHER", f"{self.base}/fx/none"),
         ):
             self.saved.append((module, name, getattr(module, name)))
@@ -493,36 +513,6 @@ class FakeServices:
         rows = rows[body["startRow"]:body["startRow"] + body["rowLimit"]]
         return 200, {"responseAggregationType": "byProperty", **({"rows": rows} if rows else {})}
 
-    def _merchant(self, method, path, query, body, headers):
-        mine = self._opens(headers, "merchant")
-        if mine is None:
-            return NO_KEY
-        if path == "accounts/v1/accounts":
-            return 200, {"accounts": [
-                {"name": f"accounts/{key}", "accountId": key, "accountName": name} for key, name in mine.items()]} if mine else {}
-        if path.split("/")[3] not in mine:
-            return _denied()
-        if path.endswith(":registerGcp"):
-            self.world.fail.pop("/merchant/reports", None)
-            return 200, {}
-        if path.endswith("/issues"):
-            return 200, {"accountIssues": [{"title": "سياسة الاسترجاع ناقصة", "severity": "ERROR", "detail": "أضف سياسة الاسترجاع.",
-                                            "documentationUri": "https://support.google.com/merchants/answer/1"}]}
-        if "product_performance_view" in body["query"]:
-            first, last = re.search(r"BETWEEN '([\d-]+)' AND '([\d-]+)'", body["query"]).groups()
-            return 200, {"results": [{"productPerformanceView": {
-                "date": dict(zip(("year", "month", "day"), map(int, day.split("-")))), "offerId": str(item["id"]), "title": item["name"],
-                "clicks": str(3 + index), "impressions": str(100 + 10 * index)}}
-                for day in util.day_list(first, last) for index, item in enumerate(self.world.products[:6])]}
-        states = ["ELIGIBLE"] * 7 + ["ELIGIBLE_LIMITED"] * 2 + ["PENDING"] + ["NOT_ELIGIBLE_OR_DISAPPROVED"] * 2
-        return 200, {"results": [{"productView": {
-            "id": f"online~ar~SA~{item['id']}", "offerId": str(item["id"]), "title": item["name"], "availability": "in stock",
-            "price": {"amountMicros": str(round(item["price"] * 1e6)), "currencyCode": "SAR"}, "aggregatedReportingContextStatus": state,
-            "itemIssues": [] if state == "ELIGIBLE" else [{
-                "type": {"code": "image_link_broken" if state != "PENDING" else "pending_review", "canonicalAttribute": "n:image_link"},
-                "severity": {"aggregatedSeverity": "DISAPPROVED" if state.startswith("NOT") else "DEMOTED"}, "resolution": "MERCHANT_ACTION"}],
-        }} for item, state in zip(self.world.products, states)]}
-
     def _fx(self, method, path, query, body, headers):
         if path == "none":
             return 404, {}
@@ -632,9 +622,23 @@ class FakeServices:
                 "operation_status": "ENABLE" if item["state"] == "on" else "DISABLE", "secondary_status": "ADGROUP_STATUS_DELIVERY_OK",
                 "budget_mode": "BUDGET_MODE_DYNAMIC_DAILY_BUDGET", "scheduled_budget": 0.0,
             } for key, item in world.groups.items() if not ids or item["campaign"] in ids])
+        if tool == "ad_get":
+            assert wanted == {"primary_status": "STATUS_ALL"}
+            return pages([{
+                "ad_id": key, "ad_name": ad["name"], "adgroup_id": ad["group"], "campaign_id": ad["campaign"], "operation_status": "ENABLE",
+                "secondary_status": "AD_STATUS_DELIVERY_OK" if world.state[ad["campaign"]] == "on" else "AD_STATUS_CAMPAIGN_DISABLE",
+            } for key, ad in world.singles.items()])
         if tool == "report_integrated_get":
             first, last = values["start_date"], values["end_date"]
             assert (util.to_date(last) - util.to_date(first)).days < 30 and wanted[0]["filter_value"] == '["STATUS_ALL"]'
+            if values["data_level"] == "AUCTION_AD":
+                assert wanted[0]["field_name"] == "ad_status" and values["dimensions"] == ["ad_id", "stat_time_day"]
+                return pages([{
+                    "dimensions": {"ad_id": key, "stat_time_day": f"{day} 00:00:00"}, "metrics": {
+                        "spend": f"{item['spend']:.4f}", "impressions": str(item["impressions"]), "clicks": str(item["clicks"]), "currency": "EGP",
+                        "complete_payment": str(item["purchases"]), "total_complete_payment_rate": f"{item['value']:.4f}",
+                        "video_play_actions": str(item["plays"]), "average_video_play": str(item["watch"]), "video_watched_6s": str(item["stayed"])},
+                } for key, day, item in world.single_days() if first <= day <= last])
             return pages([{
                 "dimensions": {"campaign_id": campaign, "stat_time_day": f"{day} 00:00:00"}, "metrics": {
                     "spend": f"{item['spend']:.2f}", "impressions": str(item["impressions"]), "clicks": str(item["clicks"]), "currency": "EGP",

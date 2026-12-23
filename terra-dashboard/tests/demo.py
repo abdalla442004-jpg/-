@@ -24,14 +24,13 @@ def connect_everything() -> None:
     store.connect(STORE_KEY)
     google_auth.save_client(json.dumps({"installed": {
         "client_id": "1-demo.apps.googleusercontent.com", "client_secret": "demo-secret", "project_id": "terra-demo"}}))
-    for service in ("google", "analytics", "search", "merchant"):
+    for service in ("google", "analytics", "search"):
         google_auth.finish(**agree(google_auth.begin(service, server.home_address())))
     tiktok_auth.finish(**agree(tiktok_auth.begin(server.home_address() + "tiktok")))
     views.choose_accounts("tiktok", [{**item, "on": True} for item in tiktok.accounts()])
     views.choose_accounts("google", [{**item, "on": True} for item in google_ads.accounts()])
     db.set_setting("ga_property", {"id": "333", "name": "الموقع"})
     db.set_setting("search_site", {"id": SITE, "name": store.SITE})
-    db.set_setting("merchant_account", {"id": "555", "name": "متجري"})
 
 
 def write_costs(world) -> None:

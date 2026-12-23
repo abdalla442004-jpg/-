@@ -306,6 +306,7 @@ dialog[open] { animation: rise .18s ease-out; }
 .state i { width: 8px; height: 8px; border-radius: 50%; border: 2px solid var(--faint); }
 .state.on { color: var(--good-ink); } .state.on i { background: var(--win); border-color: var(--win); }
 .verdict { display: grid; gap: 2px; justify-items: start; } .verdict > span:last-child:not(.pill) { font-weight: 600; font-size: 14.5px; }
+.whose { display: inline-block; min-width: 96px; max-width: 150px; line-height: 1.45; } .under { display: block; }
 .controls { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 .edit { display: inline-flex; align-items: center; gap: 6px; background: none; border: 1px dashed var(--line-strong); border-radius: 7px; padding: 3px 9px; cursor: pointer; font-size: 14px; }
 .edit:hover { background: var(--sunk); border-style: solid; } .edit .icon { color: var(--soft); }

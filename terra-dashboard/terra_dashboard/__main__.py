@@ -13,6 +13,7 @@ import logging
 import os
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -41,6 +42,7 @@ def running() -> str | None:
 
 def serve() -> int:
     from . import reports, server
+    from .connectors import google_auth
     from .sync import keeper
 
     _log_to_file()
@@ -55,6 +57,7 @@ def serve() -> int:
     log.info("version %s started", __version__)
     keeper.after = reports.after_refresh
     keeper.start()
+    threading.Thread(target=google_auth.drop_merchant, name="merchant", daemon=True).start()
     try:
         service.serve_forever()
     except KeyboardInterrupt:

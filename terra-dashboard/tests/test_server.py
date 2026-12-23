@@ -205,22 +205,22 @@ class SignInTest(Served):
     def test_each_service_of_google_is_linked_with_its_own_email(self):
         self.with_a_file()
         self.assertFalse(any(item["connected"] for item in self.services().values()))
-        for service, result in (("google", "done"), ("search", "done"), ("merchant", "done"), ("analytics", "ask")):
+        for service, result in (("google", "done"), ("search", "done"), ("analytics", "ask")):
             self.assertEqual(self.sign_in(service), f"/#/settings?section={service}&signed=ok")
             self.assertEqual(self.settle(service), result, service)
         self.assertEqual({name: item["email"] for name, item in self.services().items()},
-                         {name: f"{name}@example.com" for name in ("google", "analytics", "search", "merchant")})
+                         {name: f"{name}@example.com" for name in ("google", "analytics", "search")})
         self.assertEqual(self.used("google"), {GOOGLE_ACCOUNT: 1})
         chosen = {name: (item["chosen"] or {}).get("id") for name, item in self.services().items()}
         # Of three sites, the whole domain of the store needs no question. Two Analytics sites do.
-        self.assertEqual(chosen, {"google": None, "analytics": None, "search": SITE, "merchant": "555"})
+        self.assertEqual(chosen, {"google": None, "analytics": None, "search": SITE})
         self.assertEqual(len(self.call("GET", "google/options?service=analytics")[1]["options"]), 2)
         self.call("POST", "google/choose", {"service": "analytics", "choice": {"id": "333", "name": "الموقع"}})
         self.sign_in("analytics")
         self.assertEqual(self.settle("analytics"), "done")  # the answer is remembered
         self.assertEqual(self.services()["analytics"]["chosen"]["id"], "333")
         self.assertEqual(self.call("POST", "disconnect", {"service": "analytics"})[0], 200)
-        self.assertEqual([name for name, item in self.services().items() if item["connected"]], ["google", "search", "merchant"])
+        self.assertEqual([name for name, item in self.services().items() if item["connected"]], ["google", "search"])
 
     def test_what_was_chosen_goes_with_the_email_that_opened_it(self):
         self.with_a_file()
@@ -238,7 +238,7 @@ class SignInTest(Served):
     def test_an_email_that_opens_nothing_in_the_service(self):
         self.with_a_file()
         self.world.people.update(dict.fromkeys(self.world.people, "stranger@example.com"))
-        for service, code in (("google", "email"), ("analytics", "empty"), ("search", "empty"), ("merchant", "empty")):
+        for service, code in (("google", "email"), ("analytics", "empty"), ("search", "empty")):
             self.sign_in(service)
             with self.assertLogs("terra.server", "WARNING"):
                 self.assertEqual(self.settle(service), "failed")

@@ -50,7 +50,7 @@ def _note(key: str, level: str, title: str, text: str, page: str, label: str, **
 def build(summary: dict, ads: dict, products: list[dict], problems: dict[str, dict]) -> list[dict]:
     found = [
         *_connections(summary, problems), *_missing(summary), *_campaigns(ads), *_products(products, summary),
-        *_trend(summary), *_tracking(ads), *_merchant(),
+        *_trend(summary), *_tracking(ads),
     ]
     return sorted(found, key=lambda item: ORDER[item["level"]])
 
@@ -202,12 +202,3 @@ def _tracking(ads: dict) -> list[dict]:
                 "ads", "افتح الحملات", **tag,
             ))
     return found
-
-
-def _merchant() -> list[dict]:
-    refused = db.value("SELECT count(*) FROM merchant_products WHERE status='NOT_ELIGIBLE_OR_DISAPPROVED'", default=0)
-    if not refused:
-        return []
-    count = util.counted(refused, "منتج واحد مرفوض", "منتجين مرفوضين", "منتجات مرفوضة", "منتج مرفوض")
-    return [_note("merchant", "warning", f"{count} في ميرشنت", "مش بيظهروا في تسوّق جوجل لحد ما السبب يتصلح.",
-                  "merchant", "شوف الأسباب", filter="refused")]

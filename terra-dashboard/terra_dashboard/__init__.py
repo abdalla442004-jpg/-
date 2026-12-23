@@ -1,3 +1,3 @@
 """لوحة تيرا ستور: a dashboard that runs only on the owner's own computer."""
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"

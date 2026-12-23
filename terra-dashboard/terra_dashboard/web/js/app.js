@@ -3,9 +3,10 @@ import { h, icon, app, get, post, keep, period, agoText, UNITS } from './lib.js'
 import { button, busy, periodPicker, segmented, empty } from './ui.js';
 
 const PAGES = {
-  home: ['house', 'الرئيسية', true], ads: ['megaphone', 'الإعلانات', true], products: ['package', 'المنتجات', true],
+  home: ['house', 'الرئيسية', true], ads: ['megaphone', 'الإعلانات', true],
+  single: ['clapperboard', 'كل إعلان لوحده', true], products: ['package', 'المنتجات', true],
   expenses: ['receipt', 'المصروفات', false], visitors: ['footprints', 'الزوّار', true], search: ['search', 'بحث جوجل', true],
-  merchant: ['shopping-bag', 'ميرشنت', true], reports: ['file-text', 'التقارير', false], settings: ['plug', 'الربط والإعدادات', false],
+  reports: ['file-text', 'التقارير', false], settings: ['plug', 'الربط والإعدادات', false],
 };
 const view = h('div', { id: 'view' });
 const heading = h('h1');

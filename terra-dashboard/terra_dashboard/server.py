@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import __version__, control, db, importer, paths, reports, sync, views
-from .connectors import ga4, google_ads, google_auth, merchant, search_console, signin, store, tiktok, tiktok_auth
+from .connectors import ga4, google_ads, google_auth, search_console, signin, store, tiktok, tiktok_auth
 from .net import ApiError
 from .profit import AD_SERVICES, accounts_read
 from .sync import keeper
@@ -106,7 +106,6 @@ def _accounts_choose(body: dict) -> dict:
 # Where Google's other services keep the owner's choice, and what there is to choose from.
 GOOGLE = {
     "analytics": ("ga_property", ga4.properties), "search": ("search_site", search_console.sites),
-    "merchant": ("merchant_account", merchant.accounts),
 }
 CHOICE = re.compile(r"\d{1,25}|(?:sc-domain:|https?://)[^\s?#]{1,250}")
 
@@ -181,17 +180,6 @@ def _settle_one(service: str) -> bool:
     return True
 
 
-def _merchant_register(body: dict) -> dict:
-    chosen, email = db.setting("merchant_account"), str(body.get("email", "")).strip()
-    if not chosen:
-        raise ApiError("اختار حساب ميرشنت الأول.", code="choose")
-    if "@" not in email or len(email) > 200 or " " in email:
-        raise ApiError("اكتب الإيميل اللي بتفتح بيه ميرشنت.", code="email")
-    merchant.register(chosen["id"], email)
-    keeper.refresh(["merchant"])
-    return {"ok": True}
-
-
 def _google_look(body: dict) -> dict:
     found = google_auth.look(max(float(body.get("since") or 0) / 1000, time.time() - 30 * 86400))
     return {"found": bool(found), **(found or {})}
@@ -238,7 +226,7 @@ READ = {
     "expenses": views.expenses,
     "visitors": views.visitors,
     "search": views.search,
-    "merchant": views.merchant,
+    "single": views.single,
     "statement": lambda query: views.statement(views.util.month_of(views.util.today()), 6),
     "reports": lambda query: reports.available(),
     "settings": lambda query: views.settings(),
@@ -255,7 +243,6 @@ WRITE = {
     "google/client": lambda body: google_auth.save_client(str(body.get("text", ""))),
     "google/look": _google_look,
     "google/choose": _google_choose,
-    "merchant/register": _merchant_register,
     "settle": _settle,
     "accounts": _accounts_choose,
     "costs": _then(views.save_cost),

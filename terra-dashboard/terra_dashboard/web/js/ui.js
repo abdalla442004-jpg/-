@@ -30,13 +30,14 @@ export function toast(text, kind = 'ok') {
 }
 
 const STATES = {
-  win: ['trending-up', 'كسبانة', 'good'], loss: ['trending-down', 'خسرانة', 'bad'], even: ['circle-minus', 'متعادلة', 'calm'],
-  waste: ['octagon-alert', 'من غير مبيعات', 'bad'], early: ['hourglass', 'لسه بدري', 'calm'], idle: ['circle-minus', 'مصرفتش', 'faint'],
+  win: ['trending-up', 'كسبانة', 'good', 'كسبان'], loss: ['trending-down', 'خسرانة', 'bad', 'خسران'], even: ['circle-minus', 'متعادلة', 'calm', 'متعادل'],
+  waste: ['octagon-alert', 'من غير مبيعات', 'bad'], early: ['hourglass', 'لسه بدري', 'calm'], idle: ['circle-minus', 'مصرفتش', 'faint', 'مصرفش'],
   unknown: ['circle-help', 'مش معروف', 'calm'],
 };
-export function result(item) {
-  const [name, label, kind] = STATES[item.state] || STATES.unknown;
-  return h('span', { class: `pill ${kind}` }, icon(name, 15), label);
+// Said of a campaign, or of a single ad.
+export function result(item, ad = false) {
+  const [name, label, kind, ofAd = label] = STATES[item.state] || STATES.unknown;
+  return h('span', { class: `pill ${kind}` }, icon(name, 15), ad ? ofAd : label);
 }
 
 export function tag(label, kind = 'calm', name) {

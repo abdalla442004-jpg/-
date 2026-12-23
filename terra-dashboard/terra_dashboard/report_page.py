@@ -260,7 +260,6 @@ def build(month: str, start: str, end: str) -> str:
         _products(now, products),
         _visitors(views.visitors(query)),
         _search(views.search(query)),
-        _merchant(views.merchant(query)),
         _method(now, ads, start, end),
     ]
     made = util.today()
@@ -524,23 +523,6 @@ def _search(data: dict) -> str:
                   number(item["position"], 1)]) for item in data["queries"][:10]]
     return section("بحث جوجل", tiles(items), table(["الناس كتبت إيه", "دخلوا", "ظهور", "الترتيب"], rows) if rows else "",
                    note=f"زيارات مجانية من بحث جوجل، لحد {util.day_name(data['last'])}. جوجل بيخفي الكلمات النادرة.")
-
-
-def _merchant(data: dict) -> str:
-    if not data["products"]:
-        return ""
-    counts = data["counts"]
-    clicks, shown = (sum(day[key] for day in data["days"]) for key in ("clicks", "impressions"))
-    items = [
-        ("معروضة", number(counts.get("ELIGIBLE", 0), 0), ""), ("معروضة بحدود", number(counts.get("ELIGIBLE_LIMITED", 0), 0), ""),
-        ("بتتراجع", number(counts.get("PENDING", 0), 0), ""),
-        ("مرفوضة", number(counts.get("NOT_ELIGIBLE_OR_DISAPPROVED", 0), 0), ""), ("نقرات الشهر", number(clicks, 0), ""),
-        ("مرات الظهور", number(shown, 0), ""),
-    ]
-    rows = [("", [escape(item["text"]), number(item["products"], 0), "رفض" if item["severity"] == "DISAPPROVED" else "تنبيه"])
-            for item in data["reasons"][:10]]
-    return section("Google Merchant", tiles(items),
-                   table(["المشكلة", "منتجات", "النوع"], rows) if rows else "", note="حالة المنتجات وقت ما التقرير اتعمل.")
 
 
 def fees_used(start: str, end: str) -> str:
