@@ -91,11 +91,22 @@ class NotesTest(DashboardTest):
         self.assertIn("«\u2068Terra | حملة\u2069»", note["text"])
 
     def test_every_gap_has_a_note_that_leads_to_its_fix(self):
-        self.order(1, ago(1), 20, [(1, 1, 20)])
+        self.order(1, ago(1), 20, [(1, 1, 20)], method="tabby")
         notes = {item["key"]: item for item in views.overview({"from": ago(2), "to": ago(0)})["notes"]}
         self.assertEqual({"ads", "costs", "fees", "expenses"} & set(notes), {"ads", "costs", "fees", "expenses"})
         self.assertEqual(notes["costs"]["page"], "products")
         self.assertEqual(notes["fees"]["section"], "fees")
+        self.assertIn("تابي", notes["fees"]["title"] + notes["fees"]["text"])
+
+    def test_one_ended_sign_in_is_one_note(self):
+        ended = {"message": "دخول جوجل انتهى.", "code": "reconnect"}
+        problems = {"google": {"name": "جوجل ادز", **ended}, "analytics": {"name": "أنلتكس", **ended},
+                    "merchant": {"name": "ميرشنت", "message": "مشكلة تانية", "code": ""}, "tiktok": {"name": "تيك توك", **ended}}
+        with mock.patch.object(views, "problems", return_value=problems):
+            notes = [item for item in views.overview({"from": ago(2), "to": ago(0)})["notes"] if item["key"].startswith("sync:")]
+        self.assertEqual([(item["title"], item["section"], item["label"]) for item in notes], [
+            ("جوجل ادز وأنلتكس: التحديث واقف", "google", "سجّل دخول"), ("ميرشنت: التحديث واقف", "google", "افتح الربط"),
+            ("تيك توك: التحديث واقف", "tiktok", "سجّل دخول")])
 
     def test_a_small_loss_is_not_news(self):
         db.set_setting("fees", {"default": {"percent": 0, "fixed": 0, "vat": 0}, "methods": {}})
@@ -157,6 +168,41 @@ class SavingTest(DashboardTest):
         self.assertEqual(db.setting("fees")["default"]["percent"], 2.2)
         self.assertEqual(db.setting("fx_manual"), {"EGP": 14.5})
         self.assertEqual(db.setting("sync_minutes"), 10)
+
+    def test_the_owner_is_asked_only_for_fees_nobody_published(self):
+        def step():
+            return next((item for item in views.setup() if item["key"] == "fees"), None)
+
+        self.order(1, ago(1), 20, [(1, 1, 20)])
+        self.assertIsNone(step())
+        self.order(2, ago(1), 20, [(1, 1, 20)], method="tamara")
+        self.assertIn("تمارا", step()["title"])
+        views.save_settings({"fees": {"methods": {"tamara": {"percent": "7", "fixed": "1.5", "vat": "15"}}}})
+        self.assertIsNone(step())
+
+    def test_the_fees_page_tells_what_the_network_of_the_cards_is_worth(self):
+        self.order(1, ago(1), 100, [(1, 1, 100)])
+        self.order(2, ago(40), 100, [(1, 1, 100)])
+        self.order(3, ago(1), 100, [(1, 1, 100)], method="mada")
+        page = views.settings()
+        self.assertTrue(page["fees"]["asks_share"])
+        self.assertAlmostEqual(page["fees"]["month"]["mada"], 1.9 * 1.15)
+        self.assertAlmostEqual(page["fees"]["month"]["cards"], 3 * 1.15)
+        self.assertEqual([(item["method"], item["source"]) for item in page["methods"]], [("card", "published"), ("mada", "published")])
+        views.save_settings({"fees": {"default": {"percent": "1", "fixed": "", "vat": "15"}}})
+        self.assertFalse(views.settings()["fees"]["asks_share"])
+
+    def test_the_share_of_mada_is_checked_and_empty_fees_mean_the_published_ones(self):
+        for wrong in ("101", "-1"):
+            with self.assertRaises(ApiError) as caught:
+                views.save_settings({"fees": {"mada_share": wrong}})
+            self.assertEqual(caught.exception.code, "share")
+        views.save_settings({"fees": {"default": None, "methods": {}, "mada_share": "٦٠"}})
+        self.assertEqual(db.setting("fees"), {"default": None, "methods": {}, "mada_share": 60.0})
+        views.save_settings({"fees": {"mada_share": "0"}})
+        self.assertEqual(db.setting("fees")["mada_share"], 0)
+        views.save_settings({"fees": {"default": {"percent": "", "fixed": "", "vat": "15"}, "methods": {}, "mada_share": ""}})
+        self.assertIsNone(db.setting("fees"))
 
     def test_the_statement_adds_up_line_by_line(self):
         self.product(1, "منتج", 100)

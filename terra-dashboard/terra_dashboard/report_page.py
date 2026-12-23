@@ -12,7 +12,7 @@ import math
 from html import escape
 
 from . import db, insights, paths, profit, util, views
-from .money import Rates
+from .money import PUBLISHED, Fees, Rates, method_kind
 from .profit import PLATFORMS
 
 WIDTH = 688  # what an A4 page leaves between its margins, in pixels
@@ -301,7 +301,7 @@ def missing_parts(gaps: dict) -> list[str]:
     if gaps["costs"]:
         found.append(f"تكلفة {util.products(len(gaps['costs']))}")
     if gaps["fees"]:
-        found.append("عمولة الدفع")
+        found.append(f"عمولة {' و'.join(item['name'] for item in gaps['fees'][:3])}")
     if gaps["ads_missing"]:
         found.append("صرف الإعلانات")
     found += [f"إعلانات {item['name']} قبل {util.day_name(item['from'])}" for item in gaps["ads_before"]]
@@ -527,6 +527,23 @@ def _merchant(data: dict) -> str:
                    table(["المشكلة", "منتجات", "النوع"], rows) if rows else "", note="حالة المنتجات وقت ما التقرير اتعمل.")
 
 
+def fees_used(start: str, end: str) -> str:
+    """The published fees the month was worked out with, if it used any."""
+    fees = Fees()
+    methods = [row["method"] for row in db.rows(
+        "SELECT DISTINCT payment_method AS method FROM orders WHERE day BETWEEN ? AND ? AND status IN ('completed', 'paid') "
+        "AND total > 0", start, end) if fees.find(row["method"])[0] == "published"]
+    if not methods:
+        return ""
+    mada, cards = PUBLISHED["mada"], PUBLISHED["cards"]
+    text = (f"عمولة الدفع برسوم لارم المعلنة: مدى {mada['percent']:g}% وريال، وفيزا وماستركارد "
+            f"{cards['percent']:g}% وريال، وعليهم ضريبة {cards['vat']:g}%.")
+    if any(method_kind(method) == "card" for method in methods):
+        text += (f" البطاقات اللي المتجر مش بيقول نوعها محسوبة على إن {fees.mada_share:g}% منها مدى." if fees.mada_share
+                 else " البطاقات اللي المتجر مش بيقول نوعها محسوبة بسعر فيزا، وهو الأعلى.")
+    return text
+
+
 def _method(now: dict, ads: dict, start: str, end: str) -> str:
     rates = Rates()
     used = {row["currency"] for row in db.rows("SELECT DISTINCT currency FROM ad_daily WHERE day BETWEEN ? AND ?", start, end)}
@@ -543,6 +560,9 @@ def _method(now: dict, ads: dict, start: str, end: str) -> str:
         "الطلبات الملغية واللي متدفعتش مش محسوبة، وأيام الشهر بتوقيت السعودية.",
         "المصروفات الشهرية متقسمة على أيام الشهر بالتساوي.",
     ]
+    fees = fees_used(start, end)
+    if fees:
+        lines.append(fees)
     if shown:
         lines.append(f"كل يوم اتحوّل بسعر الصرف بتاعه. متوسط الشهر: {'، و'.join(shown)}.")
     missing = missing_parts(now["gaps"])

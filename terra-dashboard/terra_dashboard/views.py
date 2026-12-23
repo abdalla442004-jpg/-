@@ -9,8 +9,8 @@ from collections import defaultdict
 from datetime import timedelta
 
 from . import __version__, control, db, insights, profit, util, vault, windows
-from .connectors import google_auth, store, tiktok
-from .money import ALWAYS, CURRENCIES, Rates
+from .connectors import google_auth, signin, store, tiktok_auth
+from .money import ALWAYS, CURRENCIES, PUBLISHED, PUBLISHED_ON, Fees, Rates, charge, method_kind, method_name
 from .net import ApiError
 from .profit import PLATFORMS
 from .sync import keeper
@@ -90,15 +90,17 @@ def setup() -> list[dict]:
         "SELECT count(*) FROM products WHERE status='active' AND id NOT IN (SELECT product_id FROM product_costs)", default=0
     )
     ads = db.value("SELECT count(*) FROM ad_daily", default=0)
+    unpriced = [item["name"] for item in paid_methods() if item["source"] == "unknown"]
     steps = [
         ("store", "اربط المتجر", "الطلبات والمنتجات بتتقرا لوحدها.", "settings", store.connected() or bool(active)),
         ("costs", "اكتب تكلفة المنتجات",
          f"فاضل {util.counted(without, 'منتج واحد', 'منتجين', 'منتجات', 'منتج')}." if active and without
          else "كل منتج الحساب بتاعه بكام وبيتباع لكام عميل.", "products", bool(active) and not without),
-        ("fees", "اكتب عمولة الدفع", "نسبة بوابة الدفع من كل طلب.", "settings", bool(db.setting("fees"))),
+        *([("fees", f"اكتب عمولة {' و'.join(unpriced[:3])}", "مش معلنة في رسوم لارم، فاكتبها من عقدك.", "settings", False)]
+          if unpriced else []),
         ("expenses", "اكتب المصروفات الشهرية", "أي حاجة ثابتة بتدفعها كل شهر.", "expenses",
          bool(db.value("SELECT count(*) FROM expenses", default=0)) or bool(db.setting("no_expenses"))),
-        ("ads", "اربط الإعلانات", "تيك توك وجوجل، أو استورد ملف لحد ما الربط يخلص.", "settings", bool(ads)),
+        ("ads", "اربط الإعلانات", "سجّل دخول بتيك توك وجوجل، أو استورد ملف.", "settings", bool(ads)),
         ("analytics", "اربط Google Analytics", "عشان نعرف كل طلب جه من أنهي حملة.", "settings",
          bool(db.setting("ga_property"))),
     ]
@@ -108,7 +110,7 @@ def setup() -> list[dict]:
 
 def problems() -> dict[str, dict]:
     return {
-        source: {"name": item["name"], "message": item["problem"]["message"]}
+        source: {"name": item["name"], "message": item["problem"]["message"], "code": item["problem"]["code"]}
         for source, item in keeper.status().items() if item["problem"] and item["ready"]
     }
 
@@ -175,7 +177,7 @@ def ads(query: dict) -> dict:
         "totals": summary["totals"],
         "gaps": summary["gaps"],
         "notes": [note for note in insights.build(summary, found, [], {}) if note["page"] == "ads" and note["key"] != "best"],
-        "can_change": {"tiktok": tiktok.connected(), "google": google_auth.connected()},
+        "can_change": {"tiktok": tiktok_auth.connected(), "google": google_auth.connected()},
         "changes": control.history(30),
     }
 
@@ -339,27 +341,40 @@ def statement(last: str, count: int = 6) -> dict:
 # ------------------------------------------------------------ settings
 
 
-METHOD_NAMES = {
-    "card": "بطاقة", "credit_card": "بطاقة", "creditcard": "بطاقة", "mada": "مدى", "visa": "فيزا", "mastercard": "ماستركارد",
-    "applepay": "Apple Pay", "apple_pay": "Apple Pay", "stcpay": "STC Pay", "stc_pay": "STC Pay", "googlepay": "Google Pay",
-    "customer_wallet": "محفظة العميل", "wallet": "محفظة العميل", "bank": "تحويل بنكي", "bank_transfer": "تحويل بنكي",
-    "tabby": "تابي", "tamara": "تمارا", "paypal": "PayPal", "free": "مجاني", "": "غير محدد",
-}
+def paid_methods(days: int | None = None) -> list[dict]:
+    """The ways customers paid, with the fee each one is worked out with."""
+    fees, since = Fees(), (util.today() - timedelta(days=days)).isoformat() if days else ""
+    found = db.rows(
+        "SELECT payment_method AS method, count(*) AS orders, sum(total) AS sales FROM orders "
+        "WHERE status IN ('completed', 'paid') AND total > 0 AND day > ? GROUP BY payment_method "
+        "ORDER BY count(*) DESC LIMIT 20", since)
+    for item in found:
+        source, rule = fees.find(item["method"])
+        item.update(name=method_name(item["method"]), kind=method_kind(item["method"]), source=source, rule=rule)
+    return found
+
+
+def _fees_page() -> dict:
+    """The published fees, what the owner wrote, and what not knowing the
+    network of a card is worth in a month."""
+    fees = Fees()
+    unnamed = [item for item in paid_methods(30) if item["kind"] == "card" and item["source"] == "published"]
+
+    def month(rule: dict) -> float:
+        return sum(charge(rule, item["sales"], item["orders"]) for item in unnamed)
+
+    return {
+        "published": PUBLISHED, "read_on": PUBLISHED_ON, "default": fees.default, "methods": fees.methods,
+        "mada_share": fees.mada_share, "asks_share": bool(unnamed),
+        "month": {"mada": month(PUBLISHED["mada"]), "cards": month(PUBLISHED["cards"])},
+    }
 
 
 def settings() -> dict:
-    methods = db.rows(
-        "SELECT payment_method AS method, count(*) AS orders, sum(total) AS sales FROM orders "
-        "WHERE status IN ('completed', 'paid') GROUP BY payment_method ORDER BY count(*) DESC LIMIT 20")
-    from .money import Fees
-
-    fees = Fees()
     google = google_auth.client()
-    app = tiktok.app()
     return {
-        "fees": db.setting("fees") or {"default": None, "methods": {}},
-        "methods": [{**item, "name": METHOD_NAMES.get(item["method"], item["method"]),
-                     "free": fees.is_free(item["method"])} for item in methods],
+        "fees": _fees_page(),
+        "methods": paid_methods(),
         "fx": {"manual": db.setting("fx_manual", {}) or {}, "now": {code: rate_now(code) for code in CURRENCIES if code != "SAR"}},
         "sync_minutes": db.setting("sync_minutes", 30),
         "report_auto": db.setting("report_auto", True),
@@ -369,11 +384,11 @@ def settings() -> dict:
                   "loading_from": db.setting("store_history_from")},
         "google": {
             "client": {"project": google["project"]} if google else None, "connected": google_auth.connected(),
-            "problem": db.setting("google_problem"), "back": db.setting("google_back"),
+            "ended": bool(db.setting("google_problem")), "failure": signin.failure("google"),
             "granted": [name for name in google_auth.SCOPES if google_auth.connected() and google_auth.granted(name)],
             "property": db.setting("ga_property"), "merchant": db.setting("merchant_account"),
         },
-        "tiktok": {"app": {"id": app["id"], "redirect": app["redirect"]} if app else None, "connected": tiktok.connected()},
+        "tiktok": {"connected": tiktok_auth.connected(), "failure": signin.failure("tiktok")},
         "accounts": db.rows(
             "SELECT a.*, (SELECT count(*) FROM ad_daily d WHERE d.platform=a.platform AND d.account_id=a.id) AS days, "
             "(SELECT max(day) FROM ad_daily d WHERE d.platform=a.platform AND d.account_id=a.id) AS last_day "
@@ -486,12 +501,15 @@ def _fees(content: dict) -> dict | None:
             raise BadRequest("راجع أرقام العمولة: النسبة من 0 لـ 50.", code="fees")
         return read
 
-    saved = {"default": rule((content or {}).get("default")), "methods": {}}
-    for method, raw in ((content or {}).get("methods") or {}).items():
+    content = content or {}
+    saved = {"default": rule(content.get("default")), "methods": {}, "mada_share": util.num(content.get("mada_share"))}
+    if saved["mada_share"] is not None and not 0 <= saved["mada_share"] <= 100:
+        raise BadRequest("نسبة مدى لازم تكون من 0 لـ 100.", code="share")
+    for method, raw in (content.get("methods") or {}).items():
         found = rule(raw)
         if found:
             saved["methods"][str(method)[:80]] = found
-    return saved if saved["default"] or saved["methods"] else None
+    return saved if any(value not in (None, {}) for value in saved.values()) else None
 
 
 def choose_accounts(platform: str, accounts: list[dict]) -> None:

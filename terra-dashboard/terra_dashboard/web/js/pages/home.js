@@ -82,7 +82,7 @@ function missingParts(gaps, go) {
   const link = (text, page, query) => h('button', { type: 'button', class: 'chip', onClick: () => go(page, query) }, text, icon('chevron-left', 14));
   return [
     gaps.costs.length ? link(`تكلفة ${counted(gaps.costs.length, 'منتج واحد', 'منتجين', 'منتجات', 'منتج')}`, 'products', { filter: 'missing' }) : null,
-    gaps.fees ? link('عمولة الدفع', 'settings', { section: 'fees' }) : null,
+    gaps.fees.length ? link(`عمولة ${gaps.fees.slice(0, 3).map((item) => item.name).join(' و')}`, 'settings', { section: 'fees' }) : null,
     gaps.ads_missing ? link('صرف الإعلانات', 'settings', { section: 'tiktok' }) : null,
     ...gaps.ads_before.map((item) => link(`إعلانات ${item.name} قبل ${dayText(item.from)}`, 'settings', { section: item.platform })),
     ...gaps.ads_behind.map((item) => link(`إعلانات ${item.name} بعد ${dayText(item.until)}`, 'settings', { section: item.platform })),

@@ -57,6 +57,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         before, after = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
         if (before.scheme, before.netloc) != (after.scheme, after.netloc):
             return None
+        if code in (307, 308) and req.get_method() == "POST":  # these two mean: send the same thing there
+            return urllib.request.Request(newurl, data=req.data, headers=dict(req.header_items()), method="POST")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -73,44 +75,30 @@ def _wait(attempt: int, retry_after) -> float:
     return min(60.0, max(asked, (2**attempt) + random.random()))
 
 
-def request(
+def fetch(
     method: str,
     url: str,
     *,
     headers: dict | None = None,
-    params: dict | None = None,
-    body=None,
-    form: dict | None = None,
+    data: bytes | None = None,
     timeout: float = 60,
     retries: int = 3,
-    raw: bool = False,
+    read=lambda answer: answer.read(MAX_BYTES + 1),
 ):
-    """Returns (status, parsed JSON or bytes). Raises ApiError when the service
-    could not be reached. HTTP errors are returned, not raised, so that each
-    connector can explain them in its own terms."""
-    if params:
-        clean = {k: v for k, v in params.items() if v is not None}
-        url += ("&" if "?" in url else "?") + urllib.parse.urlencode(clean, doseq=True)
-    sent = {"Accept": "application/json", "User-Agent": f"TerraDashboard/{__version__}"}
-    data = None
-    if body is not None:
-        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-        sent["Content-Type"] = "application/json"
-    elif form is not None:
-        data = urllib.parse.urlencode(form).encode()
-        sent["Content-Type"] = "application/x-www-form-urlencoded"
-    sent.update(headers or {})
+    """Returns (status, headers, bytes). Raises ApiError when the service could
+    not be reached. `read` takes the content out of an open answer."""
+    sent = {"Accept": "application/json", "User-Agent": f"TerraDashboard/{__version__}", **(headers or {})}
     host = urllib.parse.urlsplit(url).netloc
     attempt = 0
     while True:
         try:
             call = urllib.request.Request(url, data=data, headers=sent, method=method)
             with _open(call, timeout) as answer:
-                status, content = answer.status, answer.read(MAX_BYTES + 1)
+                status, given, content = answer.status, answer.headers, read(answer)
         except urllib.error.HTTPError as error:
-            status, content = error.code, error.read(MAX_BYTES + 1)
+            status, given, content = error.code, error.headers, error.read(MAX_BYTES + 1)
             if status in (429, 500, 502, 503, 504) and attempt < retries:
-                time.sleep(_wait(attempt, error.headers.get("Retry-After")))
+                time.sleep(_wait(attempt, given.get("Retry-After")))
                 attempt += 1
                 continue
         except (urllib.error.URLError, socket.timeout, ssl.SSLError, ConnectionError, OSError) as error:
@@ -123,12 +111,42 @@ def request(
             raise ApiError(_offline_message(host, reason), code="offline", detail=f"{host}: {reason}") from None
         if len(content) > MAX_BYTES:
             raise ApiError("الرد أكبر من المتوقع، فاتلغى.", status=status, code="too_large", detail=host)
-        if raw:
-            return status, content
-        try:
-            return status, json.loads(content.decode("utf-8-sig")) if content.strip() else {}
-        except (ValueError, UnicodeDecodeError):
-            return status, {"_text": content[:400].decode("utf-8", "replace")}
+        return status, given, content
+
+
+def parse(content: bytes):
+    """The JSON of an answer, or its first words when it is something else."""
+    try:
+        return json.loads(content.decode("utf-8-sig")) if content.strip() else {}
+    except (ValueError, UnicodeDecodeError):
+        return {"_text": content[:400].decode("utf-8", "replace")}
+
+
+def request(
+    method: str,
+    url: str,
+    *,
+    headers: dict | None = None,
+    params: dict | None = None,
+    body=None,
+    form: dict | None = None,
+    timeout: float = 60,
+    retries: int = 3,
+):
+    """Returns (status, parsed JSON). HTTP errors are returned, not raised, so
+    that each connector can explain them in its own terms."""
+    if params:
+        clean = {k: v for k, v in params.items() if v is not None}
+        url += ("&" if "?" in url else "?") + urllib.parse.urlencode(clean, doseq=True)
+    sent, data = {}, None
+    if body is not None:
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        sent["Content-Type"] = "application/json"
+    elif form is not None:
+        data = urllib.parse.urlencode(form).encode()
+        sent["Content-Type"] = "application/x-www-form-urlencoded"
+    status, _, content = fetch(method, url, headers={**sent, **(headers or {})}, data=data, timeout=timeout, retries=retries)
+    return status, parse(content)
 
 
 def _offline_message(host: str, reason) -> str:

@@ -1,6 +1,6 @@
 // The frame around the pages: menu, period, currency, and staying up to date.
 import { h, icon, app, get, post, keep, period, agoText, UNITS } from './lib.js';
-import { button, busy, periodPicker, segmented, toast, empty } from './ui.js';
+import { button, busy, periodPicker, segmented, empty } from './ui.js';
 
 const PAGES = {
   home: ['house', 'الرئيسية', true], ads: ['megaphone', 'الإعلانات', true], products: ['package', 'المنتجات', true],
@@ -154,11 +154,6 @@ async function start() {
       menu, h('div', { class: 'side-foot' }, status, themeButton())),
     h('main', null, h('header', { class: 'top' }, heading, filters), view));
   root.className = 'app';
-  const { google } = route().query;
-  if (google) {
-    if (google === 'ok') toast('جوجل اتربط. اختار الحسابات اللي تحت.');
-    history.replaceState(null, '', '#/settings');
-  }
   view.addEventListener('input', (event) => { if (event.target.closest('form, .entry')) typed = true; });
   window.addEventListener('hashchange', () => show());
   document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });

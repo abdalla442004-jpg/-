@@ -26,9 +26,9 @@ ACCESS = {
     "DEVELOPER_TOKEN_NOT_APPROVED", "DEVELOPER_TOKEN_PROHIBITED", "DEVELOPER_TOKEN_PARAMETER_MISSING",
 }
 WORDS = {
-    "NOT_ADS_USER": "الإيميل اللي ربطته مالوش حساب جوجل ادز. اربط بالإيميل اللي بتفتح بيه الإعلانات.",
+    "NOT_ADS_USER": "الإيميل اللي دخلت بيه مالوش حساب جوجل ادز. ادخل بالإيميل اللي بتفتح بيه الإعلانات.",
     "CUSTOMER_NOT_ENABLED": "حساب جوجل ادز ده مقفول أو لسه متفعّلش.",
-    "USER_PERMISSION_DENIED": "الإيميل اللي ربطته مالوش صلاحية على حساب الإعلانات ده.",
+    "USER_PERMISSION_DENIED": "الإيميل اللي دخلت بيه مالوش صلاحية على حساب الإعلانات ده.",
     "ACTION_NOT_PERMITTED": "صلاحيتك على حساب جوجل ادز مشاهدة بس. لازم تكون Standard أو Admin.",
     "BUDGET_BELOW_PER_DAY_MINIMUM": "الميزانية أقل من الحد الأدنى عند جوجل.",
     "MONEY_AMOUNT_TOO_LARGE": "الميزانية أكبر من المسموح عند جوجل.",
@@ -66,7 +66,7 @@ def _retired(error: ApiError) -> bool:
 
 def _explain(error: ApiError) -> ApiError:
     if any(code in error.detail for code in ACCESS):
-        error.message = "جوجل ادز لسه ما وافقش على مشروعك. اطلب Explorer access من الخطوة 5."
+        error.message = "جوجل ادز لسه ما وافقش على مشروعك. اطلب تصريح الإعلانات من «خطوات التجهيز»."
         error.code = "access"
         return error
     for code, message in WORDS.items():

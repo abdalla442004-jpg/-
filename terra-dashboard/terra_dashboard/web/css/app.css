@@ -358,6 +358,9 @@ h3 { font-size: 14.5px; font-weight: 600; }
 .steps > li::before { content: counter(step); width: 26px; height: 26px; border-radius: 50%; background: var(--calm-wash); display: grid; place-items: center; font-weight: 600; font-size: 14px; }
 .steps p { margin: 1px 0 7px; }
 .code { font: 13px/1.6 Consolas, monospace; background: var(--sunk); padding: 1px 6px; border-radius: 5px; white-space: nowrap; }
+.guide { display: grid; gap: 14px; }
+.guide-bar { display: flex; gap: 6px; } .guide-bar button { flex: 1; height: 18px; padding: 0; border: 0; background: none; cursor: pointer; display: grid; align-items: center; }
+.guide-bar button::before { content: ""; height: 5px; border-radius: 3px; background: var(--line-strong); } .guide-bar .done::before { background: var(--win); } .guide-bar [aria-current]::before { background: var(--ink); }
 .inline-form { display: flex; flex-wrap: wrap; gap: 8px; } .inline-form input { flex: 1 1 280px; }
 .service { border: 1px solid var(--line); border-radius: var(--small); padding: 12px 14px; display: grid; gap: 9px; } .service > .btn { justify-self: start; }
 .service + .service { margin-top: 10px; }

@@ -2,7 +2,7 @@
 
     profit = paid sales - payment fees - product cost - ads - fixed expenses
 
-Every gap in the data (a product without a cost, fees not entered, ads not yet
+Every gap in the data (a product without a cost, a fee nobody wrote, ads not yet
 imported) can only lower the profit. That gives an honest rule: a loss is a loss
 even with gaps, but a profit with gaps is only "what is left so far".
 """
@@ -14,7 +14,7 @@ from collections import defaultdict
 from datetime import timedelta
 
 from . import db, util
-from .money import Costs, Expenses, Fees, Rates, ad_extra
+from .money import Costs, Expenses, Fees, Rates, ad_extra, method_name
 
 PAID = ("completed", "paid")
 PLATFORMS = {"tiktok": "تيك توك", "google": "جوجل"}
@@ -114,8 +114,9 @@ def summary(start: str, end: str, book: Book | None = None, orders: list[dict] |
         day: {"day": day, "sales": 0.0, "orders": 0, "fees": 0.0, "cost": 0.0, "ads": 0.0, "fixed": 0.0}
         for day in days
     }
-    units, fees_missing, no_items = 0.0, 0, 0
+    units, no_items = 0.0, 0
     no_cost: dict[str, dict] = {}
+    no_fee: dict[str, int] = defaultdict(int)
     unknown_sales = 0.0
     for order in orders:
         entry = by_day[order["day"]]
@@ -123,7 +124,8 @@ def summary(start: str, end: str, book: Book | None = None, orders: list[dict] |
         entry["orders"] += 1
         entry["fees"] += order["fee"] or 0.0
         entry["cost"] += order["cost"]
-        fees_missing += order["fee"] is None
+        if order["fee"] is None:
+            no_fee[order["payment_method"]] += 1
         unknown_sales += order["unknown_sales"]
         no_items += not order["items"]
         for item in order["items"]:
@@ -135,6 +137,12 @@ def summary(start: str, end: str, book: Book | None = None, orders: list[dict] |
                 )
                 gap["units"] += item["qty"]
                 gap["sales"] += item["sales"]
+
+    for item in db.rows(
+        "SELECT day, payment_method AS method, count(*) AS orders FROM orders "
+        "WHERE day BETWEEN ? AND ? AND status='refunded' AND total > 0 GROUP BY day, payment_method", start, end,
+    ):
+        by_day[item["day"]]["fees"] += book.fees.refund(item["method"]) * item["orders"]
 
     platforms: dict[str, dict] = {}
     for item in _ad_rows(start, end):
@@ -157,7 +165,7 @@ def summary(start: str, end: str, book: Book | None = None, orders: list[dict] |
     totals["ad_per_order"] = util.ratio(totals["ads"], totals["orders"])
     known = sales - unknown_sales
     totals["known_cost_share"] = util.ratio(known, sales)
-    gaps = _gaps(start, end, book, no_cost, fees_missing, no_items)
+    gaps = _gaps(start, end, book, no_cost, no_fee, no_items)
     found = verdict(totals, gaps)
     return {
         "from": start,
@@ -241,11 +249,12 @@ def ads_complete(gaps: dict) -> bool:
     return not (gaps["ads_missing"] or gaps["ads_before"] or gaps["ads_behind"])
 
 
-def _gaps(start, end, book, no_cost, fees_missing, no_items) -> dict:
+def _gaps(start, end, book, no_cost, no_fee, no_items) -> dict:
     return {
         "store": db.value("SELECT count(*) FROM orders", default=0) == 0,
         "store_loading": bool(db.setting("store_history_from")) and (db.setting("store_history_from") > start),
-        "fees": bool(fees_missing) or (book.fees.default is None and not book.fees.methods),
+        "fees": [{"method": method, "name": method_name(method), "orders": count}
+                 for method, count in sorted(no_fee.items(), key=lambda pair: -pair[1])],
         "costs": sorted(no_cost.values(), key=lambda item: -item["sales"]),
         "items": no_items,
         "expenses": not book.expenses.items,

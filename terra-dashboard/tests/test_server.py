@@ -2,15 +2,23 @@
 
 import http.client
 import json
+import os
 import re
 import threading
+import time
+import urllib.parse
+from pathlib import Path
 from unittest import mock
 
 from tests.base import DashboardTest
+from tests.fake_apis import GOOGLE_ACCOUNT, TIKTOK_ACCOUNT, FakeServices, World, agree
 from terra_dashboard import db, paths, reports, server
+from terra_dashboard.connectors import google_auth, tiktok_auth
+
+CLIENT = json.dumps({"installed": {"client_id": "1-a.apps.googleusercontent.com", "client_secret": "s", "project_id": "my-project"}})
 
 
-class ServerTest(DashboardTest):
+class Served(DashboardTest):
     def setUp(self):
         super().setUp()
         self.service = server.create(0)
@@ -39,6 +47,8 @@ class ServerTest(DashboardTest):
         status, _, content = self.ask(method, f"/api/{path}", body, {"X-Terra-Key": self.key, **headers})
         return status, json.loads(content)
 
+
+class ServerTest(Served):
     def test_the_page_can_read_and_write(self):
         status, state = self.call("GET", "state")
         self.assertEqual((status, state["busy"]), (200, False))
@@ -106,3 +116,120 @@ class ServerTest(DashboardTest):
         self.assertEqual((status, answer["Content-Type"], content), (200, "application/pdf", b"%PDF-1.4 test"))
         for wrong in ("other.pdf", "../terra.db", quote("..\\terra.db"), quote("تقرير تيرا ستور 2026-13.pdf"), quote("../reports/" + name)):
             self.assertEqual(self.ask("GET", f"/api/reports/file/{wrong}", headers=headers)[0], 404, wrong)
+
+
+class SignInTest(Served):
+    """The whole way: the button, the service's own page, and back."""
+
+    def setUp(self):
+        super().setUp()
+        google_auth._token.clear()
+        tiktok_auth._talk.clear()
+        self.world = World(days=2, per_day=3)
+        services = FakeServices(self.world)
+        services.__enter__()
+        self.addCleanup(services.__exit__, None, None, None)
+        patch = mock.patch.object(server.keeper, "refresh", return_value=[])
+        self.refresh = patch.start()
+        self.addCleanup(patch.stop)
+
+    def sign_in(self, service, **changes):
+        status, answer = self.call("POST", f"{service}/begin", {})
+        self.assertEqual(status, 200, answer)
+        back = {**agree(answer["url"]), **changes}
+        status, headers, _ = self.ask("GET", f"{'/tiktok' if service == 'tiktok' else '/'}?{urllib.parse.urlencode(back)}")
+        self.assertEqual(status, 302)
+        return headers["Location"]
+
+    def settle(self, service):
+        status, answer = self.call("POST", "settle", {"service": service})
+        self.assertEqual(status, 200, answer)
+        return answer["ask"]
+
+    def used(self, platform):
+        return {item["id"]: item["enabled"] for item in db.rows("SELECT id, enabled FROM ad_accounts WHERE platform=?", platform)}
+
+    def test_one_account_is_used_without_a_question(self):
+        self.assertEqual(self.sign_in("tiktok"), "/#/settings?section=tiktok&signed=ok")
+        self.assertEqual(self.settle("tiktok"), [])
+        self.assertEqual(self.used("tiktok"), {TIKTOK_ACCOUNT: 1})
+        self.refresh.assert_called_with(["tiktok", "fx"])
+        self.assertTrue(self.call("GET", "settings")[1]["tiktok"]["connected"])
+
+    def test_a_new_account_is_asked_about_and_an_answer_is_remembered(self):
+        first, second, third = TIKTOK_ACCOUNT, "7580000000000000002", "7580000000000000003"
+        self.world.advertisers[second] = "حساب متجر تاني"
+        self.sign_in("tiktok")
+        self.assertEqual(self.settle("tiktok"), ["tiktok"])
+        self.assertEqual(self.used("tiktok"), {})
+        options = self.call("GET", "accounts?platform=tiktok")[1]["options"]
+        self.assertEqual({item["id"]: (item["on"], item["known"]) for item in options}, {first: (True, False), second: (True, False)})
+        answer = [{**item, "on": item["id"] == first} for item in options]
+        self.assertEqual(self.call("POST", "accounts", {"platform": "tiktok", "accounts": answer})[0], 200)
+        self.sign_in("tiktok")
+        self.assertEqual(self.settle("tiktok"), [])
+        self.assertEqual(self.used("tiktok"), {first: 1, second: 0})
+        self.world.advertisers[third] = "حساب جديد"
+        self.sign_in("tiktok")
+        self.assertEqual(self.settle("tiktok"), ["tiktok"])
+        options = self.call("GET", "accounts?platform=tiktok")[1]["options"]
+        self.assertEqual({item["id"]: item["on"] for item in options}, {first: True, second: False, third: True})
+
+    def test_a_sign_in_without_ad_accounts_says_so(self):
+        self.world.advertisers.clear()
+        self.sign_in("tiktok")
+        with self.assertLogs("terra.server", "WARNING"):
+            self.assertEqual(self.call("POST", "settle", {"service": "tiktok"})[1], {"ask": [], "failed": ["tiktok"]})
+        problem = self.call("GET", "settings")[1]["sources"]["tiktok"]["problem"]
+        self.assertEqual(problem["code"], "empty")
+        self.world.advertisers[TIKTOK_ACCOUNT] = "حساب الإعلانات"
+        self.sign_in("tiktok")
+        self.settle("tiktok")
+        self.assertIsNone(self.call("GET", "settings")[1]["sources"]["tiktok"]["problem"])
+
+    def test_google_after_its_file(self):
+        self.assertEqual(self.call("POST", "google/begin", {})[1]["error"]["code"], "client")
+        folder = Path(self.folder.name)
+        (folder / "client_secret_1.json").write_text(CLIENT, encoding="utf-8")
+        with mock.patch.dict(os.environ, {"TERRA_DASHBOARD_DOWNLOADS": str(folder)}):
+            self.assertEqual(self.call("POST", "google/look", {"since": (time.time() + 60) * 1000})[1], {"found": False})
+            self.assertEqual(self.call("POST", "google/look", {"since": (time.time() - 60) * 1000})[1], {"found": True, "project": "my-project"})
+        self.assertEqual(self.sign_in("google"), "/#/settings?section=google&signed=ok")
+        self.assertEqual(self.settle("google"), ["analytics"])  # two sites, so the owner says which
+        self.assertEqual(self.used("google"), {GOOGLE_ACCOUNT: 1})
+        google = self.call("GET", "settings")[1]["google"]
+        self.assertEqual((google["property"], google["merchant"]["id"]), (None, "555"))
+        self.assertEqual(len(self.call("GET", "google/options?service=analytics")[1]["options"]), 2)
+        self.call("POST", "google/choose", {"service": "analytics", "choice": {"id": "333", "name": "الموقع"}})
+        self.sign_in("google")
+        self.assertEqual(self.settle("google"), [])  # the answer is remembered
+        self.assertEqual(self.call("GET", "settings")[1]["google"]["property"]["id"], "333")
+
+    def test_a_failed_sign_in_is_explained_until_the_next_try(self):
+        def failure():
+            return self.call("GET", "settings")[1]["tiktok"]["failure"]
+
+        self.assertIsNone(failure())
+        with self.assertLogs("terra.server", "WARNING"):
+            self.assertEqual(self.sign_in("tiktok", code="guess"), "/#/settings?section=tiktok&signed=failed")
+        self.assertIn("جرّب تاني", failure())
+        with self.assertLogs("terra.server", "WARNING"):
+            self.assertEqual(self.ask("GET", "/tiktok?error=access_denied")[1]["Location"], "/#/settings?section=tiktok&signed=failed")
+        self.assertFalse(tiktok_auth.connected())
+        self.sign_in("tiktok")
+        self.assertIsNone(failure())
+
+    def test_the_address_the_browser_returns_to_belongs_to_one_service(self):
+        back = agree(self.call("POST", "tiktok/begin", {})[1]["url"])
+        with self.assertLogs("terra.server", "WARNING"):
+            headers = self.ask("GET", f"/?{urllib.parse.urlencode(back)}")[1]
+        self.assertEqual(headers["Location"], "/#/settings?section=google&signed=failed")
+        self.assertFalse(tiktok_auth.connected() or google_auth.connected())
+        self.assertEqual(self.ask("GET", "/tiktok")[0], 404)
+
+    def test_leaving_a_service_forgets_its_key_and_its_problem(self):
+        self.sign_in("tiktok")
+        db.set_setting("problem:tiktok", {"message": "x", "code": "reconnect", "detail": "", "at": "2026-12-01T00:00:00Z"})
+        self.assertEqual(self.call("POST", "disconnect", {"service": "tiktok"})[0], 200)
+        self.assertFalse(tiktok_auth.connected())
+        self.assertIsNone(db.setting("problem:tiktok"))

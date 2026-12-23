@@ -55,6 +55,17 @@ class ReportsTest(ThreeMonths):
         self.assertIn("مرتب", text)
         self.assertIn("نوفمبر 2026", text)
 
+    def test_the_page_says_which_fees_it_used(self):
+        self.assertNotIn("لارم", self.page())  # the owner wrote their own
+        db.set_setting("fees", None)
+        text = self.page()
+        self.assertIn("رسوم لارم المعلنة: مدى 0.9% وريال، وفيزا وماستركارد 2% وريال", text)
+        self.assertIn("محسوبة بسعر فيزا", text)
+        db.set_setting("fees", {"mada_share": 60})
+        self.assertIn("محسوبة على إن 60% منها مدى", self.page())
+        self.order("late", "2026-11-03", 50, [(1, 1, 50)], method="tamara")
+        self.assertIn("عمولة تمارا", self.page())
+
     def test_names_from_outside_are_never_markup(self):
         self.product(2, '<img src=x onerror="alert(1)">', 50)
         self.order("bad", "2026-11-05", 50, [(2, 1, 50)])

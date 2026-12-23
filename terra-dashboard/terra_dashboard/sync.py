@@ -12,7 +12,7 @@ import threading
 import time
 
 from . import __version__, db, util, vault
-from .connectors import fx, ga4, google_ads, google_auth, merchant, store, tiktok
+from .connectors import fx, ga4, google_ads, google_auth, merchant, store, tiktok, tiktok_auth
 from .net import ApiError
 from .profit import PLATFORMS
 
@@ -32,12 +32,16 @@ def _rate_is_read() -> bool:
 
 SOURCES = {
     "store": ("المتجر", store.sync, store.connected),
-    "tiktok": ("تيك توك", tiktok.sync, lambda: tiktok.connected() and _has_accounts("tiktok")),
+    "tiktok": ("تيك توك", tiktok.sync, lambda: tiktok_auth.connected() and _has_accounts("tiktok")),
     "google": ("جوجل ادز", google_ads.sync, lambda: google_auth.connected() and db.setting("gads_chosen", False)),
     "analytics": ("أنلتكس", ga4.sync, lambda: google_auth.connected() and bool(db.setting("ga_property"))),
     "merchant": ("ميرشنت", merchant.sync, lambda: google_auth.connected() and bool(db.setting("merchant_account"))),
     "fx": ("سعر الصرف", fx.sync, _rate_is_read),
 }
+
+
+def save_problem(source: str, message: str, code: str, detail: str) -> None:
+    db.set_setting(f"problem:{source}", {"message": message, "code": code, "detail": detail, "at": util.now_iso()})
 
 
 class Keeper:
@@ -114,16 +118,12 @@ class Keeper:
         except ApiError as error:
             log.warning("%s: %s (%s)", source, error.message, error.detail)
             db.log_sync(source, began, False, error.message)
-            db.set_setting(f"problem:{source}", {
-                "message": error.message, "code": error.code, "detail": error.detail, "at": util.now_iso(),
-            })
+            save_problem(source, error.message, error.code, error.detail)
         except Exception as error:
             log.exception("%s failed", source)
             db.log_sync(source, began, False, "حصلت مشكلة غير متوقعة.")
-            db.set_setting(f"problem:{source}", {
-                "message": "حصلت مشكلة غير متوقعة. ابعت تقرير المشكلة من الإعدادات.", "code": "unexpected",
-                "detail": f"{type(error).__name__}: {error}"[:300], "at": util.now_iso(),
-            })
+            save_problem(source, "حصلت مشكلة غير متوقعة. ابعت تقرير المشكلة من الإعدادات.", "unexpected",
+                         f"{type(error).__name__}: {error}"[:300])
         finally:
             with self.lock:
                 self.running.pop(source, None)

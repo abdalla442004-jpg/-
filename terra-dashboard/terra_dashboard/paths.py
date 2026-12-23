@@ -12,6 +12,7 @@ WEB_DIR = Path(__file__).resolve().parent / "web"
 CA_FILE = Path(__file__).resolve().parent / "cacert.pem"
 REPORTS_FOLDER = "تقارير تيرا ستور"
 DOCUMENTS = "FDD39AD0-238F-46AF-ADB4-6C85480369C7"
+DOWNLOADS = "374DE290-123F-4565-9164-39C4925E467B"
 
 
 def data_dir() -> Path:
@@ -69,6 +70,19 @@ def reports_dir() -> Path:
         folder = data_dir() / "reports"
         folder.mkdir(parents=True, exist_ok=True)
     return folder
+
+
+def downloads_dir() -> Path:
+    """Where the browser puts a file unless it was told otherwise."""
+    override = os.environ.get("TERRA_DASHBOARD_DOWNLOADS")
+    if override:
+        return Path(override)
+    if os.name == "nt":
+        try:
+            return windows_folder(DOWNLOADS) or Path.home() / "Downloads"
+        except Exception:
+            pass
+    return Path.home() / "Downloads"
 
 
 def log_file() -> Path:

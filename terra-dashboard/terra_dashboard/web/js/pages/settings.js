@@ -1,16 +1,23 @@
 // Connecting the services, and the few numbers only the owner knows.
-import { h, icon, get, post, app, dayText, agoText, digits, percentText, save, UNITS } from '../lib.js';
-import { button, busy, tag, notice, field, input, amountInput, select, toast, confirmBox, dialog, PLATFORM } from '../ui.js';
+import { h, icon, get, post, app, kept, keep, dayText, agoText, digits, percentText, save, UNITS } from '../lib.js';
+import { button, busy, tag, notice, field, input, amountInput, select, toast, confirmBox, dialog, table, PLATFORM } from '../ui.js';
 import { importDialog } from '../import.js';
 
-const REGISTER = 'https://terra-stores.com/';
 const APIS = 'googleads.googleapis.com,analyticsdata.googleapis.com,analyticsadmin.googleapis.com,merchantapi.googleapis.com';
-const link = (href, label) => h('a', { class: 'btn small', href, target: '_blank', rel: 'noopener noreferrer' }, label, icon('external-link', 14));
+const link = (href, label, kind = '') => h('a', { class: `btn ${kind}`, href, target: '_blank', rel: 'noopener noreferrer' }, h('span', null, label), icon('external-link', 15));
 const code = (text) => h('bdi', { dir: 'ltr', class: 'code' }, text);
+const opened = new Set();
+let settling = null;  // the service whose accounts are being looked up after a sign-in
+let redraw = () => {};
 
 export async function draw({ query, reload, go }) {
+  if (query.signed) {
+    history.replaceState(null, '', '#/settings');
+    if (query.signed === 'ok') settling = query.section;
+  }
   const data = await get('settings');
   const again = () => reload({ quiet: true });
+  redraw = again;
   const section = (key, title, state, ...content) => {
     const node = h('details', { class: 'block fold', id: `section-${key}`, open: query.section === key || (!query.section && opened.has(key)) }, h('summary', null, h('h2', null, title), state, icon('chevron-down', 18)), h('div', { class: 'fold-body' }, content));
     node.addEventListener('toggle', () => { if (node.open) opened.add(key); else opened.delete(key); });
@@ -18,10 +25,10 @@ export async function draw({ query, reload, go }) {
   };
   const nodes = [
     section('store', 'المتجر', status(data, ['store'], data.store.connected), storeSection(data, again)),
-    section('google', 'جوجل: الإعلانات وأنلتكس وميرشنت', status(data, ['google', 'analytics', 'merchant'], data.google.connected), googleSection(data, again)),
     section('tiktok', 'تيك توك ادز', status(data, ['tiktok'], data.tiktok.connected), tiktokSection(data, again)),
+    section('google', 'جوجل: الإعلانات وأنلتكس وميرشنت', status(data, ['google', 'analytics', 'merchant'], data.google.connected), googleSection(data, again)),
+    section('fees', 'عمولة الدفع', feesState(data), feesSection(data, again)),
     section('import', 'استيراد أرقام من ملف', null, importSection(data, again)),
-    section('fees', 'عمولة بوابة الدفع', data.fees.default || Object.keys(data.fees.methods).length ? tag('مكتوبة', 'good', 'check') : tag('مش مكتوبة', 'warn', 'triangle-alert'), feesSection(data, again)),
     section('fx', 'سعر الصرف', fxState(data), fxSection(data, again)),
     section('other', 'التحديث والتقارير والمساعدة', null, otherSection(data, again, go)),
   ];
@@ -30,28 +37,36 @@ export async function draw({ query, reload, go }) {
     history.replaceState(null, '', '#/settings');
     setTimeout(() => document.getElementById(`section-${query.section}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
   }
+  if (query.signed === 'ok') settle(query.section, again);
   return nodes;
 }
 
-const opened = new Set();
-
 function status(data, keys, connected) {
   const found = keys.map((key) => data.sources[key]);
-  if (found.some((source) => source.running)) return tag('بيحدّث', 'calm', 'refresh-cw');
-  if (connected && found.some((source) => source.ready && source.problem)) return tag('محتاج مراجعة', 'bad', 'triangle-alert');
+  if (keys.includes(settling) || found.some((source) => source.running)) return tag('بيحدّث', 'calm', 'refresh-cw');
+  if (connected && found.some((source) => source.problem)) return tag('محتاج مراجعة', 'bad', 'triangle-alert');
   if (connected && found.some((source) => source.ready)) return tag('شغّال', 'good', 'check');
   return connected ? tag('كمّل الاختيار', 'warn', 'triangle-alert') : tag('مش مربوط', 'faint');
 }
 
-function health(data, key) {
+// How a service is doing: its last refresh, or what stopped it and the way out.
+function health(data, key, again) {
   const source = data.sources[key];
-  if (!source.ready) return null;
   if (source.running) return h('p', { class: 'soft' }, source.running.text);
-  if (source.problem) return notice('bad', source.problem.message, button('جرّب تاني', { small: true, onClick: (event) => busy(event.currentTarget, () => post('sync', { sources: [key] })) }));
-  return source.last_good ? h('p', { class: 'soft' }, `آخر تحديث ${agoText(source.last_good)}. ${source.message || ''}`) : null;
+  if (source.problem) return notice('bad', source.problem.message, wayOut(data, key, source, again));
+  return source.ready && source.last_good ? h('p', { class: 'soft' }, `آخر تحديث ${agoText(source.last_good)}. ${source.message || ''}`) : null;
 }
 
-const cut = (service, label, again) => button('افصل', { kind: 'ghost', small: true, onClick: async () => {
+function wayOut(data, key, source, again) {
+  const service = { tiktok: 'tiktok', google: 'google', analytics: 'google', merchant: 'google' }[key];
+  const reason = source.problem.code;
+  if (service && ['reconnect', 'scope', 'permission', 'empty'].includes(reason)) return login(data, service, 'سجّل دخول', { small: true });
+  if (reason === 'disabled' || reason === 'access') return button('افتح الخطوة', { small: true, onClick: () => googleGuide(data, reason === 'access' ? 3 : 1) });
+  if (reason === 'unregistered') return button('سجّل المشروع', { small: true, onClick: () => registerProject(again) });
+  return source.ready ? button('جرّب تاني', { small: true, onClick: (event) => busy(event.currentTarget, () => post('sync', { sources: [key] })) }) : null;
+}
+
+const cut = (service, label, again) => button('افصل', { kind: 'ghost', onClick: async () => {
   if (await confirmBox(`تفصل ${label}؟`, 'المفتاح هيتمسح من الجهاز، والأرقام اللي اتقرت هتفضل موجودة.', 'افصل', { danger: true })) {
     await post('disconnect', { service });
     toast(`${label} اتفصل.`);
@@ -61,117 +76,179 @@ const cut = (service, label, again) => button('افصل', { kind: 'ghost', small
 
 const steps = (...items) => h('ol', { class: 'steps' }, items.filter(Boolean).map((item) => h('li', null, h('div', null, item))));
 
-// ------------------------------------------------------------ store
+// ------------------------------------------------------------ signing in
 
-function storeSection(data, again) {
-  const { store } = data;
-  const key = input({ type: 'password', dir: 'ltr', placeholder: 'terra_live_…', 'aria-label': 'مفتاح المتجر' });
-  const form = h('form', { class: 'inline-form', onSubmit: (event) => {
-    event.preventDefault();
-    busy(event.submitter, async () => {
-      await post('store/connect', { key: key.value });
-      key.value = '';
-      toast('المتجر اتربط. بنحمّل المنتجات والطلبات، وده بياخد كام دقيقة أول مرة.');
-      again();
-    });
-  } }, key, button(store.connected ? 'غيّر المفتاح' : 'اربط المتجر', { kind: 'primary', type: 'submit' }));
-  const check = store.check;
+const LOGIN = { tiktok: 'سجّل دخول بتيك توك', google: 'سجّل دخول بجوجل' };
+
+// Opens the platform's own sign-in page, which sends the browser back here.
+function login(data, service, label = LOGIN[service], options = {}) {
+  return button(label, { kind: 'primary', ...options, onClick: (event) => busy(event.currentTarget, async () => {
+    if (service === 'google' && !data.google.client) googleGuide(data);
+    else location.href = (await post(`${service}/begin`)).url;
+  }) });
+}
+
+// Back from a sign-in: accounts that leave no choice are chosen by the server,
+// and the rest are asked for one after the other.
+async function settle(service, again) {
+  let ask = [], failed = [];
+  try {
+    ({ ask, failed } = await post('settle', { service }));
+    if (!ask.length && !failed.length) toast(`${PLATFORM[service]} اتربط. بنحمّل الأرقام، ممكن تاخد دقايق أول مرة.`);
+  } catch (error) { toast(error.message, 'bad'); }
+  settling = null;
+  await again();
+  try {
+    for (const source of ask) await (source in PLATFORM ? pickAccounts(source, again) : pickOne(source, null, again));
+  } catch (error) { toast(error.message, 'bad'); }
+}
+
+function service(data, key, name, text, chosen, granted, choose, again) {
+  return h('div', { class: 'service' },
+    h('div', { class: 'service-head' }, h('div', null, h('strong', null, name), h('small', null, chosen || text)),
+      granted ? button(chosen ? 'غيّر' : 'اختار الحساب', { small: true, kind: chosen ? 'plain' : 'primary', onClick: (event) => busy(event.currentTarget, choose) }) : null),
+    granted ? data.google.ended && key !== 'tiktok' ? null : health(data, key, again)
+      : notice('warn', 'الموافقة عليه ناقصة. سجّل دخول تاني وعلّم على كل الصلاحيات.', login(data, 'google', 'سجّل دخول', { small: true })));
+}
+
+const accountNames = (data, where) => data.accounts.filter((item) => item.platform === where && item.enabled && item.id).map((item) => item.name).join('، ');
+const looking = () => h('p', { class: 'soft' }, 'دخلت. بنشوف حساباتك…');
+
+function tiktokSection(data, again) {
+  const { tiktok } = data;
+  if (settling === 'tiktok') return looking();
   return [
-    health(data, 'store'),
-    store.loading_from ? notice('', `بنحمّل الطلبات القديمة. وصلنا لـ ${dayText(store.loading_from)}، والباقي بيكمّل مع كل تحديث.`) : null,
-    check ? h('p', { class: 'soft' }, `مراجعة آخر 30 يوم: المتجر ${digits(check.theirs, 0)} ريال، واللوحة ${digits(check.ours, 0)} ريال.`) : null,
-    store.connected ? null : steps(
-      'افتح لوحة تحكم متجر تيرا، وروح لصفحة مفاتيح API.',
-      h('span', null, 'اعمل مفتاح جديد بصلاحية ', h('strong', null, 'قراءة بس'), ' للطلبات والمنتجات والتقارير. متدّيش المفتاح أي صلاحية تعديل.'),
-      'انسخ المفتاح والزقه هنا. بيتحفظ مشفّر على جهازك.'),
-    form,
-    h('p', { class: 'note' }, 'اللوحة بتحفظ رقم الطلب والمبلغ والمنتجات بس. أسماء العملاء وأرقامهم وإيميلاتهم مش بتتحفظ.'),
-    store.connected ? cut('store', 'المتجر', again) : null,
+    tiktok.failure ? notice('bad', tiktok.failure) : null,
+    tiktok.connected ? [
+      service(data, 'tiktok', 'حسابات الإعلانات', 'لسه مخترتش حساب', accountNames(data, 'tiktok'), true, () => pickAccounts('tiktok', again), again),
+      h('div', { class: 'chips' }, login(data, 'tiktok', 'سجّل دخول تاني', { kind: 'plain' }), cut('tiktok', 'تيك توك', again)),
+    ] : [
+      h('p', null, 'ادخل بالحساب اللي بتفتح بيه TikTok Ads Manager ووافق، وهترجع هنا لوحدك.'),
+      h('div', null, login(data, 'tiktok')),
+      h('p', { class: 'note' }, 'الباسورد بيتكتب في صفحة تيك توك نفسها، واللوحة مش بتشوفه.'),
+    ],
   ];
 }
 
 // ------------------------------------------------------------ Google
 
+const unverified = () => ['هتظهر صفحة تحذير إن جوجل لسه مراجعش التطبيق. ده طبيعي لأنه مشروعك إنت: اضغط ', code('Advanced'), ' (الخيارات المتقدمة)، وبعدها اللينك اللي بيظهر تحتها، وعلّم على كل الصلاحيات.'];
+
 function googleSection(data, again) {
   const { google } = data;
-  const trouble = google.back || (google.problem ? 'ربط جوجل انتهى. اضغط «اربط جوجل» تاني.' : null);
+  if (settling === 'google') return looking();
+  const guide = button('خطوات التجهيز', { onClick: () => googleGuide(data) });
+  return [
+    google.failure ? notice('bad', google.failure) : null,
+    google.connected && google.ended ? notice('bad', 'دخول جوجل انتهى، والأرقام واقفة لحد ما تدخل تاني.', login(data, 'google', 'سجّل دخول', { small: true })) : null,
+    google.connected ? [
+      h('div', null,
+        service(data, 'google', 'جوجل ادز', 'الحملات والصرف والتحكم', accountNames(data, 'google'), google.granted.includes('ads'), () => pickAccounts('google', again), again),
+        service(data, 'analytics', 'أنلتكس', 'كل طلب جه من أنهي حملة', google.property?.name, google.granted.includes('analytics'), () => pickOne('analytics', google.property, again), again),
+        service(data, 'merchant', 'ميرشنت', 'المنتجات الظاهرة والمرفوضة', google.merchant?.name, google.granted.includes('merchant'), () => pickOne('merchant', google.merchant, again), again)),
+      h('div', { class: 'chips' }, login(data, 'google', 'سجّل دخول تاني', { kind: 'plain' }), guide, cut('google', 'جوجل', again)),
+    ] : [
+      h('p', null, 'ادخل بالإيميل اللي بتفتح بيه إعلانات جوجل وأنلتكس وميرشنت ووافق، وهترجع هنا لوحدك.'),
+      h('div', { class: 'chips' }, login(data, 'google'), google.client ? guide : null),
+      h('p', { class: 'note' }, google.client ? unverified() : 'أول مرة بس، جوجل بيطلب مشروع مجاني باسمك قبل ما يفتح الأرقام. هنعمله سوا في 5 خطوات، وبعدها الدخول ضغطة واحدة.'),
+    ],
+  ];
+}
+
+const GUIDE = [
+  ['اعمل مشروع', ['ادخل بنفس الإيميل اللي بتفتح بيه إعلانات جوجل. اكتب الاسم Terra Dashboard واضغط ', code('Create'), '.'],
+    [['https://console.cloud.google.com/projectcreate', 'افتح صفحة المشروع']]],
+  ['فعّل الخدمات', ['اختار المشروع اللي عملته، واضغط ', code('Next'), ' وبعدها ', code('Enable'), '.'],
+    [[`https://console.cloud.google.com/flows/enableapi?apiid=${APIS}`, 'افتح صفحة التفعيل']]],
+  ['شاشة الموافقة', ['في الصفحة الأولى اضغط ', code('Get started'), '، اكتب اسم وإيميلك، واختار ', code('External'), '. وفي التانية اضغط ', code('Publish app'), ' لحد ما تبقى ', code('In production'), '، عشان الدخول ميتقفلش كل 7 أيام.'],
+    [['https://console.cloud.google.com/auth/overview', 'الصفحة الأولى'], ['https://console.cloud.google.com/auth/audience', 'الصفحة التانية']]],
+  ['تصريح الإعلانات', ['اضغط ', code('Manage'), ' لو ظهرت. في Overview افتح ', code('Upgrade access level'), '، واضغط ', code('Apply for access'), '. الموافقة غالبًا بتيجي على طول.'],
+    [['https://console.cloud.google.com/apis/library/googleads.googleapis.com', 'افتح Google Ads API']]],
+  ['ملف الدخول', ['اضغط ', code('Create client'), '، واختار ', code('Desktop app'), '، واضغط ', code('Create'), '. قبل ما تقفل النافذة اضغط ', code('Download JSON'), '، واللوحة هتلاقي الملف لوحدها.'],
+    [['https://console.cloud.google.com/auth/clients', 'افتح صفحة الملف']]],
+];
+
+// Google opens an account's numbers only to a registered project, so the owner
+// makes a free one, once. One step is on screen at a time and its place is kept.
+function googleGuide(data, at) {
+  const held = kept('google-guide', { step: 0, since: Date.now() });
+  const place = { step: Math.min(at ?? held.step, GUIDE.length - 1), since: data.google.client ? Date.now() : held.since };
+  const body = h('div', { class: 'guide' });
+  const waiting = h('div', { role: 'status' });
+  let timer, turn = 0, done = false;
+  const move = (step) => { place.step = step; keep('google-guide', place); show(); };
+  const ready = (project) => {
+    done = true;
+    data.google.client = { project };
+    body.replaceChildren(notice('good', ['الملف وصل، والمشروع جاهز: ', code(project || 'Google')]), h('h3', null, 'فاضل الدخول'), h('p', null, unverified()), h('div', null, login(data, 'google')));
+  };
+  const tell = (words, bad) => { if (waiting.textContent !== words) waiting.replaceChildren(bad ? notice('bad', words) : h('p', { class: 'soft' }, words)); };
+  const look = async () => {
+    const mine = ++turn;
+    clearTimeout(timer);
+    if (done || place.step < GUIDE.length - 1 || !body.isConnected) return;
+    try {
+      const { found, project } = await post('google/look', { since: place.since });
+      if (found && !done) ready(project);
+      else tell('مستنيين الملف في مجلد التنزيلات…');
+    } catch (error) { tell(error.message, true); }
+    if (mine === turn) timer = setTimeout(look, 2000);
+  };
   const file = h('input', { type: 'file', accept: '.json,application/json', class: 'hidden-input', onChange: async () => {
     if (!file.files[0]) return;
-    try {
-      await post('google/client', { text: await file.files[0].text() });
-      toast('ملف جوجل اتحفظ. اضغط «اربط جوجل».');
-      again();
-    } catch (error) { toast(error.message, 'bad'); file.value = ''; }
+    try { ready((await post('google/client', { text: await file.files[0].text() })).project); } catch (error) { toast(error.message, 'bad'); file.value = ''; }
   } });
-  const join = button(google.connected ? 'اربط جوجل تاني' : 'اربط جوجل', { kind: google.connected ? 'plain' : 'primary', disabled: !google.client, onClick: (event) => busy(event.currentTarget, async () => {
-    location.href = (await post('google/begin')).url;
-  }) });
-  const guide = [
-    h('p', null, 'جوجل بيطلب مشروع باسمك عشان يفتح الأرقام. الخطوات دي مرة واحدة، والمشروع مجاني.'),
-    steps(
-      h('div', null, h('strong', null, 'اعمل مشروع'), h('p', null, 'سمّيه Terra Dashboard واضغط Create.'), link('https://console.cloud.google.com/projectcreate', 'افتح صفحة المشروع')),
-      h('div', null, h('strong', null, 'فعّل الخدمات'), h('p', null, 'اختار المشروع، واضغط Next وبعدها Enable. هيتفعّل الأربعة مرة واحدة: Google Ads وAnalytics Data وAnalytics Admin وMerchant.'), link(`https://console.cloud.google.com/flows/enableapi?apiid=${APIS}`, 'فعّل الخدمات')),
-      h('div', null, h('strong', null, 'شاشة الموافقة'), h('p', null, 'اضغط Get started، اكتب اسم وإيميلك، واختار ', code('External'), '. بعد ما تخلص افتح Audience واضغط ', code('Publish app'), ' لحد ما تبقى ', code('In production'), '. لو سبتها Testing، الربط هيفصل كل 7 أيام.'),
-        h('div', { class: 'chips' }, link('https://console.cloud.google.com/auth/overview', 'افتح الشاشة'), link('https://console.cloud.google.com/auth/audience', 'افتح Audience'))),
-      h('div', null, h('strong', null, 'ملف الربط'), h('p', null, 'اضغط Create client، واختار النوع ', code('Desktop app'), '، وبعدها ', code('Download JSON'), ' على طول. جوجل مش بيوريك السر تاني بعد ما تقفل النافذة.'), link('https://console.cloud.google.com/auth/clients', 'افتح Clients')),
-      h('div', null, h('strong', null, 'اطلب Explorer access لجوجل ادز'), h('p', null, 'افتح صفحة Google Ads API واضغط Manage لو ظهرت. في Overview افتح Upgrade access level، واضغط Apply for access. الموافقة غالبًا تلقائية.'), link('https://console.cloud.google.com/apis/library/googleads.googleapis.com', 'افتح Google Ads API')),
-      h('div', null, h('strong', null, 'ارفع الملف واربط'), h('p', null, 'جوجل هيقولك إن التطبيق مش متراجع (unverified). ده طبيعي لأنه تطبيقك إنت: اضغط Advanced وبعدها Go to، وعلّم على كل الصلاحيات.'))),
-  ];
-  return [
-    trouble ? notice('bad', trouble) : null,
-    google.connected ? null : guide,
-    h('div', { class: 'chips' }, h('label', { class: `btn ${google.client ? '' : 'primary'}` }, icon('file-up', 17), h('span', null, google.client ? 'غيّر الملف' : 'ارفع ملف JSON'), file), join, google.connected ? cut('google', 'جوجل', again) : null),
-    google.client ? h('p', { class: 'note' }, 'المشروع: ', code(google.client.project || '—')) : null,
-    google.connected ? [
-      service(data, 'google', 'جوجل ادز', 'الحملات والصرف والتحكم', data.accounts.filter((item) => item.platform === 'google' && item.enabled && item.id).map((item) => item.name).join('، '), google.granted.includes('ads'), () => pickAccounts('google', again)),
-      service(data, 'analytics', 'أنلتكس', 'كل طلب جه من أنهي حملة', google.property?.name, google.granted.includes('analytics'), () => pickOne('analytics', 'اختار موقع المتجر', google.property, again)),
-      service(data, 'merchant', 'ميرشنت', 'المنتجات الظاهرة والمرفوضة', google.merchant?.name, google.granted.includes('merchant'), () => pickOne('merchant', 'اختار حساب ميرشنت', google.merchant, again), data.sources.merchant.problem?.code === 'unregistered' ? () => registerProject(again) : null),
-      h('details', { class: 'sub' }, h('summary', null, 'خطوات جوجل كاملة'), guide),
-    ] : null,
-  ];
+  const show = () => {
+    const [title, text, links] = GUIDE[place.step];
+    const last = place.step === GUIDE.length - 1;
+    body.replaceChildren(
+      h('div', { class: 'guide-bar' }, GUIDE.map(([name], index) => h('button', { type: 'button', class: index < place.step ? 'done' : '', title: name, 'aria-label': `خطوة ${index + 1}: ${name}`, 'aria-current': index === place.step ? 'step' : undefined, onClick: () => move(index) }))),
+      h('div', null, h('small', null, `خطوة ${place.step + 1} من ${GUIDE.length}`), h('h3', null, title)),
+      h('p', null, text),
+      h('div', { class: 'chips' }, links.map(([href, label]) => link(href, label, 'primary'))),
+      ...(last ? [waiting, h('p', { class: 'note' }, 'لو نزل في مكان تاني: ', h('label', { class: 'link' }, 'اختار الملف بإيدك', file))] : []),
+      h('div', { class: 'dialog-actions' }, last ? null : button('خلّصتها، اللي بعدها', { onClick: () => move(place.step + 1) }), place.step ? button('ارجع', { kind: 'ghost', onClick: () => move(place.step - 1) }) : null));
+    look();
+  };
+  const back = () => { if (!document.hidden) look(); };
+  document.addEventListener('visibilitychange', back);
+  dialog('تجهيز جوجل، مرة واحدة بس', body, { onClose: () => { clearTimeout(timer); document.removeEventListener('visibilitychange', back); if (done) redraw(); } });
+  show();
 }
 
-function service(data, key, name, text, chosen, granted, choose, register) {
-  return h('div', { class: 'service' },
-    h('div', { class: 'service-head' }, h('div', null, h('strong', null, name), h('small', null, chosen || text)),
-      granted ? button(chosen ? 'غيّر' : 'اختار الحساب', { small: true, kind: chosen ? 'plain' : 'primary', onClick: (event) => busy(event.currentTarget, choose) }) : tag('من غير موافقة', 'warn', 'triangle-alert')),
-    granted ? null : h('small', null, 'اربط جوجل تاني وعلّم على كل الصلاحيات.'),
-    health(data, key), register ? button('سجّل المشروع', { kind: 'primary', small: true, onClick: register }) : null);
-}
+// ------------------------------------------------------------ choosing accounts
 
-async function pickOne(name, title, chosen, again) {
+const TITLES = { analytics: 'اختار موقع المتجر في أنلتكس', merchant: 'اختار حساب ميرشنت' };
+
+async function pickOne(name, chosen, again) {
   const { options } = await get('google/options', { service: name });
-  if (!options.length) { toast('مفيش حسابات للإيميل ده. اربط بالإيميل اللي بتفتح بيه الخدمة.', 'bad'); return; }
-  const box = dialog(title, h('ul', { class: 'options' }, options.map((item) => h('li', null, h('button', { type: 'button', 'aria-pressed': String(item.id === chosen?.id), onClick: (event) => busy(event.currentTarget, async () => {
-    await post('google/choose', { service: name, choice: { id: item.id, name: item.name } });
-    box.close();
-    toast('اتحفظ. بنحمّل الأرقام.');
-    again();
-  }) }, h('strong', null, item.name || item.id), h('small', null, [item.account, item.id].filter(Boolean).join(' · ')))))));
-}
-
-function accountsDialog(options, title, done) {
-  const boxes = options.map((item) => h('input', { type: 'checkbox', checked: item.on, value: item.id }));
-  const box = dialog(title, h('form', { class: 'form', onSubmit: (event) => {
-    event.preventDefault();
-    busy(event.submitter, async () => {
-      await done(options.map((item, index) => ({ ...item, on: boxes[index].checked })));
+  if (!options.length) { toast('مفيش حسابات للإيميل ده. ادخل بالإيميل اللي بتفتح بيه الخدمة.', 'bad'); return; }
+  await new Promise((closed) => {
+    const box = dialog(TITLES[name], h('ul', { class: 'options' }, options.map((item) => h('li', null, h('button', { type: 'button', 'aria-pressed': String(item.id === chosen?.id), onClick: (event) => busy(event.currentTarget, async () => {
+      await post('google/choose', { service: name, choice: { id: item.id, name: item.name } });
       box.close();
-    });
-  } }, h('p', { class: 'soft' }, 'علّم على حسابات تيرا بس. صرف أي حساب معلّم عليه بيتخصم من ربح المتجر.'),
-  h('ul', { class: 'options' }, options.map((item, index) => h('li', null, h('label', null, boxes[index], h('span', null, h('strong', null, item.name), h('small', null, `${UNITS[item.currency] || item.currency} · `, code(item.id))))))),
-  h('div', { class: 'dialog-actions' }, button('احفظ', { kind: 'primary', type: 'submit' }))));
+      toast('اتحفظ. بنحمّل الأرقام.');
+      again();
+    }) }, h('strong', null, item.name || item.id), h('small', null, [item.account, item.id].filter(Boolean).join(' · ')))))), { onClose: closed });
+  });
 }
 
 async function pickAccounts(where, again) {
-  const { options } = await (where === 'google' ? get('google/options', { service: 'ads' }) : get('tiktok/accounts'));
-  if (!options.length) { toast('مفيش حسابات إعلانات للربط ده.', 'bad'); return; }
-  if (options.length === 1 && !options[0].on) options[0].on = true;
-  accountsDialog(options, `حسابات ${PLATFORM[where]}`, async (accounts) => {
-    if (where === 'google') await post('google/choose', { service: 'ads', choice: accounts });
-    else await post('accounts', { platform: where, accounts });
-    toast('اتحفظ. بنحمّل الأرقام، ممكن تاخد دقايق أول مرة.');
-    again();
+  const { options } = await get('accounts', { platform: where });
+  if (!options.length) { toast('الحساب اللي دخلت بيه مفيهوش حسابات إعلانات.', 'bad'); return; }
+  const boxes = options.map((item) => h('input', { type: 'checkbox', checked: item.on || options.length === 1, value: item.id }));
+  await new Promise((closed) => {
+    const box = dialog(`حسابات ${PLATFORM[where]}`, h('form', { class: 'form', onSubmit: (event) => {
+      event.preventDefault();
+      busy(event.submitter, async () => {
+        await post('accounts', { platform: where, accounts: options.map((item, index) => ({ ...item, on: boxes[index].checked })) });
+        box.close();
+        toast('اتحفظ. بنحمّل الأرقام، ممكن تاخد دقايق أول مرة.');
+        again();
+      });
+    } }, h('p', { class: 'soft' }, 'علّم على حسابات تيرا بس. صرف أي حساب معلّم عليه بيتخصم من ربح المتجر.'),
+    h('ul', { class: 'options' }, options.map((item, index) => h('li', null, h('label', null, boxes[index], h('span', null, h('strong', null, item.name), h('small', null, `${UNITS[item.currency] || item.currency} · `, code(item.id))))))),
+    h('div', { class: 'dialog-actions' }, button('احفظ', { kind: 'primary', type: 'submit' }))), { onClose: closed });
   });
 }
 
@@ -190,46 +267,32 @@ function registerProject(again) {
   email.focus();
 }
 
-// ------------------------------------------------------------ TikTok
+// ------------------------------------------------------------ store
 
-function tiktokSection(data, again) {
-  const { tiktok } = data;
-  const id = input({ dir: 'ltr', inputmode: 'numeric', value: tiktok.app?.id || '', placeholder: '7…' });
-  const secret = input({ type: 'password', dir: 'ltr', placeholder: tiktok.app ? 'محفوظ. اكتبه تاني لو اتغيّر' : '' });
-  const redirect = input({ dir: 'ltr', value: tiktok.app?.redirect || REGISTER });
-  const address = input({ dir: 'ltr', placeholder: `${REGISTER}?auth_code=…` });
-  const leave = async (event) => busy(event.currentTarget || event.submitter, async () => {
-    const { url } = secret.value || !tiktok.app ? await post('tiktok/app', { id: id.value, secret: secret.value, redirect: redirect.value }) : await post('tiktok/permission');
-    window.open(url, '_blank', 'noopener');
-    toast('صفحة تيك توك اتفتحت. وافق، وارجع هنا بالرابط.');
-    secret.value = '';
-  });
-  const finish = (event) => {
+function storeSection(data, again) {
+  const { store } = data;
+  const key = input({ type: 'password', dir: 'ltr', placeholder: 'terra_live_…', 'aria-label': 'مفتاح المتجر' });
+  const form = h('form', { class: 'inline-form', onSubmit: (event) => {
     event.preventDefault();
     busy(event.submitter, async () => {
-      const { options } = await post('tiktok/finish', { address: address.value });
-      address.value = '';
-      accountsDialog(options, 'حسابات تيك توك', async (accounts) => {
-        await post('accounts', { platform: 'tiktok', accounts });
-        toast('تيك توك اتربط. بنحمّل الأرقام، ممكن تاخد دقايق أول مرة.');
-        again();
-      });
+      await post('store/connect', { key: key.value });
+      key.value = '';
+      toast('المتجر اتربط. بنحمّل المنتجات والطلبات، وده بياخد كام دقيقة أول مرة.');
+      again();
     });
-  };
-  const chosen = data.accounts.filter((item) => item.platform === 'tiktok' && item.enabled && item.id);
-  const guide = steps(
-    h('div', null, h('strong', null, 'سجّل كمطوّر'), h('p', null, 'ادخل بحساب تيك توك للأعمال بتاع تيرا، وسجّل كمطوّر. ممكن يطلب إيميل على دومين المتجر.'), link('https://business-api.tiktok.com/portal', 'افتح بوابة تيك توك')),
-    h('div', null, h('strong', null, 'اعمل تطبيق'), h('p', null, 'من My Apps اضغط Create App. الاسم Terra Dashboard، وفي Advertiser redirect URL اكتب ', code(REGISTER), '. الصلاحيات: Ad Account Management وAds Management وReporting.')),
-    h('div', null, h('strong', null, 'استنى الموافقة'), h('p', null, 'بتاخد من يومين لأسبوع شغل. في الوقت ده استورد ملف الأرقام من تحت، واللوحة هتشتغل بيه.')),
-    h('div', null, h('strong', null, 'انسخ App ID و Secret'), h('div', { class: 'form' }, h('div', { class: 'form-row' }, field('App ID', id), field('Secret', secret)), field('رابط الرجوع', redirect, { hint: 'لازم يكون نفس المكتوب في التطبيق بالحرف' }), h('div', null, button('احفظ وافتح صفحة الموافقة', { kind: 'primary', onClick: leave })))),
-    h('div', null, h('strong', null, 'الزق الرابط'), h('p', null, 'بعد ما توافق، المتصفح هيفتح المتجر ورابط طويل فيه ', code('auth_code'), '. انسخ الرابط كله من فوق والزقه هنا. صالح لساعة ومرة واحدة.'),
-      h('form', { class: 'inline-form', onSubmit: finish }, address, button('كمّل الربط', { kind: 'primary', type: 'submit' }))));
+  } }, key, button(store.connected ? 'غيّر المفتاح' : 'اربط المتجر', { kind: 'primary', type: 'submit' }));
+  const check = store.check;
   return [
-    health(data, 'tiktok'),
-    tiktok.connected ? h('div', { class: 'service' }, h('div', { class: 'service-head' }, h('div', null, h('strong', null, 'حسابات الإعلانات'), h('small', null, chosen.map((item) => item.name).join('، ') || 'لسه مخترتش حساب')),
-      button('اختار الحسابات', { small: true, onClick: (event) => busy(event.currentTarget, () => pickAccounts('tiktok', again)) }))) : null,
-    tiktok.connected ? h('details', { class: 'sub' }, h('summary', null, 'اربط من جديد'), guide) : guide,
-    tiktok.connected ? cut('tiktok', 'تيك توك', again) : null,
+    health(data, 'store', again),
+    store.loading_from ? notice('', `بنحمّل الطلبات القديمة. وصلنا لـ ${dayText(store.loading_from)}، والباقي بيكمّل مع كل تحديث.`) : null,
+    check ? h('p', { class: 'soft' }, `مراجعة آخر 30 يوم: المتجر ${digits(check.theirs, 0)} ريال، واللوحة ${digits(check.ours, 0)} ريال.`) : null,
+    store.connected ? null : steps(
+      'افتح لوحة تحكم متجر تيرا، وروح لصفحة مفاتيح API.',
+      h('span', null, 'اعمل مفتاح جديد بصلاحية ', h('strong', null, 'قراءة بس'), ' للطلبات والمنتجات والتقارير. متدّيش المفتاح أي صلاحية تعديل.'),
+      'انسخ المفتاح والزقه هنا. بيتحفظ مشفّر على جهازك.'),
+    form,
+    h('p', { class: 'note' }, 'اللوحة بتحفظ رقم الطلب والمبلغ والمنتجات بس. أسماء العملاء وأرقامهم وإيميلاتهم مش بتتحفظ.'),
+    store.connected ? cut('store', 'المتجر', again) : null,
   ];
 }
 
@@ -238,7 +301,7 @@ function tiktokSection(data, again) {
 function importSection(data, again) {
   const known = data.accounts.filter((item) => item.days);
   return [
-    h('p', null, 'لحد ما الربط المباشر يخلص، نزّل تقرير الحملات من تيك توك أو جوجل وارفعه هنا. لما الربط يشتغل، أرقامه بتحل محل الملف لوحدها.'),
+    h('p', null, 'نزّل تقرير الحملات من تيك توك أو جوجل وارفعه هنا. ولما تسجّل دخول، أرقام المنصة بتحل محل الملف لوحدها.'),
     h('div', { class: 'chips' }, button('استورد أرقام إعلانات', { kind: 'primary', name: 'file-up', onClick: () => importDialog('ads', again) }), button('استورد تكلفة المنتجات', { name: 'file-up', onClick: () => importDialog('costs', again) })),
     known.length ? h('ul', { class: 'lines' }, known.map((item) => h('li', null, h('span', null, h('strong', null, item.name), h('small', null, PLATFORM[item.platform])), h('span', { class: 'soft' }, `لحد ${dayText(item.last_day)}`)))) : null,
   ];
@@ -246,31 +309,66 @@ function importSection(data, again) {
 
 // ------------------------------------------------------------ fees and rates
 
+const missingFees = (data) => data.methods.some((item) => item.source === 'unknown');
+// The owner wrote a fee in the place of a published one.
+const ownFees = (data) => Boolean(data.fees.default) || data.methods.some((item) => item.source === 'own' && item.kind !== 'contract');
+
+function feesState(data) {
+  if (missingFees(data)) return tag('محتاجة رقم', 'warn', 'triangle-alert');
+  return ownFees(data) ? tag('مكتوبة بإيدك', 'calm') : tag('رسوم لارم المعلنة', 'good', 'check');
+}
+
 function feesSection(data, again) {
-  const saved = data.fees;
+  const { fees, methods } = data;
+  const riyals = (value, places) => `${digits(value, places)} ريال`;
+  const on20 = (rule) => riyals((20 * rule.percent / 100 + rule.fixed) * (1 + rule.vat / 100), 2);
+  const known = ({ percent, fixed }) => [percent ? h('bdi', { dir: 'ltr' }, `${percent}%`) : null, percent ? ' + ' : null, riyals(fixed, 0)];
+  const prices = table([
+    { key: 'name', label: 'طريقة الدفع', cell: ([name]) => name },
+    { key: 'fee', label: 'الرسوم', cell: ([, rule]) => rule ? known(rule) : 'رسوم البطاقة اللي وراها' },
+    { key: 'example', label: 'طلب بـ 20 ريال، بالضريبة', align: 'num', cell: ([, rule]) => rule ? on20(rule) : '—' },
+  ], [['مدى', fees.published.mada], ['فيزا وماستركارد', fees.published.cards], ['Apple Pay', null], ['استرجاع طلب', fees.published.refund]]);
+
+  const share = amountInput({ value: fees.mada_share === null ? '' : String(fees.mada_share), placeholder: '0' });
   const rule = (values) => ({
-    percent: amountInput({ value: values?.percent ? String(values.percent) : '', placeholder: '0' }), fixed: amountInput({ value: values?.fixed ? String(values.fixed) : '', placeholder: '0' }),
-    vat: amountInput({ value: values ? String(values.vat ?? 15) : '15' }),
+    percent: amountInput({ value: values ? String(values.percent) : '', placeholder: '0' }), fixed: amountInput({ value: values ? String(values.fixed) : '', placeholder: '0' }),
+    vat: amountInput({ value: values ? String(values.vat) : '15' }),
   });
-  const read = (nodes) => Object.fromEntries(Object.entries(nodes).map(([key, node]) => [key, node.value]));
-  const main = rule(saved.default);
   const line = (nodes) => h('div', { class: 'form-row three' }, field('نسبة %', nodes.percent), field('مبلغ ثابت بالريال', nodes.fixed), field('ضريبة على العمولة %', nodes.vat));
-  const special = data.methods.filter((item) => item.method).map((item) => ({ ...item, nodes: rule(saved.methods[item.method]) }));
-  const total = data.methods.reduce((sum, item) => sum + item.orders, 0) || 1;
+  const typed = (nodes) => nodes.percent.value !== '' || nodes.fixed.value !== '';
+  const read = (nodes) => ({ percent: nodes.percent.value || '0', fixed: nodes.fixed.value, vat: nodes.vat.value });
+  const main = rule(fees.default);
+  const total = methods.reduce((sum, item) => sum + item.orders, 0) || 1;
+  const each = methods.map((item) => ({ ...item, nodes: rule(fees.methods[item.method]) }));
+  const card = (item, note) => h('div', { class: 'service' }, h('div', { class: 'service-head' }, h('div', null, h('strong', null, item.name), h('small', null, `${percentText(item.orders / total)} من الطلبات`)), note), line(item.nodes));
+  // Fees nobody publishes stay in sight, before and after they are written.
+  const asked = each.filter((item) => item.kind === 'contract' && (item.source === 'unknown' || fees.methods[item.method]));
+  const rest = each.filter((item) => !asked.includes(item));
+  const missing = missingFees(data), written = ownFees(data);
+
+  const contracts = Object.fromEntries(methods.filter((item) => item.kind === 'contract' && fees.methods[item.method]).map((item) => [item.method, fees.methods[item.method]]));
+  const store = (wanted) => busy(wanted.button, async () => {
+    await post('settings', { fees: wanted.fees });
+    toast('اتحفظ، والربح اتحسب من جديد.');
+    again();
+  });
+  const actions = h('div', { class: 'dialog-actions' }, button('احفظ', { kind: 'primary', type: 'submit' }));
+  const own = h('details', { class: 'sub', open: written }, h('summary', null, 'عندي عقد برسوم مختلفة'),
+    h('p', { class: 'note' }, 'اللي تكتبه هنا بيحل محل الرسوم المعلنة.'), line(main),
+    rest.length ? [h('p', { class: 'note' }, 'ولو طريقة دفع ليها رسوم لوحدها:'), rest.map((item) => card(item, item.source === 'free' ? tag('من غير عمولة', 'calm') : null))] : null);
+  const place = () => { actions.hidden = !(own.open || asked.length || fees.asks_share); };
+  own.addEventListener('toggle', place);
+  place();
   return h('form', { class: 'form', onSubmit: (event) => {
     event.preventDefault();
-    busy(event.submitter, async () => {
-      const methods = Object.fromEntries(special.filter((item) => item.nodes.percent.value !== '' || item.nodes.fixed.value !== '').map((item) => [item.method, read(item.nodes)]));
-      await post('settings', { fees: { default: main.percent.value === '' && main.fixed.value === '' ? null : { ...read(main), percent: main.percent.value || '0' }, methods } });
-      toast('العمولة اتحفظت، والربح اتحسب من جديد.');
-      again();
-    });
+    store({ button: event.submitter, fees: { default: typed(main) ? read(main) : null, mada_share: share.value, methods: Object.fromEntries(each.filter((item) => typed(item.nodes)).map((item) => [item.method, read(item.nodes)])) } });
   } },
-  h('p', null, 'النسبة اللي بوابة الدفع بتاخدها من كل طلب. هتلاقيها في عقد البوابة أو في كشف التحويلات. مثلًا 2.2% وريال ثابت، وعليهم ضريبة 15%.'),
-  line(main),
-  special.length ? h('details', { class: 'sub' }, h('summary', null, 'عمولة مختلفة لكل طريقة دفع'), h('p', { class: 'note' }, 'سيب الخانة فاضية لو زي العمولة اللي فوق.'), special.map((item) => h('div', { class: 'service' },
-    h('div', { class: 'service-head' }, h('div', null, h('strong', null, item.name), h('small', null, `${percentText(item.orders / total)} من الطلبات`)), item.free && !saved.methods[item.method] ? tag('من غير عمولة', 'calm') : null), line(item.nodes)))) : null,
-  h('div', { class: 'dialog-actions' }, button('احفظ العمولة', { kind: 'primary', type: 'submit' })));
+  written ? notice('', 'بنحسب بالرسوم اللي كتبتها إنت، ودي المعلنة على موقع لارم للمقارنة.', button('ارجع لرسوم لارم', { small: true, onClick: (event) => store({ button: event.currentTarget, fees: { mada_share: fees.mada_share, methods: contracts } }) }))
+    : h('p', null, `دي الرسوم المعلنة على موقع لارم، وبتتخصم من كل طلب لوحدها.${missing ? '' : ' مش محتاج تكتب حاجة.'}`),
+  h('div', null, prices, h('p', { class: 'note' }, `الضريبة ${fees.published.cards.vat}% على الرسوم بس. المصدر: `, h('a', { href: 'https://larm.sa/', target: '_blank', rel: 'noopener noreferrer' }, h('bdi', { dir: 'ltr' }, 'larm.sa')), `، يوم ${dayText(fees.read_on, { year: true })}.`)),
+  asked.length ? [h('h3', null, 'رسوم مش معلنة'), h('p', null, missing ? 'الطرق دي ليها عقد لوحدها. اكتب رسومها منه، ولحد ما تكتبها ربحها الظاهر أكبر من الحقيقي.' : 'الطرق دي ليها عقد لوحدها، وبنحسبها بالرسوم اللي كتبتها.'), asked.map((item) => card(item, null))] : null,
+  fees.asks_share ? field('كام % من طلبات البطاقات بتتدفع بمدى؟', h('span', { class: 'few' }, share), { hint: `المتجر مش بيقول نوع البطاقة. لو مش عارف سيبها فاضية، وهنحسب بسعر فيزا لأنه الأعلى: ${riyals(fees.month.cards, 0)} في آخر 30 يوم، ولو كلها مدى تبقى ${riyals(fees.month.mada, 0)}.` }) : null,
+  own, actions);
 }
 
 function fxState(data) {
@@ -290,7 +388,7 @@ function fxSection(data, again) {
     });
   } },
   h('p', null, 'السعر بيتحدّث لوحده كل يوم، وكل يوم بيتحسب بسعره. اكتب رقم هنا بس لو عايز سعر ثابت على كل الأيام، زي سعر التحويل اللي بتشتغل بيه.'),
-  health(data, 'fx'),
+  health(data, 'fx', again),
   h('div', { class: 'form-row' }, field('الريال بكام جنيه', nodes.EGP, { hint: data.fx.manual.EGP ? 'سعر مكتوب بإيدك' : data.fx.now.EGP?.day ? `سعر ${dayText(data.fx.now.EGP.day)}` : '' }), field('الريال بكام دولار', nodes.USD, { hint: 'الريال مربوط بالدولار: 3.75' })),
   h('p', { class: 'note' }, 'المصدر: قايمة exchange-api المفتوحة، والاحتياطي ', h('a', { href: 'https://www.exchangerate-api.com', target: '_blank', rel: 'noopener noreferrer' }, h('bdi', { dir: 'ltr' }, 'Rates By Exchange Rate API')), '.'),
   h('div', { class: 'dialog-actions' }, button('احفظ السعر', { kind: 'primary', type: 'submit' })));

@@ -15,6 +15,7 @@ ORDER = {"critical": 0, "serious": 1, "warning": 2, "good": 3}
 TAG = "utm_source=tiktok&utm_medium=cpc&utm_campaign=__CAMPAIGN_NAME__&utm_id=__CAMPAIGN_ID__"
 
 
+SECTIONS = {"analytics": "google", "merchant": "google"}  # the part of the settings that holds a service
 SMALL = 5.0  # a campaign that lost less than this many riyals is not news
 
 
@@ -56,21 +57,26 @@ def build(summary: dict, ads: dict, products: list[dict], problems: dict[str, di
 
 
 def _connections(summary: dict, problems: dict[str, dict]) -> list[dict]:
+    stopped: dict[tuple, dict[str, str]] = {}
+    for source, item in problems.items():  # one ended sign-in stops all the services behind it
+        stopped.setdefault((SECTIONS.get(source, source), item["code"], item["message"]), {})[source] = item["name"]
     found = [
-        _note(f"sync:{source}", "serious", f"{item['name']}: التحديث واقف", item["message"], "settings", "افتح الربط")
-        for source, item in problems.items()
+        _note(f"sync:{'+'.join(names)}", "serious", f"{' و'.join(names.values())}: التحديث واقف", message, "settings",
+              "سجّل دخول" if code == "reconnect" else "افتح الربط", section=section)
+        for (section, code, message), names in stopped.items()
     ]
     for item in summary["gaps"]["ads_behind"]:
         found.append(_note(
             f"behind:{item['platform']}", "serious", f"أرقام {item['name']} واقفة عند {util.day_name(item['until'])}",
             "صرف الأيام اللي بعدها مش مخصوم، فالربح الظاهر أكبر من الحقيقي.", "settings", "حدّث الأرقام",
+            section=item["platform"],
         ))
     check = db.setting("store_check")
     if check and abs(check["theirs"] - check["ours"]) > max(5, 0.01 * check["theirs"]):
         found.append(_note(
             "store_check", "warning", "مجموع الطلبات مختلف عن تقرير المتجر",
             f"تقرير المتجر بيقول {money(check['theirs'])} في آخر 30 يوم، واللوحة حاسبة {money(check['ours'])}.",
-            "settings", "شوف التفاصيل",
+            "settings", "شوف التفاصيل", section="store",
         ))
     return found
 
@@ -79,7 +85,7 @@ def _missing(summary: dict) -> list[dict]:
     gaps, totals, found = summary["gaps"], summary["totals"], []
     if gaps["ads_missing"] and totals["orders"]:
         found.append(_note("ads", "serious", "الإعلانات لسه مش مربوطة", "الربح الظاهر قبل خصم صرف الإعلانات.",
-                           "settings", "اربط الإعلانات"))
+                           "settings", "سجّل دخول", section="tiktok"))
     if gaps["costs"]:
         share = sum(item["sales"] for item in gaps["costs"]) / totals["sales"] if totals["sales"] else 0
         single = len(gaps["costs"]) == 1
@@ -87,9 +93,11 @@ def _missing(summary: dict) -> list[dict]:
                            f"{'عليه' if single else 'عليهم'} {share:.0%} من مبيعات الفترة، و{'مكسبه' if single else 'مكسبهم'} "
                            "الظاهر أكبر من الحقيقي.",
                            "products", "اكتب التكلفة", filter="missing"))
-    if gaps["fees"] and totals["orders"]:
-        found.append(_note("fees", "serious", "عمولة بوابة الدفع مش مكتوبة",
-                           "اكتب النسبة مرة واحدة، وهتتخصم من كل طلب لوحدها.", "settings", "اكتب العمولة", section="fees"))
+    if gaps["fees"]:
+        names = " و".join(item["name"] for item in gaps["fees"][:3])
+        found.append(_note("fees", "serious", f"عمولة {names} مش معروفة",
+                           f"مش معلنة في رسوم لارم، وعليها {util.orders(sum(item['orders'] for item in gaps['fees']))}. "
+                           "اكتبها من عقدك مرة واحدة، وهتتخصم لوحدها.", "settings", "اكتب العمولة", section="fees"))
     if gaps["rates"]:
         found.append(_note("rates", "serious", "سعر الصرف مش موجود",
                            "المبالغ اللي مش بالريال مش محسوبة. حدّث، أو اكتب السعر بإيدك.", "settings", "اكتب السعر",

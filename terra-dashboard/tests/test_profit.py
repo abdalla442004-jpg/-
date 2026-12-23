@@ -87,10 +87,10 @@ class ProfitTest(DashboardTest):
         self.assertEqual(profit.summary(DAY, DAY)["verdict"], "loss")
 
     def test_missing_fees_and_ads_are_reported(self):
-        self.order(1, DAY, 10, [(1, 1, 10)])
+        self.order(1, DAY, 10, [(1, 1, 10)], method="tabby")
         self.cost(1, 3)
         gaps = profit.summary(DAY, DAY)["gaps"]
-        self.assertTrue(gaps["fees"])
+        self.assertEqual(gaps["fees"], [{"method": "tabby", "name": "تابي", "orders": 1}])
         self.assertTrue(gaps["ads_missing"])
         self.assertTrue(gaps["expenses"])
         self.assertIsNone(profit.margin_rate(profit.paid_orders(DAY, DAY, profit.Book())))
@@ -149,6 +149,68 @@ class ProfitTest(DashboardTest):
         self.example()
         found = profit.months("2026-11", 6)
         self.assertEqual([item["month"] for item in found], ["2026-11"])
+
+
+class FeesTest(DashboardTest):
+    """What the gateway keeps, when the owner wrote nothing."""
+
+    def kept(self, *orders):
+        for number, (total, method, status) in enumerate(orders):
+            self.order(number + 1, DAY, total, [(1, 1, total)], method=method, status=status)
+        return profit.summary(DAY, DAY)["totals"]["fees"]
+
+    def test_the_examples_larm_publishes(self):
+        fees = money.Fees()
+        self.assertAlmostEqual(fees.of("mada", 200), 3.22)
+        self.assertAlmostEqual(fees.of("visa", 200), 5.75)
+        self.assertEqual(fees.of("mada", 0), 0)
+
+    def test_each_way_of_paying_gets_its_own_fee(self):
+        kinds = {
+            "mada": ("mada", "مدى", "MADA_CARD", "بطاقة مدى"), "cards": ("visa", "Mastercard", "فيزا", "ماستركارد"),
+            "card": ("card", "credit_card", "applepay", "Apple Pay", "googlepay", "بطاقة", "bank card", "mada_visa", "شيء جديد", ""),
+            "free": ("customer_wallet", "محفظة العميل", "bank_transfer", "تحويل بنكي", "free", "cod"),
+            "contract": ("tabby", "تابي", "tamara", "تمارا", "stc_pay", "paypal"),
+        }
+        for kind, names in kinds.items():
+            for name in names:
+                self.assertEqual(money.method_kind(name), kind, name)
+        self.assertAlmostEqual(self.kept((100, "mada", "completed"), (100, "visa", "completed"), (100, "customer_wallet", "completed")),
+                               (0.9 + 1 + 2 + 1) * 1.15)
+
+    def test_a_card_of_an_unknown_network_costs_the_dearer_fee_until_the_share_is_told(self):
+        mada, dear = money.Fees().of("mada", 100), money.Fees().of("visa", 100)
+        self.assertAlmostEqual(money.Fees().of("card", 100), dear)
+        for share, expected in ((0, dear), (100, mada), (60, 0.6 * mada + 0.4 * dear)):
+            db.set_setting("fees", {"mada_share": share})
+            self.assertAlmostEqual(money.Fees().of("card", 100), expected)
+            self.assertAlmostEqual(money.Fees().of("visa", 100), dear)
+
+    def test_giving_the_money_back_has_a_fee_too(self):
+        self.assertAlmostEqual(self.kept((100, "card", "refunded"), (50, "customer_wallet", "refunded"), (70, "tabby", "refunded")), 1.15)
+
+    def test_a_refund_costs_nothing_extra_where_the_owner_wrote_the_fees(self):
+        db.set_setting("fees", {"default": {"percent": 2, "fixed": 1, "vat": 15}})
+        self.assertEqual(self.kept((100, "card", "refunded")), 0)
+
+    def test_published_fees_leave_no_gap_and_an_unpublished_one_does(self):
+        self.cost(1, 3)
+        self.order(1, DAY, 100, [(1, 1, 100)])
+        self.assertEqual(profit.summary(DAY, DAY)["gaps"]["fees"], [])
+        self.order(2, DAY, 100, [(1, 1, 100)], method="tamara")
+        self.assertEqual([item["method"] for item in profit.summary(DAY, DAY)["gaps"]["fees"]], ["tamara"])
+        db.set_setting("fees", {"methods": {"tamara": {"percent": 7, "fixed": 1.5, "vat": 15}}})
+        found = profit.summary(DAY, DAY)
+        self.assertEqual(found["gaps"]["fees"], [])
+        self.assertAlmostEqual(found["totals"]["fees"], (2 + 1 + 7 + 1.5) * 1.15)
+
+    def test_what_the_owner_writes_wins(self):
+        db.set_setting("fees", {"default": {"percent": 1, "fixed": 0, "vat": 0}, "methods": {"mada": {"percent": 0.5, "fixed": 0, "vat": 0}}})
+        fees = money.Fees()
+        self.assertAlmostEqual(fees.of("mada", 100), 0.5)
+        self.assertAlmostEqual(fees.of("visa", 100), 1)
+        self.assertAlmostEqual(fees.of("tabby", 100), 1)
+        self.assertEqual(fees.of("customer_wallet", 100), 0)
 
 
 class CampaignTest(DashboardTest):

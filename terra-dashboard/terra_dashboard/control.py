@@ -13,7 +13,7 @@ import time
 from datetime import timedelta
 
 from . import db, profit, util
-from .connectors import google_ads, google_auth, tiktok
+from .connectors import google_ads, google_auth, tiktok, tiktok_auth
 from .net import ApiError
 from .profit import PLATFORMS
 
@@ -24,7 +24,7 @@ _lock = threading.Lock()
 
 
 def _account(platform: str, account_id: str) -> dict:
-    ready = tiktok.connected() if platform == "tiktok" else platform == "google" and google_auth.connected()
+    ready = tiktok_auth.connected() if platform == "tiktok" else platform == "google" and google_auth.connected()
     account = db.row("SELECT * FROM ad_accounts WHERE platform=? AND id=? AND enabled=1", platform, account_id)
     if not ready or account is None:
         name = PLATFORMS.get(platform, "المنصة")

@@ -3,17 +3,21 @@ a real key. The replies have the shape of the real services; the shop, its
 products and its numbers are invented.
 """
 
+import base64
+import hashlib
+import http.client
 import json
 import random
 import re
 import threading
+import time
 import urllib.parse
 from collections import defaultdict
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from terra_dashboard import util
-from terra_dashboard.connectors import fx, ga4, google_ads, google_auth, merchant, store, tiktok
+from terra_dashboard.connectors import fx, ga4, google_ads, google_auth, merchant, store, tiktok_auth
 
 STORE_KEY = "terra_live_test_0123456789abcdef"
 PRODUCTS = [
@@ -66,6 +70,9 @@ class World:
         }
         self.calls = []
         self.fail = {}
+        self.advertisers = {TIKTOK_ACCOUNT: "حساب الإعلانات"}
+        self.tiktok = {"clients": {}, "codes": {}, "access": "", "refresh": "", "turn": 0, "session": 0}
+        self.hold = 0  # seconds TikTok keeps a finished reply open
         for back in range(days, -1, -1):
             self._day(self.today - timedelta(days=back), per_day * (1 + 0.35 * (days - back) / days))
         self.orders.reverse()
@@ -141,6 +148,16 @@ class World:
         return [order for order in self.orders if order["status"] == "completed" and start <= util.riyadh_day(order["createdAt"]) <= end]
 
 
+def agree(address: str) -> dict:
+    """What the browser brings back once the owner agrees on a sign-in page."""
+    split = urllib.parse.urlsplit(address)
+    line = http.client.HTTPConnection(split.netloc, timeout=10)
+    line.request("GET", f"{split.path}?{split.query}")
+    back = line.getresponse().headers["Location"]
+    line.close()
+    return dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(back).query))
+
+
 def _compact(day):
     return day.replace("-", "")
 
@@ -169,13 +186,31 @@ class FakeServices:
                     body = {key: values[0] for key, values in urllib.parse.parse_qs(raw.decode()).items()}
                 with owner.lock:
                     owner.world.calls.append((self.command, split.path, query, body))
-                    status, answer = owner.answer(self.command, split.path, query, body, self.headers)
-                data = json.dumps(answer, ensure_ascii=False).encode()
+                    status, answer, *extra = owner.answer(self.command, split.path, query, body, self.headers)
+                headers = {"Content-Type": "application/json", **(extra[0] if extra else {})}
                 self.send_response(status)
-                self.send_header("Content-Type", "application/json")
+                for name, value in headers.items():
+                    self.send_header(name, value)
+                if "event-stream" in headers["Content-Type"]:
+                    return self._stream(answer)
+                data = json.dumps(answer, ensure_ascii=False).encode() if answer is not None else b""
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
+
+            def _stream(self, messages):
+                """Sends each message on its own, and may keep the line open after the last."""
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                for message in messages:
+                    data = f"event: message\ndata: {json.dumps(message, ensure_ascii=False)}\n\n".encode()
+                    self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
+                    self.wfile.flush()
+                time.sleep(owner.world.hold)
+                try:
+                    self.wfile.write(b"0\r\n\r\n")
+                except OSError:  # the reader had what it wanted and left
+                    self.close_connection = True
 
             do_GET = do_POST = _serve
 
@@ -188,9 +223,9 @@ class FakeServices:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         for module, name, value in (
             (store, "DEFAULT_BASE", f"{self.base}/store"), (store, "GAP", 0),
-            (google_auth, "TOKEN_URL", f"{self.base}/google/token"), (google_auth, "REVOKE_URL", f"{self.base}/google/revoke"),
+            (google_auth, "AUTH_URL", f"{self.base}/google/auth"), (google_auth, "TOKEN_URL", f"{self.base}/google/token"), (google_auth, "REVOKE_URL", f"{self.base}/google/revoke"),
             (google_ads, "BASE", f"{self.base}/ads"), (ga4, "DATA", f"{self.base}/ga"), (ga4, "ADMIN", f"{self.base}/gaadmin"),
-            (merchant, "BASE", f"{self.base}/merchant"), (tiktok, "BASE", f"{self.base}/tiktok"),
+            (merchant, "BASE", f"{self.base}/merchant"), (tiktok_auth, "SERVER", f"{self.base}/tiktok/mcp"),
             (fx, "LATEST", (f"{self.base}/fx/latest",)), (fx, "PAST", (f"{self.base}/fx/{{day}}",)), (fx, "OTHER", f"{self.base}/fx/none"),
         ):
             self.saved.append((module, name, getattr(module, name)))
@@ -226,6 +261,8 @@ class FakeServices:
         return 404, {"error": {"code": "not_found", "message": "غير موجود"}}
 
     def _google(self, method, path, query, body, headers):
+        if path == "auth":  # the page: the owner agrees at once
+            return 302, None, {"Location": f"{query['redirect_uri']}?{urllib.parse.urlencode({'state': query['state'], 'code': 'good-code'})}"}
         if path == "revoke":
             return 200, {}
         if body.get("grant_type") == "authorization_code":
@@ -378,64 +415,118 @@ class FakeServices:
         return 200, {"date": day, "sar": {"egp": 14.0 + int(day[-2:]) / 100, "usd": 0.26666667}}
 
     def _tiktok(self, method, path, query, body, headers):
+        """TikTok's server for programs: a sign-in, then tools whose replies are
+        those of its Marketing API."""
+        held, where = self.world.tiktok, f"{self.base}/tiktok"
+        if path == ".well-known/oauth-protected-resource":
+            return 200, {"resource": f"{where}/mcp", "authorization_servers": [f"{where}/oauth"], "scopes_supported": ["mcp:tt4b"]}
+        if path == "oauth/.well-known/openid-configuration/":
+            return 200, {"issuer": f"{where}/oauth", "authorization_endpoint": f"{where}/agree/", "token_endpoint": f"{where}/oauth/token/",
+                         "registration_endpoint": f"{where}/oauth/register/", "code_challenge_methods_supported": ["S256"]}
+        if path == "oauth/register/":
+            assert body["token_endpoint_auth_method"] == "none" and body["redirect_uris"][0].startswith("http://127.0.0.1")
+            held["clients"][f"client-{len(held['clients']) + 1}"] = body["redirect_uris"]
+            return 201, {"client_id": f"client-{len(held['clients'])}", **body}
+        if path == "agree/":  # the page: the owner agrees at once
+            if query["redirect_uri"] not in held["clients"].get(query["client_id"], ()):
+                return 400, {"error": "invalid_redirect_uri"}
+            code = f"code-{len(held['codes']) + 1}"
+            held["codes"][code] = query
+            return 302, None, {"Location": f"{query['redirect_uri']}?{urllib.parse.urlencode({'state': query['state'], 'code': code})}"}
+        if path == "oauth/token/":
+            if body["grant_type"] == "authorization_code":
+                asked = held["codes"].pop(body["code"], None)
+                proof = base64.urlsafe_b64encode(hashlib.sha256(body["code_verifier"].encode()).digest()).decode().rstrip("=")
+                fine = asked and asked["code_challenge"] == proof and asked["redirect_uri"] == body["redirect_uri"]
+            else:
+                fine = body["refresh_token"] == held["refresh"]
+            if not fine:
+                return 400, {"error": "invalid_grant", "error_description": "The grant is invalid, expired or revoked."}
+            held["turn"] += 1
+            held["access"], held["refresh"] = f"access-{held['turn']}", f"refresh-{held['turn']}"
+            return 200, {"access_token": held["access"], "refresh_token": held["refresh"], "expires_in": 86400, "token_type": "Bearer"}
+        assert path == "mcp" and "event-stream" in headers.get("Accept", "")
+        if not held["access"] or headers.get("Authorization") != f"Bearer {held['access']}":
+            return 401, {"error": "invalid_token"}, {"WWW-Authenticate": f'Bearer resource_metadata="{where}/.well-known/oauth-protected-resource"'}
+        if body["method"] == "initialize":
+            held["session"] += 1
+            return 200, {"jsonrpc": "2.0", "id": body["id"], "result": {
+                "protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "tiktok", "version": "1"},
+            }}, {"Mcp-Session-Id": f"session-{held['session']}"}
+        if headers.get("Mcp-Session-Id") != f"session-{held['session']}":
+            return 404, {"jsonrpc": "2.0", "error": {"code": -32001, "message": "Session not found"}, "id": None}
+        if "id" not in body:
+            return 202, None
+        assert body["method"] == "tools/call" and body["params"]["name"] == "tool_execute" and headers["MCP-Protocol-Version"]
+        tool, values = (body["params"]["arguments"][name] for name in ("tool_name", "params"))
+        self.world.calls.append(("TOOL", f"/tiktok/tool/{tool}", {}, values))
+        failing = next((reply for prefix, reply in self.world.fail.items() if f"/tiktok/tool/{tool}".startswith(prefix)), None)
+        reply = failing or self._tiktok_tool(tool, values)
+        told = {"content": [{"type": "text", "text": json.dumps(reply, ensure_ascii=False) if reply else f"unknown tool_name: {tool}"}],
+                "isError": not reply}
+        return 200, [{"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "info", "data": "working"}},
+                     {"jsonrpc": "2.0", "id": body["id"], "result": told}], {"Content-Type": "text/event-stream; charset=utf-8"}
+
+    def _tiktok_tool(self, tool, values):
+        world = self.world
+
         def ok(data):
-            return 200, {"code": 0, "message": "OK", "request_id": "1", "data": data}
+            return {"code": 0, "message": "OK", "request_id": "1", "data": data}
 
         def bad(code, words):
-            return 200, {"code": code, "message": words, "request_id": "1", "data": {}}
+            return {"code": code, "message": words, "request_id": "1", "data": {}}
 
-        if path == "oauth2/access_token/":
-            if body.get("auth_code") != "goodauthcode123" or not body.get("secret"):
-                return bad(40110, "Auth_code is expired")
-            return ok({"access_token": "tt-token", "advertiser_ids": [TIKTOK_ACCOUNT], "scope": [1, 4]})
-        if headers.get("Access-Token") != "tt-token":
-            return bad(40105, "Access token is incorrect or has been revoked.")
-        world = self.world
-        if path == "oauth2/advertiser/get/":
-            return ok({"list": [{"advertiser_id": TIKTOK_ACCOUNT, "advertiser_name": "حساب الإعلانات"}]})
-        if path == "advertiser/info/":
-            return ok({"list": [{"advertiser_id": item, "name": "حساب الإعلانات", "currency": "EGP", "status": "STATUS_ENABLE"}
-                                for item in json.loads(query["advertiser_ids"])]})
+        def pages(rows):
+            page, size = values["page"], values["page_size"]
+            return ok({"list": rows[(page - 1) * size: page * size],
+                       "page_info": {"page": page, "page_size": size, "total_number": len(rows), "total_page": -(-len(rows) // size)}})
+
+        if tool == "auth_advertiser_get":
+            return ok({"list": [{"advertiser_id": key, "advertiser_name": name} for key, name in world.advertisers.items()]})
+        if tool == "advertiser_info_get":
+            return ok({"list": [{"advertiser_id": key, "name": world.advertisers[key], "currency": "EGP", "status": "STATUS_ENABLE"}
+                                for key in values["advertiser_ids"]]})
+        if values["advertiser_id"] not in world.advertisers:
+            return bad(40001, "The advertiser doesn't exist or has been deleted.")
         mine = [item for item in CAMPAIGNS if item[0] == "tiktok"]
-        wanted = json.loads(query.get("filtering", "{}")) if path.endswith("get/") else {}
-        if path == "campaign/get/":
+        wanted = values.get("filtering") or {}
+        if tool == "campaign_get":
             ids = wanted.get("campaign_ids")
-            return ok({"list": [{
+            return pages([{
                 "campaign_id": key, "campaign_name": name, "operation_status": "ENABLE" if world.state[key] == "on" else "DISABLE",
                 "secondary_status": "CAMPAIGN_STATUS_ENABLE" if world.state[key] == "on" else "CAMPAIGN_STATUS_DISABLE", "budget": 0.0,
                 "budget_mode": "BUDGET_MODE_INFINITE", "objective_type": kind, "campaign_automation_type": "UPGRADED_SMART_PLUS",
                 "is_search_campaign": "بحث" in name, "create_time": "2026-01-01 00:00:00",
-            } for _, key, name, _, _, kind, _, _ in mine if not ids or key in ids], "page_info": {"total_page": 1}})
-        if path == "adgroup/get/":
+            } for _, key, name, _, _, kind, _, _ in mine if not ids or key in ids])
+        if tool == "adgroup_get":
             ids = wanted.get("campaign_ids")
-            return ok({"list": [{
+            return pages([{
                 "adgroup_id": key, "adgroup_name": item["name"], "campaign_id": item["campaign"], "budget": item["budget"],
                 "operation_status": "ENABLE" if item["state"] == "on" else "DISABLE", "secondary_status": "ADGROUP_STATUS_DELIVERY_OK",
                 "budget_mode": "BUDGET_MODE_DYNAMIC_DAILY_BUDGET", "scheduled_budget": 0.0,
-            } for key, item in world.groups.items() if not ids or item["campaign"] in ids], "page_info": {"total_page": 1}})
-        if path == "report/integrated/get/":
-            first, last = query["start_date"], query["end_date"]
+            } for key, item in world.groups.items() if not ids or item["campaign"] in ids])
+        if tool == "report_integrated_get":
+            first, last = values["start_date"], values["end_date"]
             assert (util.to_date(last) - util.to_date(first)).days < 30 and wanted[0]["filter_value"] == '["STATUS_ALL"]'
-            return ok({"list": [{
+            return pages([{
                 "dimensions": {"campaign_id": campaign, "stat_time_day": f"{day} 00:00:00"}, "metrics": {
                     "spend": f"{item['spend']:.2f}", "impressions": str(item["impressions"]), "clicks": str(item["clicks"]), "currency": "EGP",
                     "complete_payment": str(item["purchases"]), "total_complete_payment_rate": f"{item['value']:.2f}"},
-            } for (platform, campaign, day), item in world.ads.items() if platform == "tiktok" and first <= day <= last],
-                "page_info": {"total_page": 1}})
-        if path == "smart_plus/campaign/status/update/":
-            assert body["operation_status"] in ("ENABLE", "DISABLE")
-            for key in body["campaign_ids"]:
-                world.state[key] = "on" if body["operation_status"] == "ENABLE" else "off"
+            } for (platform, campaign, day), item in world.ads.items() if platform == "tiktok" and first <= day <= last])
+        if tool == "smart_plus_campaign_status_update":
+            assert values["operation_status"] in ("ENABLE", "DISABLE")
+            for key in values["campaign_ids"]:
+                world.state[key] = "on" if values["operation_status"] == "ENABLE" else "off"
             return ok({})
-        if path == "smart_plus/adgroup/status/update/":
-            assert body["operation_status"] in ("ENABLE", "DISABLE")
-            for key in body["adgroup_ids"]:
-                world.groups[key]["state"] = "on" if body["operation_status"] == "ENABLE" else "off"
+        if tool == "smart_plus_adgroup_status_update":
+            assert values["operation_status"] in ("ENABLE", "DISABLE")
+            for key in values["adgroup_ids"]:
+                world.groups[key]["state"] = "on" if values["operation_status"] == "ENABLE" else "off"
             return ok({})
-        if path == "smart_plus/adgroup/budget/update/":
-            for item in body["budget"]:
+        if tool == "smart_plus_adgroup_budget_update":
+            for item in values["budget"]:
                 if item["budget"] < 100:
                     return bad(40002, "The budget is below the minimum.")
                 world.groups[item["adgroup_id"]]["budget"] = float(item["budget"])
             return ok({})
-        return bad(40002, f"unexpected {method} {path}")
+        return None

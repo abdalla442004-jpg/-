@@ -1,22 +1,22 @@
 """Sign-in with Google, using a client the owner creates in their own account.
 
 The browser goes to Google and comes back to this computer (127.0.0.1), so the
-permission never passes through anyone else's server.
+permission never passes through anyone else's server. Google opens the numbers
+of an account only to a registered project, so the owner makes a free one once;
+after that it is an ordinary sign-in.
 """
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import json
 import re
-import secrets
 import threading
 import time
 import urllib.parse
 
-from .. import db, net, vault
+from .. import db, net, paths, vault
 from ..net import ApiError
+from . import signin
 
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -32,8 +32,7 @@ SERVICES = {
     "analyticsadmin.googleapis.com": "Google Analytics Admin API",
     "merchantapi.googleapis.com": "Merchant API",
 }
-RECONNECT = "ربط جوجل انتهى. افتح الربط والإعدادات واضغط «اربط جوجل» تاني."
-_waiting: dict[str, dict] = {}
+RECONNECT = "دخول جوجل انتهى. سجّل دخول تاني، وأرقامك القديمة موجودة."
 _token: dict = {}
 _lock = threading.RLock()
 
@@ -66,17 +65,26 @@ def save_client(text: str) -> dict:
     return {"project": str(details.get("project_id", ""))}
 
 
+def look(since: float) -> dict | None:
+    """Takes the newest file Google gave for a client, if it came down after
+    `since`. An older one may belong to another project, so it is not touched."""
+    newest, at = None, since
+    try:
+        for file in paths.downloads_dir().glob("client_secret*.json"):
+            details = file.stat()
+            if details.st_mtime >= at and details.st_size < 20_000:
+                newest, at = file, details.st_mtime
+        text = newest.read_text(encoding="utf-8") if newest else ""
+    except OSError:  # still being written, or a folder that cannot be opened
+        return None
+    return save_client(text) if text else None
+
+
 def begin(redirect: str) -> str:
     """The address to open in the browser to give permission."""
     app = client()
     if not app:
-        raise ApiError("ارفع ملف جوجل الأول.", code="client")
-    state, verifier = secrets.token_urlsafe(24), secrets.token_urlsafe(64)
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
-    with _lock:
-        for old in [key for key, item in _waiting.items() if time.time() - item["at"] > 1800]:
-            del _waiting[old]
-        _waiting[state] = {"verifier": verifier, "redirect": redirect, "at": time.time()}
+        raise ApiError("كمّل خطوات التجهيز الأول.", code="client")
     return AUTH_URL + "?" + urllib.parse.urlencode({
         "client_id": app["id"],
         "redirect_uri": redirect,
@@ -84,18 +92,15 @@ def begin(redirect: str) -> str:
         "scope": " ".join(SCOPES.values()),
         "access_type": "offline",
         "prompt": "consent",
-        "state": state,
-        "code_challenge": challenge,
-        "code_challenge_method": "S256",
+        **signin.leave("google", redirect=redirect),
     })
 
 
 def finish(state: str, code: str = "", error: str = "") -> list[str]:
     """Completes the sign-in. Returns the services that were allowed."""
-    with _lock:
-        waiting = _waiting.pop(state, None)
+    waiting = signin.back("google", state)
     if waiting is None:
-        raise ApiError("طلب الربط ده قديم. اضغط «اربط جوجل» تاني.", code="state")
+        raise ApiError("طلب الدخول ده قديم. اضغط «سجّل دخول بجوجل» تاني.", code="state")
     if error or not code:
         raise ApiError("الموافقة اتلغت من صفحة جوجل. تقدر تجرّب تاني.", code=error or "denied")
     app = client() or {}
@@ -103,12 +108,12 @@ def finish(state: str, code: str = "", error: str = "") -> list[str]:
         "client_id": app.get("id", ""),
         "client_secret": app.get("secret", ""),
         "code": code,
-        "code_verifier": waiting["verifier"],
+        "code_verifier": waiting["proof"],
         "grant_type": "authorization_code",
         "redirect_uri": waiting["redirect"],
     }, retries=1)
     if status != 200 or not content.get("refresh_token"):
-        raise ApiError("جوجل مكملش الربط. اعمل الربط تاني.", status=status, code=content.get("error", ""),
+        raise ApiError("جوجل مكملش الدخول. جرّب تاني.", status=status, code=content.get("error", ""),
                        detail=content.get("error_description", ""))
     scopes = content.get("scope", "").split()
     vault.put("google", {"refresh_token": content["refresh_token"], "scopes": scopes})
@@ -133,7 +138,7 @@ def access_token(fresh: bool = False) -> str:
             if content.get("error") in ("invalid_grant", "invalid_client", "unauthorized_client"):
                 db.set_setting("google_problem", content.get("error"))
                 raise ApiError(RECONNECT, status=status, code="reconnect", detail=content.get("error_description", ""))
-            raise ApiError("جوجل مردش على تجديد الربط. هنجرّب في التحديث الجاي.", status=status,
+            raise ApiError("جوجل مردش على تجديد الدخول. هنجرّب في التحديث الجاي.", status=status,
                            detail=content.get("error", ""))
         _token.update(value=content["access_token"], until=time.time() + int(content.get("expires_in", 3600)))
         return _token["value"]
@@ -142,6 +147,7 @@ def access_token(fresh: bool = False) -> str:
 def disconnect() -> None:
     saved = vault.get("google")
     vault.drop("google")
+    db.set_setting("google_problem", None)
     with _lock:
         _token.clear()
     if saved:
@@ -182,17 +188,17 @@ def explain(url: str, status: int, content) -> ApiError:
     code = codes[0] if codes else kind
     detail = f"{words} [{', '.join(dict.fromkeys(codes))}]" if codes else words
     if "SERVICE_DISABLED" in text or "has not been used in project" in words:
-        code, message = "disabled", f"خدمة {service} مش متفعّلة في مشروع جوجل بتاعك. فعّلها من الخطوة 2 واستنى دقيقتين."
+        code, message = "disabled", f"خدمة {service} مش متفعّلة في مشروع جوجل بتاعك. فعّلها من «خطوات التجهيز» واستنى دقيقتين."
     elif "not registered with the merchant account" in words or "GCP_NOT_REGISTERED" in text:
         code, message = "unregistered", "ميرشنت محتاج تسجيل مشروعك مرة واحدة. اضغط «سجّل المشروع» في ربط ميرشنت."
     elif "ACCESS_TOKEN_SCOPE_INSUFFICIENT" in text or "insufficient authentication scopes" in words:
-        code, message = "scope", f"الموافقة على {service} ناقصة. اربط جوجل تاني وعلّم على كل الصلاحيات."
+        code, message = "scope", f"الموافقة على {service} ناقصة. سجّل دخول تاني وعلّم على كل الصلاحيات."
     elif status == 401:
         code, message = "reconnect", RECONNECT
     elif status == 429 or kind == "RESOURCE_EXHAUSTED":
         message = f"وصلنا للحد اليومي من {service}. هنكمّل بكرة لوحدنا."
     elif status == 403:
-        message = f"الحساب اللي ربطته مالوش صلاحية على {service}. اربط بالإيميل اللي بيفتح الحساب ده."
+        message = f"الإيميل اللي دخلت بيه مالوش صلاحية على {service}. ادخل بالإيميل اللي بيفتح الحساب ده."
     else:
         message = f"{service} رد بخطأ ({status}). {words[:160]}".strip()
     return ApiError(message, status=status, code=code, detail=detail, body=error)

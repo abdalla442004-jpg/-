@@ -2,14 +2,17 @@
 failing, and changing campaigns only after a confirmation."""
 
 import json
+import os
+import time
 import urllib.parse
 from datetime import timedelta
+from pathlib import Path
 from unittest import mock
 
 from tests.base import DashboardTest
-from tests.fake_apis import GOOGLE_ACCOUNT, STORE_KEY, TIKTOK_ACCOUNT, FakeServices, World
+from tests.fake_apis import GOOGLE_ACCOUNT, STORE_KEY, TIKTOK_ACCOUNT, FakeServices, World, agree
 from terra_dashboard import control, db, profit, sync, util, vault
-from terra_dashboard.connectors import fx, ga4, google_ads, google_auth, merchant, store, tiktok
+from terra_dashboard.connectors import fx, ga4, google_ads, google_auth, merchant, signin, store, tiktok, tiktok_auth
 from terra_dashboard.net import ApiError
 
 CLIENT = json.dumps({"installed": {
@@ -23,14 +26,12 @@ def quiet(text, share=None):
 
 def connect_google():
     google_auth.save_client(CLIENT)
-    address = google_auth.begin("http://127.0.0.1:8790/")
-    query = urllib.parse.parse_qs(urllib.parse.urlsplit(address).query)
-    return google_auth.finish(query["state"][0], "good-code")
+    return google_auth.finish(**agree(google_auth.begin("http://127.0.0.1:8790/")))
 
 
 def connect_tiktok():
-    tiktok.save_app("7500000000000000009", "x" * 40, "https://terra-stores.com/")
-    return tiktok.finish("https://terra-stores.com/?auth_code=goodauthcode123&code=goodauthcode123&state=terra")
+    tiktok_auth.finish(**agree(tiktok_auth.begin("http://127.0.0.1:8790/tiktok")))
+    return tiktok.accounts()
 
 
 def choose(accounts):
@@ -44,6 +45,7 @@ class Connected(DashboardTest):
     def setUp(self):
         super().setUp()
         google_auth._token.clear()
+        tiktok_auth._talk.clear()
         self.services = FakeServices(World(days=self.days, per_day=self.per_day))
         self.world = self.services.world
         self.services.__enter__()
@@ -180,6 +182,32 @@ class GoogleTest(Connected):
         self.assertEqual(caught.exception.code, "reconnect")
         self.assertEqual(db.setting("google_problem"), "invalid_grant")
 
+    def test_the_downloaded_file_is_found_alone(self):
+        folder = Path(self.folder.name) / "downloads"
+        folder.mkdir()
+        now = time.time()
+
+        def file(name, text, at):
+            (folder / name).write_text(text, encoding="utf-8")
+            os.utime(folder / name, (at, at))
+
+        with mock.patch.dict(os.environ, {"TERRA_DASHBOARD_DOWNLOADS": str(folder)}):
+            self.assertIsNone(google_auth.look(now - 60))
+            file("client_secret_old.json", CLIENT.replace("my-project", "another"), now - 3600)
+            file("invoice.json", CLIENT, now)
+            self.assertIsNone(google_auth.look(now - 60))
+            file("client_secret_1.json", json.dumps({"web": {}}), now - 5)
+            with self.assertRaises(ApiError) as caught:
+                google_auth.look(now - 60)
+            self.assertIn("Desktop", caught.exception.message)
+            self.assertIsNone(google_auth.client())
+            file("client_secret_2 (1).json", CLIENT, now)
+            self.assertEqual(google_auth.look(now - 60), {"project": "my-project"})
+        self.assertEqual(google_auth.client()["project"], "my-project")
+        self.assertEqual(len(list(folder.iterdir())), 4)  # the owner's files stay where they are
+        with mock.patch.dict(os.environ, {"TERRA_DASHBOARD_DOWNLOADS": str(folder / "missing")}):
+            self.assertIsNone(google_auth.look(now - 60))
+
     def test_wrong_client_file(self):
         for text, word in (("nothing", "JSON"), (json.dumps({"web": {}}), "Desktop"), ("{}", "ناقص")):
             with self.assertRaises(ApiError) as caught:
@@ -232,7 +260,7 @@ class GoogleTest(Connected):
         with self.assertRaises(ApiError) as caught:
             google_ads.accounts()
         self.assertEqual(caught.exception.code, "access")
-        self.assertIn("الخطوة 5", caught.exception.message)
+        self.assertIn("خطوات التجهيز", caught.exception.message)
 
     def test_a_service_that_was_not_enabled(self):
         connect_google()
@@ -241,7 +269,7 @@ class GoogleTest(Connected):
         with self.assertRaises(ApiError) as caught:
             ga4.properties()
         self.assertEqual(caught.exception.code, "disabled")
-        self.assertIn("الخطوة 2", caught.exception.message)
+        self.assertIn("خطوات التجهيز", caught.exception.message)
 
     def test_analytics(self):
         connect_google()
@@ -286,22 +314,110 @@ class TikTokTest(Connected):
         tiktok.sync(quiet)
         self.assertEqual(db.setting("ads_from:tiktok"), (util.today() - timedelta(days=tiktok.HISTORY_DAYS)).isoformat())
 
-    def test_used_or_wrong_address(self):
-        tiktok.save_app("7500000000000000009", "x" * 40, "https://terra-stores.com/")
-        for text in ("https://terra-stores.com/", "short", "https://terra-stores.com/?auth_code=<script>"):
-            with self.assertRaises(ApiError) as caught:
-                tiktok.finish(text)
-            self.assertEqual(caught.exception.code, "auth_code")
-        with self.assertRaises(ApiError):
-            tiktok.finish("https://terra-stores.com/?auth_code=alreadyusedcode99")
-        self.assertFalse(tiktok.connected())
+    def test_the_sign_in_page_is_tiktoks_and_carries_no_secret(self):
+        address = tiktok_auth.begin("http://127.0.0.1:8790/tiktok")
+        self.assertTrue(address.startswith(f"{self.services.base}/tiktok/agree/?"))
+        query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(address).query))
+        self.assertEqual((query["response_type"], query["scope"], query["code_challenge_method"]), ("code", "mcp:tt4b", "S256"))
+        self.assertEqual(query["redirect_uri"], "http://127.0.0.1:8790/tiktok")
+        self.assertNotIn(signin._waiting[query["state"]]["proof"], address)
+        self.assertFalse(tiktok_auth.connected())
 
-    def test_ended_permission(self):
+    def test_only_an_answer_to_our_own_request_is_taken(self):
+        address = tiktok_auth.begin("http://127.0.0.1:8790/tiktok")
+        back = agree(address)
+        for wrong in ({**back, "state": "made-up"}, {**back, "code": "guess"}):
+            with self.assertRaises(ApiError):
+                tiktok_auth.finish(**wrong)
+        with self.assertRaises(ApiError):  # one state, one try
+            tiktok_auth.finish(**back)
+        back = agree(tiktok_auth.begin("http://127.0.0.1:8790/tiktok"))
+        with self.assertRaises(ApiError):  # another service's answer
+            google_auth.finish(**back)
+        back = agree(tiktok_auth.begin("http://127.0.0.1:8790/tiktok"))
+        signin._waiting[back["state"]]["at"] -= signin.LIFETIME + 1
+        with self.assertRaises(ApiError):
+            tiktok_auth.finish(**back)
+        self.assertFalse(tiktok_auth.connected())
+
+    def test_the_owner_changed_their_mind(self):
+        state = agree(tiktok_auth.begin("http://127.0.0.1:8790/tiktok"))["state"]
+        with self.assertRaises(ApiError) as caught:
+            tiktok_auth.finish(state, error="access_denied")
+        self.assertEqual(caught.exception.code, "access_denied")
+        self.assertIn("اتلغت", caught.exception.message)
+
+    def test_an_address_that_is_not_tiktoks_is_ignored(self):
+        with mock.patch.object(tiktok_auth, "SERVER", "https://business-api.tiktok.com/open_mcp/tt-ads-mcp-layer"):
+            for fine in ("https://business-api.tiktok.com/x", "https://ads.tiktok.com/x"):
+                self.assertEqual(tiktok_auth._theirs(fine), fine)
+            for wrong in ("https://tiktok.com.evil.example/x", "https://eviltiktok.com/x", "http://ads.tiktok.com/x", "javascript:x", "", None):
+                self.assertEqual(tiktok_auth._theirs(wrong), "", wrong)
+
+    def test_the_key_is_renewed_before_it_ends_and_after_a_refusal(self):
+        connect_tiktok()
+        first = vault.get("tiktok")
+        self.assertEqual((first["access"], first["refresh"]), ("access-1", "refresh-1"))
+        vault.put("tiktok", {**first, "until": time.time() + 30})
+        self.assertEqual(len(tiktok.accounts()), 1)
+        self.assertEqual(vault.get("tiktok")["refresh"], "refresh-2")
+        self.world.tiktok["access"] = "changed-over-there"
+        self.assertEqual(len(tiktok.accounts()), 1)
+        self.assertEqual(vault.get("tiktok")["access"], "access-3")
+
+    def test_an_ended_sign_in_asks_for_a_new_one(self):
         choose(connect_tiktok())
-        vault.put("tiktok", {"token": "old"})
+        self.world.tiktok.update(access="gone", refresh="gone")
         with self.assertRaises(ApiError) as caught:
             tiktok.sync(quiet)
         self.assertEqual(caught.exception.code, "reconnect")
+        self.assertIn("سجّل دخول", caught.exception.message)
+        self.assertEqual(connect_tiktok()[0]["id"], TIKTOK_ACCOUNT)
+        tiktok.sync(quiet)
+
+    def test_a_forgotten_conversation_starts_again(self):
+        connect_tiktok()
+        self.world.tiktok["session"] += 5
+        self.assertEqual(len(tiktok.accounts()), 1)
+
+    def test_a_reply_is_read_without_waiting_for_the_line_to_close(self):
+        connect_tiktok()
+        self.world.hold = 4
+        began = time.monotonic()
+        self.assertEqual(len(tiktok.accounts()), 1)
+        self.assertLess(time.monotonic() - began, 3)
+
+    def test_every_page_is_read_and_a_missing_row_is_noticed(self):
+        choose(connect_tiktok())
+        with mock.patch.object(tiktok, "PAGE", 7):
+            tiktok.sync(quiet)
+        spent = sum(item["spend"] for (platform, _, _), item in self.world.ads.items() if platform == "tiktok")
+        self.assertAlmostEqual(db.value("SELECT sum(spend) FROM ad_daily WHERE platform='tiktok'"), spent, places=1)
+        self.world.fail["/tiktok/tool/report_integrated_get"] = {
+            "code": 0, "message": "OK", "data": {"list": [], "page_info": {"total_number": 90, "total_page": 1}}}
+        with self.assertRaises(ApiError) as caught:
+            tiktok.sync(quiet)
+        self.assertEqual(caught.exception.code, "partial")
+        self.assertAlmostEqual(db.value("SELECT sum(spend) FROM ad_daily WHERE platform='tiktok'"), spent, places=1)
+
+    def test_an_account_that_was_not_agreed_to(self):
+        account = {**connect_tiktok()[0], "id": "7580000000000000009"}
+        with self.assertRaises(ApiError) as caught:
+            tiktok.look(account, "1890000000000001")
+        self.assertEqual(caught.exception.code, "permission")
+
+    def test_an_unexpected_reply(self):
+        connect_tiktok()
+        with self.assertRaises(ApiError) as caught:
+            tiktok_auth.call("no_such_tool", {"advertiser_id": TIKTOK_ACCOUNT})
+        self.assertEqual(caught.exception.code, "unreadable")
+
+    def test_leaving(self):
+        connect_tiktok()
+        tiktok_auth.disconnect()
+        with self.assertRaises(ApiError) as caught:
+            tiktok.accounts()
+        self.assertEqual(caught.exception.code, "not_connected")
 
 
 class RatesTest(Connected):
@@ -496,7 +612,7 @@ class ControlTest(Connected):
         self.assertTrue(any("زيادة كبيرة" in item for item in asked["warnings"]))
 
     def test_file_numbers_cannot_be_controlled(self):
-        tiktok.vault.drop("tiktok")
+        tiktok_auth.disconnect()
         with self.assertRaises(ApiError) as caught:
             control.preview({**self.CAMPAIGN, "action": "state", "value": "off"})
         self.assertEqual(caught.exception.code, "not_connected")
@@ -531,7 +647,7 @@ class KeeperTest(Connected):
     def test_one_failure_does_not_stop_the_others(self):
         store.connect(STORE_KEY)
         choose(connect_tiktok())
-        self.world.fail["/tiktok/"] = (200, {"code": 40105, "message": "Access token is incorrect", "data": {}})
+        self.world.fail["/tiktok/tool/"] = {"code": 40105, "message": "Access token is incorrect", "data": {}}
         keeper = sync.Keeper()
         keeper.refresh()
         self.assertTrue(keeper.wait(60))

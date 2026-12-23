@@ -14,13 +14,15 @@ import logging
 import mimetypes
 import secrets
 import socket
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import __version__, control, db, importer, paths, reports, sync, views
-from .connectors import ga4, google_ads, google_auth, merchant, store, tiktok
+from .connectors import ga4, google_ads, google_auth, merchant, signin, store, tiktok, tiktok_auth
 from .net import ApiError
+from .profit import PLATFORMS
 from .sync import keeper
 
 log = logging.getLogger("terra.server")
@@ -51,7 +53,7 @@ def _connect_store(body: dict) -> dict:
 
 
 def _disconnect(body: dict) -> dict:
-    actions = {"store": store.disconnect, "google": google_auth.disconnect, "tiktok": tiktok.disconnect}
+    actions = {"store": store.disconnect, "google": google_auth.disconnect, "tiktok": tiktok_auth.disconnect}
     name = body.get("service")
     if name not in actions:
         raise ApiError("طلب غير معروف.", code="bad_request")
@@ -61,37 +63,89 @@ def _disconnect(body: dict) -> dict:
     return {"ok": True}
 
 
+def _accounts(query: dict) -> dict:
+    """The ad accounts this sign-in can open. One that was never seen before is
+    ticked, so its spending is not left out without anyone noticing."""
+    platform = query.get("platform")
+    readers = {"google": google_ads.accounts, "tiktok": tiktok.accounts}
+    if platform not in readers:
+        raise ApiError("طلب غير معروف.", code="bad_request")
+    held = {item["id"]: item["enabled"] for item in db.rows("SELECT id, enabled FROM ad_accounts WHERE platform=?", platform)}
+    return {"options": [{**item, "on": bool(held.get(item["id"], 1)), "known": item["id"] in held} for item in readers[platform]()]}
+
+
+def _accounts_choose(body: dict) -> dict:
+    platform = str(body.get("platform", ""))
+    views.choose_accounts(platform, body.get("accounts"))
+    keeper.refresh([platform, "fx"])
+    return {"ok": True}
+
+
+# Where each of Google's other two services keeps the owner's choice.
+GOOGLE = {"analytics": ("ga_property", ga4.properties), "merchant": ("merchant_account", merchant.accounts)}
+
+
 def _google_options(query: dict) -> dict:
-    """The accounts the owner can choose from, for one Google service."""
     service = query.get("service")
-    if service == "ads":
-        held = {item["id"]: item["enabled"] for item in db.rows("SELECT id, enabled FROM ad_accounts WHERE platform='google'")}
-        return {"options": [{**item, "on": bool(held.get(item["id"], 0))} for item in google_ads.accounts()]}
-    if service == "analytics":
-        return {"options": ga4.properties(), "chosen": db.setting("ga_property")}
-    if service == "merchant":
-        return {"options": merchant.accounts(), "chosen": db.setting("merchant_account")}
-    raise ApiError("طلب غير معروف.", code="bad_request")
+    if service not in GOOGLE:
+        raise ApiError("طلب غير معروف.", code="bad_request")
+    setting, read = GOOGLE[service]
+    return {"options": read(), "chosen": db.setting(setting)}
 
 
 def _google_choose(body: dict) -> dict:
     service, choice = body.get("service"), body.get("choice")
-    if service == "ads":
-        views.choose_accounts("google", choice)
-        keeper.refresh(["google", "fx"])
-        return {"ok": True}
-    names = {"analytics": ("ga_property", "analytics"), "merchant": ("merchant_account", "merchant")}
-    if service not in names:
+    if service not in GOOGLE:
         raise ApiError("طلب غير معروف.", code="bad_request")
-    setting, source = names[service]
-    if choice is None:
-        db.set_setting(setting, None)
-        return {"ok": True}
     if not isinstance(choice, dict) or not str(choice.get("id", "")).isdigit():
         raise ApiError("اختار من القايمة.", code="bad_request")
-    db.set_setting(setting, {"id": str(choice["id"]), "name": str(choice.get("name", ""))[:120]})
-    keeper.refresh([source])
+    db.set_setting(GOOGLE[service][0], {"id": str(choice["id"]), "name": str(choice.get("name", ""))[:120]})
+    keeper.refresh([service])
     return {"ok": True}
+
+
+def _settle(body: dict) -> dict:
+    """Right after a sign-in: whatever leaves no choice is chosen without a
+    question. Returns the services the owner still has to choose for, and the
+    ones that could not be read."""
+    service, ask, failed = body.get("service"), [], []
+    allowed = {"tiktok": ["tiktok"], "google": [
+        source for source, name in (("google", "ads"), ("analytics", "analytics"), ("merchant", "merchant"))
+        if google_auth.granted(name)]}
+    for source in allowed.get(service, []):
+        db.set_setting(f"problem:{source}", None)
+        try:
+            if not (_settle_accounts if source in PLATFORMS else _settle_one)(source):
+                ask.append(source)
+        except ApiError as error:
+            log.warning("%s after the sign-in: %s (%s)", source, error.message, error.detail)
+            sync.save_problem(source, error.message, error.code, error.detail)
+            failed.append(source)
+    return {"ask": ask, "failed": failed}
+
+
+def _settle_accounts(platform: str) -> bool:
+    options = _accounts({"platform": platform})["options"]
+    if not options:
+        raise ApiError("الحساب اللي دخلت بيه مفيهوش حسابات إعلانات. ادخل بالحساب اللي بتفتح بيه الإعلانات.", code="empty")
+    if len(options) == 1:
+        options[0]["on"] = True
+    elif not all(item["known"] for item in options) or not any(item["on"] for item in options):
+        return False
+    _accounts_choose({"platform": platform, "accounts": options})
+    return True
+
+
+def _settle_one(service: str) -> bool:
+    found = _google_options({"service": service})
+    if not found["options"]:
+        raise ApiError("مفيش حسابات للإيميل اللي دخلت بيه. ادخل بالإيميل اللي بتفتح بيه الخدمة دي.", code="empty")
+    held = (found["chosen"] or {}).get("id")
+    choice = next((item for item in found["options"] if item["id"] == held), None)
+    if not choice and len(found["options"]) > 1:
+        return False
+    _google_choose({"service": service, "choice": choice or found["options"][0]})
+    return True
 
 
 def _merchant_register(body: dict) -> dict:
@@ -105,20 +159,9 @@ def _merchant_register(body: dict) -> dict:
     return {"ok": True}
 
 
-def _tiktok_app(body: dict) -> dict:
-    return {"url": tiktok.save_app(str(body.get("id", "")), str(body.get("secret", "")), str(body.get("redirect", "")))}
-
-
-def _accounts_choose(body: dict) -> dict:
-    platform = str(body.get("platform", ""))
-    views.choose_accounts(platform, body.get("accounts"))
-    keeper.refresh([platform, "fx"])
-    return {"ok": True}
-
-
-def _tiktok_accounts(_query: dict) -> dict:
-    held = {item["id"]: item["enabled"] for item in db.rows("SELECT id, enabled FROM ad_accounts WHERE platform='tiktok'")}
-    return {"options": [{**item, "on": bool(held.get(item["id"], 0))} for item in tiktok.accounts()]}
+def _google_look(body: dict) -> dict:
+    found = google_auth.look(max(float(body.get("since") or 0) / 1000, time.time() - 30 * 86400))
+    return {"found": bool(found), **(found or {})}
 
 
 def _sync(body: dict) -> dict:
@@ -168,19 +211,19 @@ READ = {
     "changes": lambda query: {"changes": control.history(200)},
     "diagnostics": lambda query: {"text": sync.problem_report()},
     "google/options": _google_options,
-    "tiktok/accounts": _tiktok_accounts,
+    "accounts": _accounts,
 }
 WRITE = {
     "sync": _sync,
     "store/connect": _connect_store,
     "disconnect": _disconnect,
     "google/client": lambda body: google_auth.save_client(str(body.get("text", ""))),
+    "google/look": _google_look,
     "google/begin": lambda body: {"url": google_auth.begin(home_address())},
     "google/choose": _google_choose,
     "merchant/register": _merchant_register,
-    "tiktok/app": _tiktok_app,
-    "tiktok/permission": lambda body: {"url": tiktok.permission_url()},
-    "tiktok/finish": lambda body: {"options": [{**item, "on": True} for item in tiktok.finish(str(body.get("address", "")))]},
+    "tiktok/begin": lambda body: {"url": tiktok_auth.begin(home_address() + "tiktok")},
+    "settle": _settle,
     "accounts": _accounts_choose,
     "costs": _then(views.save_cost),
     "costs/drop": _then(views.drop_cost),
@@ -193,6 +236,9 @@ WRITE = {
     "reports/make": lambda body: reports.make(str(body.get("month", ""))),
     "reports/folder": lambda body: {"opened": reports.open_folder()},
 }
+
+
+BACK = {"/": ("google", google_auth), "/tiktok": ("tiktok", tiktok_auth)}  # where each sign-in returns
 
 
 # ------------------------------------------------------------ serving
@@ -259,9 +305,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"app": SIGNATURE, "version": __version__})
         if path.startswith("/api/"):
             return self._api(READ, path[5:], query)
+        if path in BACK and ("code" in query or "error" in query):
+            return self._signed_in(*BACK[path], query)
         if path == "/":
-            if "state" in query and ("code" in query or "error" in query):
-                return self._google_back(query)
             return self._page()
         return self._file(path)
 
@@ -312,17 +358,16 @@ class Handler(BaseHTTPRequestHandler):
             log.exception("%s failed", name)
             self._json(500, {"error": {"message": "حصلت مشكلة غير متوقعة. ابعت تقرير المشكلة من الإعدادات.", "code": "unexpected"}})
 
-    def _google_back(self, query: dict) -> None:
-        """Google sends the browser back here after the owner agrees."""
+    def _signed_in(self, service: str, auth, query: dict) -> None:
+        """The service sends the browser back here after the owner agrees."""
         result = "ok"
         try:
-            google_auth.finish(query.get("state", ""), query.get("code", ""), query.get("error", ""))
-            db.set_setting("google_back", None)
+            auth.finish(query.get("state", ""), query.get("code", ""), query.get("error", ""))
         except ApiError as error:
-            log.warning("google sign-in: %s (%s)", error.message, error.detail)
-            db.set_setting("google_back", error.message)
+            log.warning("%s sign-in: %s (%s)", service, error.message, error.detail)
+            signin.failed(service, error.message)
             result = "failed"
-        self._send(302, b"", "text/plain", {"Location": f"/#/settings?google={result}"})
+        self._send(302, b"", "text/plain", {"Location": f"/#/settings?section={service}&signed={result}"})
 
     def _page(self) -> None:
         text = (paths.WEB_DIR / "index.html").read_text(encoding="utf-8")

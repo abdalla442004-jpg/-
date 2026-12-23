@@ -79,7 +79,7 @@ export async function getFile(path) {
 
 // ------------------------------------------------------------ what the owner picked
 
-const kept = (name, usual) => { try { return JSON.parse(localStorage.getItem(`terra:${name}`)) ?? usual; } catch { return usual; } };
+export const kept = (name, usual) => { try { return JSON.parse(localStorage.getItem(`terra:${name}`)) ?? usual; } catch { return usual; } };
 export const keep = (name, value) => { try { localStorage.setItem(`terra:${name}`, JSON.stringify(value)); } catch { /* private window */ } };
 
 export const app = {
