@@ -64,15 +64,16 @@ def _places() -> dict:
     host, path = "://".join(urllib.parse.urlsplit(issuer)[:2]), urllib.parse.urlsplit(issuer).path.strip("/")
     found = {}
     for address in (
-        f"{host}/{path}/.well-known/openid-configuration/", f"{host}/.well-known/oauth-authorization-server/{path}",
-        f"{host}/.well-known/openid-configuration/{path}",
+        f"{host}/.well-known/oauth-authorization-server/{path}", f"{host}/.well-known/openid-configuration/{path}",
+        f"{host}/{path}/.well-known/openid-configuration",
     ):
         found = _get(address)
         if found.get("token_endpoint"):
             break
-    known = {"register": f"{SERVER}/oauth/register/", "token": f"{SERVER}/oauth/token/",
-             "agree": f"{urllib.parse.urljoin(SERVER, '/')}portal/mcp-tt4b-authorize/"}
-    names = {"register": "registration_endpoint", "token": "token_endpoint", "agree": "authorization_endpoint"}
+    known = {"register": f"{SERVER}/oauth/register", "token": f"{SERVER}/oauth/token", "revoke": f"{SERVER}/oauth/revoke",
+             "agree": urllib.parse.urljoin(SERVER, "/portal/mcp-tt4b-authorize")}
+    names = {"register": "registration_endpoint", "token": "token_endpoint", "revoke": "revocation_endpoint",
+             "agree": "authorization_endpoint"}
     return {
         **{key: _theirs(found.get(name)) or known[key] for key, name in names.items()},
         "scope": " ".join(about.get("scopes_supported") or found.get("scopes_supported") or [SCOPE]),
@@ -92,7 +93,7 @@ def begin(redirect: str) -> str:
         raise ApiError("تيك توك مفتحش صفحة الدخول دلوقتي. جرّب تاني بعد شوية.", status=status, code="register",
                        detail=str(made.get("error_description") or made.get("error") or made)[:300])
     client = {"id": made["client_id"], "secret": made.get("client_secret") or "", "token": places["token"],
-              "resource": places["resource"]}
+              "revoke": places["revoke"], "resource": places["resource"]}
     return places["agree"] + ("&" if "?" in places["agree"] else "?") + urllib.parse.urlencode({
         "response_type": "code", "client_id": client["id"], "redirect_uri": redirect, "scope": places["scope"],
         "resource": client["resource"], **signin.leave("tiktok", client=client, redirect=redirect),
@@ -155,9 +156,17 @@ def _key(refused: str = "") -> str:
 
 
 def disconnect() -> None:
+    """Forgets the keys here, and tells TikTok that they are no longer good."""
     with _lock:
+        held = vault.get("tiktok") or {}
         vault.drop("tiktok")
         _talk.clear()
+    client = held.get("client") or {}
+    for key in filter(None, (held.get("refresh"), held.get("access"))) if client.get("revoke") else ():
+        try:
+            net.request("POST", client["revoke"], form={"token": key, "client_id": client["id"]}, retries=0, timeout=15)
+        except ApiError:
+            break
 
 
 # ------------------------------------------------------------ calling

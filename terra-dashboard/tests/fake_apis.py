@@ -245,6 +245,8 @@ class FakeServices:
             if path.startswith(prefix):
                 return reply
         area, _, rest = path.lstrip("/").partition("/")
+        if area in (".well-known", "portal"):  # TikTok's, at the root of its site
+            return self._tiktok(method, path.lstrip("/"), query, body, headers)
         return getattr(self, f"_{area}")(method, rest, query, body, headers)
 
     def _store(self, method, path, query, body, headers):
@@ -417,37 +419,48 @@ class FakeServices:
     def _tiktok(self, method, path, query, body, headers):
         """TikTok's server for programs: a sign-in, then tools whose replies are
         those of its Marketing API."""
-        held, where = self.world.tiktok, f"{self.base}/tiktok"
-        if path == ".well-known/oauth-protected-resource":
-            return 200, {"resource": f"{where}/mcp", "authorization_servers": [f"{where}/oauth"], "scopes_supported": ["mcp:tt4b"]}
-        if path == "oauth/.well-known/openid-configuration/":
-            return 200, {"issuer": f"{where}/oauth", "authorization_endpoint": f"{where}/agree/", "token_endpoint": f"{where}/oauth/token/",
-                         "registration_endpoint": f"{where}/oauth/register/", "code_challenge_methods_supported": ["S256"]}
-        if path == "oauth/register/":
+        held, where = self.world.tiktok, f"{self.base}/tiktok/mcp"
+        about = f"{self.base}/.well-known/oauth-protected-resource/tiktok/mcp"
+        if ".well-known/" in path:
+            return {
+                ".well-known/oauth-protected-resource/tiktok/mcp": (200, {
+                    "resource": where, "authorization_servers": [f"{where}/oauth"], "scopes_supported": ["mcp:tt4b"]}),
+                ".well-known/oauth-authorization-server/tiktok/mcp/oauth": (200, {
+                    "issuer": f"{where}/oauth", "authorization_endpoint": f"{self.base}/portal/mcp-tt4b-authorize",
+                    "token_endpoint": f"{where}/oauth/token", "registration_endpoint": f"{where}/oauth/register",
+                    "revocation_endpoint": f"{where}/oauth/revoke", "scopes_supported": ["mcp:tt4b"],
+                    "code_challenge_methods_supported": ["S256"], "token_endpoint_auth_methods_supported": ["none"]}),
+            }.get(path, (404, {}))
+        if path == "mcp/oauth/register":
             assert body["token_endpoint_auth_method"] == "none" and body["redirect_uris"][0].startswith("http://127.0.0.1")
             held["clients"][f"client-{len(held['clients']) + 1}"] = body["redirect_uris"]
             return 201, {"client_id": f"client-{len(held['clients'])}", **body}
-        if path == "agree/":  # the page: the owner agrees at once
+        if path == "mcp/oauth/revoke":
+            assert body["client_id"] in held["clients"]
+            held.update({name: "" for name in ("access", "refresh") if held[name] == body["token"]})
+            return 200, {"revoked": True}
+        if path == "portal/mcp-tt4b-authorize":  # the page: the owner agrees at once
             if query["redirect_uri"] not in held["clients"].get(query["client_id"], ()):
                 return 400, {"error": "invalid_redirect_uri"}
             code = f"code-{len(held['codes']) + 1}"
             held["codes"][code] = query
             return 302, None, {"Location": f"{query['redirect_uri']}?{urllib.parse.urlencode({'state': query['state'], 'code': code})}"}
-        if path == "oauth/token/":
+        if path == "mcp/oauth/token":
             if body["grant_type"] == "authorization_code":
                 asked = held["codes"].pop(body["code"], None)
                 proof = base64.urlsafe_b64encode(hashlib.sha256(body["code_verifier"].encode()).digest()).decode().rstrip("=")
                 fine = asked and asked["code_challenge"] == proof and asked["redirect_uri"] == body["redirect_uri"]
             else:
-                fine = body["refresh_token"] == held["refresh"]
+                fine = held["refresh"] and body["refresh_token"] == held["refresh"]
             if not fine:
-                return 400, {"error": "invalid_grant", "error_description": "The grant is invalid, expired or revoked."}
+                return 400, {"error": "invalid_grant", "error_description": "refresh token not found"}
             held["turn"] += 1
             held["access"], held["refresh"] = f"access-{held['turn']}", f"refresh-{held['turn']}"
             return 200, {"access_token": held["access"], "refresh_token": held["refresh"], "expires_in": 86400, "token_type": "Bearer"}
         assert path == "mcp" and "event-stream" in headers.get("Accept", "")
         if not held["access"] or headers.get("Authorization") != f"Bearer {held['access']}":
-            return 401, {"error": "invalid_token"}, {"WWW-Authenticate": f'Bearer resource_metadata="{where}/.well-known/oauth-protected-resource"'}
+            wrong = 'error="invalid_token", error_description="invalid access token", ' if headers.get("Authorization") else ""
+            return 401, {"_text": "unauthorized"}, {"WWW-Authenticate": f'Bearer {wrong}resource_metadata="{about}"'}
         if body["method"] == "initialize":
             held["session"] += 1
             return 200, {"jsonrpc": "2.0", "id": body["id"], "result": {

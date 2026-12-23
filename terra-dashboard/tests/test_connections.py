@@ -316,7 +316,7 @@ class TikTokTest(Connected):
 
     def test_the_sign_in_page_is_tiktoks_and_carries_no_secret(self):
         address = tiktok_auth.begin("http://127.0.0.1:8790/tiktok")
-        self.assertTrue(address.startswith(f"{self.services.base}/tiktok/agree/?"))
+        self.assertTrue(address.startswith(f"{self.services.base}/portal/mcp-tt4b-authorize?"))
         query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(address).query))
         self.assertEqual((query["response_type"], query["scope"], query["code_challenge_method"]), ("code", "mcp:tt4b", "S256"))
         self.assertEqual(query["redirect_uri"], "http://127.0.0.1:8790/tiktok")
@@ -412,12 +412,24 @@ class TikTokTest(Connected):
             tiktok_auth.call("no_such_tool", {"advertiser_id": TIKTOK_ACCOUNT})
         self.assertEqual(caught.exception.code, "unreadable")
 
-    def test_leaving(self):
+    def test_the_known_addresses_do_when_the_server_does_not_describe_itself(self):
+        described = tiktok_auth._places()
+        self.world.fail["/.well-known/"] = (404, {})
+        self.assertEqual(tiktok_auth._places(), described)
+        self.assertEqual(connect_tiktok()[0]["id"], TIKTOK_ACCOUNT)
+
+    def test_leaving_cancels_the_keys_at_tiktok_too(self):
         connect_tiktok()
         tiktok_auth.disconnect()
+        self.assertEqual((self.world.tiktok["access"], self.world.tiktok["refresh"]), ("", ""))
         with self.assertRaises(ApiError) as caught:
             tiktok.accounts()
         self.assertEqual(caught.exception.code, "not_connected")
+        connect_tiktok()
+        self.world.fail["/tiktok/"] = (500, {})
+        tiktok_auth.disconnect()  # an answer from TikTok is not needed for the keys to go
+        self.assertFalse(tiktok_auth.connected())
+        tiktok_auth.disconnect()
 
 
 class RatesTest(Connected):
