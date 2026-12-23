@@ -12,9 +12,9 @@ import threading
 import time
 
 from . import __version__, db, util, vault
-from .connectors import fx, ga4, google_ads, google_auth, merchant, store, tiktok, tiktok_auth
+from .connectors import fx, ga4, google_ads, google_auth, merchant, search_console, store, tiktok, tiktok_auth
 from .net import ApiError
-from .profit import PLATFORMS
+from .profit import PLATFORMS, accounts_read
 
 log = logging.getLogger("terra.sync")
 EVERY_MINUTES = 30
@@ -22,26 +22,25 @@ TICK_SECONDS = 20
 RETRY_SECONDS = 60
 
 
-def _has_accounts(platform: str) -> bool:
-    return bool(db.value("SELECT count(*) FROM ad_accounts WHERE platform=? AND enabled=1 AND id<>''", platform))
-
-
 def _rate_is_read() -> bool:
     return not (db.setting("fx_manual") or {}).get("EGP")  # a rate written by hand needs no list
 
 
+def _google(service: str, read, chosen) -> tuple:
+    """Each of Google's services waits for its own sign-in and its own choice."""
+    return google_auth.NAMES[service], read, lambda: google_auth.connected(service) and bool(chosen())
+
+
+# What is refreshed: its name, how it is read, and whether it is ready to be.
 SOURCES = {
     "store": ("المتجر", store.sync, store.connected),
-    "tiktok": ("تيك توك", tiktok.sync, lambda: tiktok_auth.connected() and _has_accounts("tiktok")),
-    "google": ("جوجل ادز", google_ads.sync, lambda: google_auth.connected() and db.setting("gads_chosen", False)),
-    "analytics": ("أنلتكس", ga4.sync, lambda: google_auth.connected() and bool(db.setting("ga_property"))),
-    "merchant": ("ميرشنت", merchant.sync, lambda: google_auth.connected() and bool(db.setting("merchant_account"))),
+    "tiktok": ("تيك توك", tiktok.sync, lambda: tiktok_auth.connected() and bool(accounts_read("tiktok"))),
+    "google": _google("google", google_ads.sync, lambda: accounts_read("google")),
+    "analytics": _google("analytics", ga4.sync, lambda: db.setting("ga_property")),
+    "search": _google("search", search_console.sync, lambda: db.setting("search_site")),
+    "merchant": _google("merchant", merchant.sync, lambda: db.setting("merchant_account")),
     "fx": ("سعر الصرف", fx.sync, _rate_is_read),
 }
-
-
-def save_problem(source: str, message: str, code: str, detail: str) -> None:
-    db.set_setting(f"problem:{source}", {"message": message, "code": code, "detail": detail, "at": util.now_iso()})
 
 
 class Keeper:
@@ -118,12 +117,12 @@ class Keeper:
         except ApiError as error:
             log.warning("%s: %s (%s)", source, error.message, error.detail)
             db.log_sync(source, began, False, error.message)
-            save_problem(source, error.message, error.code, error.detail)
+            db.save_problem(source, error.message, error.code, error.detail)
         except Exception as error:
             log.exception("%s failed", source)
             db.log_sync(source, began, False, "حصلت مشكلة غير متوقعة.")
-            save_problem(source, "حصلت مشكلة غير متوقعة. ابعت تقرير المشكلة من الإعدادات.", "unexpected",
-                         f"{type(error).__name__}: {error}"[:300])
+            db.save_problem(source, "حصلت مشكلة غير متوقعة. ابعت تقرير المشكلة من الإعدادات.", "unexpected",
+                            f"{type(error).__name__}: {error}"[:300])
         finally:
             with self.lock:
                 self.running.pop(source, None)
@@ -182,7 +181,8 @@ def problem_report() -> str:
         f"Terra Dashboard {__version__}", f"{machine.system()} {machine.release()} | Python {machine.python_version()}",
         f"time {util.now_iso()} | keys encrypted by Windows: { {True: 'yes', False: 'no', None: 'none saved'}[vault.protected()] }", "",
     ]
-    for table in ("orders", "products", "product_costs", "ad_daily", "campaigns", "visits", "order_sources", "merchant_products"):
+    for table in ("orders", "products", "product_costs", "ad_daily", "campaigns", "visits", "order_sources", "searches",
+                  "merchant_products"):
         lines.append(f"{table}: {db.value(f'SELECT count(*) FROM {table}', default=0)} rows")
     lines.append(f"google ads version: {db.setting('gads_version', google_ads.FIRST_VERSION)}")
     lines.append("")

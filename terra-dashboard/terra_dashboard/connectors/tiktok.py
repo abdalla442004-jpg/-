@@ -8,7 +8,7 @@ from datetime import timedelta
 
 from .. import db, util
 from ..net import ApiError
-from ..profit import ads_known
+from ..profit import accounts_read, ads_known
 from . import tiktok_auth
 from .google_ads import save_daily
 
@@ -127,7 +127,7 @@ def read_day(raw: dict, account: dict) -> dict:
 
 
 def sync(progress=lambda text, share=None: None) -> str:
-    chosen = db.rows("SELECT * FROM ad_accounts WHERE platform=? AND enabled=1", PLATFORM)
+    chosen = accounts_read(PLATFORM)
     if not chosen:
         raise ApiError("اختار حساب تيك توك من الربط والإعدادات.", code="choose")
     end = util.today()
@@ -143,8 +143,9 @@ def sync(progress=lambda text, share=None: None) -> str:
         with db.writing() as connection:
             connection.execute("DELETE FROM ad_groups WHERE platform=? AND account_id=?", (PLATFORM, account["id"]))
             db.upsert(connection, "ad_groups", ("platform", "account_id", "id"), groups)
-        done = db.setting(f"tiktok_history:{account['id']}")
-        windows = list(util.chunks(end - timedelta(days=REFRESH_DAYS - 1 if done else HISTORY_DAYS), end, WINDOW))
+        passed = db.days_since_read(f"tiktok_history:{account['id']}", account["id"])
+        days = HISTORY_DAYS if passed is None else REFRESH_DAYS - 1 + passed
+        windows = list(util.chunks(end - timedelta(days=days), end, WINDOW))
         for index, (start, last) in enumerate(windows):
             progress(f"بنقرا أرقام {account['name']}", index / len(windows))
             daily = [read_day(raw, account) for raw in _pages("report_integrated_get", {
@@ -154,7 +155,7 @@ def sync(progress=lambda text, share=None: None) -> str:
             })]
             used = [row for row in daily if row["spend"] or row["impressions"] or row["purchases"]]
             save_daily(PLATFORM, account["id"], start, last, campaigns if index == 0 else [], used)
-        db.set_setting(f"tiktok_history:{account['id']}", True)
+        db.was_read(f"tiktok_history:{account['id']}", account["id"], end)
         since = min(since, windows[-1][0])
         total += len(campaigns)
     ads_known(PLATFORM, since, end.isoformat())

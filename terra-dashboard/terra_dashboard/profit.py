@@ -220,6 +220,11 @@ def _ad_ratios(entry: dict) -> dict:
     }
 
 
+def accounts_read(platform: str) -> list[dict]:
+    """The ad accounts to keep up to date: ticked, and open to the sign-in in use."""
+    return db.rows("SELECT * FROM ad_accounts WHERE platform=? AND enabled=1 AND access='open'", platform)
+
+
 def ads_known(platform: str, first: str, last: str) -> None:
     """Remembers which days of spend are in the dashboard. Outside them nothing
     spent and nothing known look the same, and the profit has to say which."""

@@ -12,8 +12,9 @@ from . import paths, util
 _local = threading.local()
 _write_lock = threading.RLock()
 
-SCHEMA_VERSION = 1
-SCHEMA = """
+# Each script takes the database one version further, so the owner's numbers
+# move on with an update. One that was published is never changed again.
+VERSIONS = ("""
 CREATE TABLE settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -239,7 +240,24 @@ CREATE TABLE sync_log (
   message TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX sync_log_by_source ON sync_log (source, id);
-"""
+""", """
+-- Whether the sign-in in use opens an ad account: 'open', 'closed' when it
+-- belongs to another sign-in, or empty when it is only known from a file.
+ALTER TABLE ad_accounts ADD COLUMN access TEXT NOT NULL DEFAULT '';
+UPDATE ad_accounts SET access='open' WHERE status<>'';
+
+-- What Google's search showed of the store: a row for each whole day (kind
+-- 'all'), and for each of its queries and pages.
+CREATE TABLE searches (
+  day TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  label TEXT NOT NULL,
+  clicks REAL NOT NULL DEFAULT 0,
+  impressions REAL NOT NULL DEFAULT 0,
+  position REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY (kind, day, label)
+) WITHOUT ROWID;
+""")
 
 
 def connect() -> sqlite3.Connection:
@@ -251,11 +269,15 @@ def connect() -> sqlite3.Connection:
     if held:
         held[1].close()
     connection = sqlite3.connect(path, timeout=30, isolation_level=None)
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA journal_mode=WAL")
-    connection.execute("PRAGMA synchronous=NORMAL")
-    connection.execute("PRAGMA busy_timeout=30000")
-    _prepare(connection)
+    try:
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA synchronous=NORMAL")
+        connection.execute("PRAGMA busy_timeout=30000")
+        _prepare(connection)
+    except BaseException:
+        connection.close()  # Windows lets nobody move or delete a file that is still open
+        raise
     _local.held = (path, connection)
     return connection
 
@@ -268,15 +290,15 @@ def close() -> None:
 
 
 def _prepare(connection: sqlite3.Connection) -> None:
-    if connection.execute("PRAGMA user_version").fetchone()[0] >= SCHEMA_VERSION:
+    if connection.execute("PRAGMA user_version").fetchone()[0] >= len(VERSIONS):
         return
     with _write_lock:
         connection.execute("BEGIN IMMEDIATE")
         try:
-            if connection.execute("PRAGMA user_version").fetchone()[0] < 1:
-                for statement in _statements(SCHEMA):
+            for script in VERSIONS[connection.execute("PRAGMA user_version").fetchone()[0]:]:
+                for statement in _statements(script):
                     connection.execute(statement)
-            connection.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            connection.execute(f"PRAGMA user_version={len(VERSIONS)}")
             connection.execute("COMMIT")
         except BaseException:
             connection.execute("ROLLBACK")
@@ -355,6 +377,25 @@ def upsert(connection: sqlite3.Connection, table: str, keys: tuple, items: list[
         f"ON CONFLICT ({', '.join(keys)}) DO " + (f"UPDATE SET {update}" if rest else "NOTHING"),
         [[item[column] for column in columns] for item in items],
     )
+
+
+def days_since_read(key: str, whose: str) -> int | None:
+    """How long ago an account was read completely, or None when it never was. The
+    next reading goes back that far too, so weeks without a sign-in leave no gap."""
+    last = setting(key)
+    if not isinstance(last, dict) or last["id"] != whose:
+        return None
+    passed = (util.today() - util.to_date(last["until"])).days
+    return passed if passed >= 0 else None  # the computer's clock was ahead then
+
+
+def was_read(key: str, whose: str, until) -> None:
+    set_setting(key, {"id": whose, "until": util.to_date(until).isoformat()})
+
+
+def save_problem(source: str, message: str, code: str, detail: str) -> None:
+    """What stopped a service, until its next good refresh."""
+    set_setting(f"problem:{source}", {"message": message, "code": code, "detail": detail, "at": util.now_iso()})
 
 
 def log_sync(source: str, started_at: str, ok: bool, message: str) -> None:

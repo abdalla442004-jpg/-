@@ -78,6 +78,18 @@ class ReportsTest(ThreeMonths):
             self.assertNotIn(wrong, text)
         self.assertIn("&lt;img src=x", text)
 
+    def test_google_search_has_a_part_once_it_is_linked(self):
+        self.assertNotIn(">بحث جوجل<", self.page())
+        with db.writing() as connection:
+            connection.executemany("INSERT INTO searches VALUES (?, ?, ?, ?, ?, ?)", [
+                ("2026-10-01", "all", "", 100, 2000, 9.0), ("2026-11-03", "all", "", 120, 4000, 7.5),
+                ("2026-11-03", "query", "<b>اشتراك</b>", 90, 1000, 3.0), ("2026-11-03", "page", "https://terra-stores.com/x", 90, 1000, 3.0)])
+        text = self.page()
+        self.assertIn(">بحث جوجل<", text)
+        self.assertIn("&lt;b&gt;اشتراك", text)
+        self.assertIn("زاد", text.split(">بحث جوجل<")[1][:900])
+        self.assertNotIn("https://", text)
+
     def test_the_page_loads_nothing_from_outside(self):
         text = self.page()
         self.assertIn("default-src 'none'", text)

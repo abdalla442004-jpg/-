@@ -177,7 +177,7 @@ def ads(query: dict) -> dict:
         "totals": summary["totals"],
         "gaps": summary["gaps"],
         "notes": [note for note in insights.build(summary, found, [], {}) if note["page"] == "ads" and note["key"] != "best"],
-        "can_change": {"tiktok": tiktok_auth.connected(), "google": google_auth.connected()},
+        "can_change": {platform: [item["id"] for item in control.accounts(platform)] for platform in PLATFORMS},
         "changes": control.history(30),
     }
 
@@ -262,6 +262,49 @@ def visitors(query: dict) -> dict:
         "before": {**old, "funnel": funnel(old["from"], old["to"]), "now": funnel(start, old["until"] or end)},
         "days": [seen.get(day, {"day": day, "sessions": 0, "purchases": 0}) for day in util.day_list(start, end)],
         "pages": top("page", 12), "devices": top("device", 4), "countries": top("country", 8),
+    }
+
+
+def search(query: dict) -> dict:
+    """What Google's search brought. Google finishes a day's numbers two or three
+    days later, so both periods stop at the same distance from their start."""
+    start, end = period(query)
+    first, until = (db.value(f"SELECT {edge}(day) FROM searches WHERE kind='all'") for edge in ("min", "max"))
+    last, monthly = min(end, until or end), query.get("compare") == "month"
+    old = util.previous_range(start, end, by_month=monthly)
+    if last != end and start <= last:
+        whole = util.to_date(last) - util.to_date(start)
+        old = util.previous_range(start, last, by_month=True) if monthly else (
+            old[0], (util.to_date(old[0]) + whole).isoformat())
+
+    def totals(begin: str, finish: str) -> dict:
+        found = db.row(
+            "SELECT coalesce(sum(clicks), 0) AS clicks, coalesce(sum(impressions), 0) AS impressions, "
+            "sum(position * impressions) AS places FROM searches WHERE kind='all' AND day BETWEEN ? AND ?", begin, finish)
+        places = found.pop("places")
+        return {**found, "rate": util.ratio(found["clicks"], found["impressions"]),
+                "position": util.ratio(places, found["impressions"])}
+
+    def top(kind: str, limit: int, rule: str = "", order: str = "clicks DESC, impressions DESC") -> list[dict]:
+        return db.rows(
+            "SELECT * FROM (SELECT label, sum(clicks) AS clicks, sum(impressions) AS impressions, "
+            "sum(clicks) / sum(impressions) AS rate, sum(position * impressions) / sum(impressions) AS position "
+            "FROM searches WHERE kind=? AND impressions>0 AND day BETWEEN ? AND ? GROUP BY label) "
+            f"{rule} ORDER BY {order} LIMIT ?", kind, start, last, limit)
+
+    now = totals(start, last)
+    seen = {item["day"]: item for item in db.rows(
+        "SELECT day, clicks, impressions FROM searches WHERE kind='all' AND day BETWEEN ? AND ?", start, last)}
+    named = db.value("SELECT sum(clicks) FROM searches WHERE kind='query' AND day BETWEEN ? AND ?", start, last, default=0)
+    return {
+        "ready": bool(db.setting("search_site")), "until": until, "last": last, "now": now,
+        "before": {"from": old[0], "to": old[1], "until": None, "running": False,
+                   "totals": totals(*old) if first and old[0] >= first else None},
+        "days": [seen.get(day, {"day": day, "clicks": 0, "impressions": 0})
+                 for day in (util.day_list(start, last) if start <= last else [])],
+        "queries": top("query", 200), "pages": top("page", 100),
+        "named": util.ratio(named, now["clicks"]),
+        "near": top("query", 10, "WHERE position BETWEEN 4 AND 20 AND impressions>=10", "impressions DESC"),
     }
 
 
@@ -383,10 +426,12 @@ def settings() -> dict:
         "store": {"connected": store.connected(), "check": db.setting("store_check"),
                   "loading_from": db.setting("store_history_from")},
         "google": {
-            "client": {"project": google["project"]} if google else None, "connected": google_auth.connected(),
-            "ended": bool(db.setting("google_problem")), "failure": signin.failure("google"),
-            "granted": [name for name in google_auth.SCOPES if google_auth.connected() and google_auth.granted(name)],
-            "property": db.setting("ga_property"), "merchant": db.setting("merchant_account"),
+            "client": {"project": google["project"]} if google else None, "site": store.SITE,
+            "services": {
+                name: {**google_auth.about(name), "failure": signin.failure(name), "chosen": db.setting(chosen) if chosen else None}
+                for name, chosen in (("google", ""), ("analytics", "ga_property"), ("search", "search_site"),
+                                     ("merchant", "merchant_account"))
+            },
         },
         "tiktok": {"connected": tiktok_auth.connected(), "failure": signin.failure("tiktok")},
         "accounts": db.rows(
@@ -513,20 +558,24 @@ def _fees(content: dict) -> dict | None:
 
 
 def choose_accounts(platform: str, accounts: list[dict]) -> None:
-    """Keeps the accounts the owner ticked, and leaves out the rest."""
+    """Keeps the accounts the owner ticked, and leaves out the rest. The `closed`
+    ones are not open to this sign-in: only their saved numbers count, or do not."""
     if platform not in PLATFORMS or not isinstance(accounts, list):
         raise BadRequest("طلب غير معروف.", code="bad_request")
     ready = []
     for item in accounts:
+        if item.get("closed"):
+            continue
         if not re.fullmatch(r"\d{5,25}", str(item.get("id", ""))) or not str(item.get("currency", "")):
             raise BadRequest("بيانات الحساب ناقصة.", code="bad_request")
         ready.append({
             "platform": platform, "id": str(item["id"]), "name": str(item.get("name", ""))[:120],
             "currency": str(item["currency"])[:3].upper(), "status": str(item.get("status", ""))[:40],
             "login_id": str(item.get("login_id", "")) if str(item.get("login_id", "")).isdigit() else "",
-            "enabled": int(bool(item.get("on", True))),
+            "enabled": int(bool(item.get("on", True))), "access": "open",
         })
     with db.writing() as connection:
+        connection.execute("UPDATE ad_accounts SET access='closed' WHERE platform=? AND id<>''", (platform,))
+        connection.executemany("UPDATE ad_accounts SET enabled=? WHERE platform=? AND id=?", [
+            (int(bool(item.get("on"))), platform, str(item.get("id", ""))) for item in accounts if item.get("closed")])
         db.upsert(connection, "ad_accounts", ("platform", "id"), ready)
-    if platform == "google":
-        db.set_setting("gads_chosen", any(item["enabled"] for item in ready) or None)

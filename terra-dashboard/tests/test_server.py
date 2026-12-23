@@ -11,8 +11,8 @@ from pathlib import Path
 from unittest import mock
 
 from tests.base import DashboardTest
-from tests.fake_apis import GOOGLE_ACCOUNT, TIKTOK_ACCOUNT, FakeServices, World, agree
-from terra_dashboard import db, paths, reports, server
+from tests.fake_apis import GOOGLE_ACCOUNT, SITE, TIKTOK_ACCOUNT, FakeServices, World, agree
+from terra_dashboard import db, paths, profit, reports, server
 from terra_dashboard.connectors import google_auth, tiktok_auth
 
 CLIENT = json.dumps({"installed": {"client_id": "1-a.apps.googleusercontent.com", "client_secret": "s", "project_id": "my-project"}})
@@ -23,7 +23,7 @@ class Served(DashboardTest):
         super().setUp()
         self.service = server.create(0)
         self.port = self.service.server_port
-        threading.Thread(target=self.service.serve_forever, daemon=True).start()
+        threading.Thread(target=self.service.serve_forever, args=(0.02,), daemon=True).start()
         self.addCleanup(self.service.server_close)
         self.addCleanup(self.service.shutdown)
         page = self.ask("GET", "/")[2].decode("utf-8")
@@ -123,7 +123,7 @@ class SignInTest(Served):
 
     def setUp(self):
         super().setUp()
-        google_auth._token.clear()
+        google_auth._tokens.clear()
         tiktok_auth._talk.clear()
         self.world = World(days=2, per_day=3)
         services = FakeServices(self.world)
@@ -133,8 +133,8 @@ class SignInTest(Served):
         self.refresh = patch.start()
         self.addCleanup(patch.stop)
 
-    def sign_in(self, service, **changes):
-        status, answer = self.call("POST", f"{service}/begin", {})
+    def sign_in(self, service, other=False, **changes):
+        status, answer = self.call("POST", "begin", {"service": service, "other": other})
         self.assertEqual(status, 200, answer)
         back = {**agree(answer["url"]), **changes}
         status, headers, _ = self.ask("GET", f"{'/tiktok' if service == 'tiktok' else '/'}?{urllib.parse.urlencode(back)}")
@@ -144,14 +144,20 @@ class SignInTest(Served):
     def settle(self, service):
         status, answer = self.call("POST", "settle", {"service": service})
         self.assertEqual(status, 200, answer)
-        return answer["ask"]
+        return answer["result"]
 
     def used(self, platform):
         return {item["id"]: item["enabled"] for item in db.rows("SELECT id, enabled FROM ad_accounts WHERE platform=?", platform)}
 
+    def services(self):
+        return self.call("GET", "settings")[1]["google"]["services"]
+
+    def with_a_file(self):
+        self.assertEqual(self.call("POST", "google/client", {"text": CLIENT})[1], {"project": "my-project"})
+
     def test_one_account_is_used_without_a_question(self):
         self.assertEqual(self.sign_in("tiktok"), "/#/settings?section=tiktok&signed=ok")
-        self.assertEqual(self.settle("tiktok"), [])
+        self.assertEqual(self.settle("tiktok"), "done")
         self.assertEqual(self.used("tiktok"), {TIKTOK_ACCOUNT: 1})
         self.refresh.assert_called_with(["tiktok", "fx"])
         self.assertTrue(self.call("GET", "settings")[1]["tiktok"]["connected"])
@@ -160,18 +166,18 @@ class SignInTest(Served):
         first, second, third = TIKTOK_ACCOUNT, "7580000000000000002", "7580000000000000003"
         self.world.advertisers[second] = "حساب متجر تاني"
         self.sign_in("tiktok")
-        self.assertEqual(self.settle("tiktok"), ["tiktok"])
+        self.assertEqual(self.settle("tiktok"), "ask")
         self.assertEqual(self.used("tiktok"), {})
         options = self.call("GET", "accounts?platform=tiktok")[1]["options"]
         self.assertEqual({item["id"]: (item["on"], item["known"]) for item in options}, {first: (True, False), second: (True, False)})
         answer = [{**item, "on": item["id"] == first} for item in options]
         self.assertEqual(self.call("POST", "accounts", {"platform": "tiktok", "accounts": answer})[0], 200)
         self.sign_in("tiktok")
-        self.assertEqual(self.settle("tiktok"), [])
+        self.assertEqual(self.settle("tiktok"), "done")
         self.assertEqual(self.used("tiktok"), {first: 1, second: 0})
         self.world.advertisers[third] = "حساب جديد"
         self.sign_in("tiktok")
-        self.assertEqual(self.settle("tiktok"), ["tiktok"])
+        self.assertEqual(self.settle("tiktok"), "ask")
         options = self.call("GET", "accounts?platform=tiktok")[1]["options"]
         self.assertEqual({item["id"]: item["on"] for item in options}, {first: True, second: False, third: True})
 
@@ -179,7 +185,7 @@ class SignInTest(Served):
         self.world.advertisers.clear()
         self.sign_in("tiktok")
         with self.assertLogs("terra.server", "WARNING"):
-            self.assertEqual(self.call("POST", "settle", {"service": "tiktok"})[1], {"ask": [], "failed": ["tiktok"]})
+            self.assertEqual(self.settle("tiktok"), "failed")
         problem = self.call("GET", "settings")[1]["sources"]["tiktok"]["problem"]
         self.assertEqual(problem["code"], "empty")
         self.world.advertisers[TIKTOK_ACCOUNT] = "حساب الإعلانات"
@@ -188,22 +194,94 @@ class SignInTest(Served):
         self.assertIsNone(self.call("GET", "settings")[1]["sources"]["tiktok"]["problem"])
 
     def test_google_after_its_file(self):
-        self.assertEqual(self.call("POST", "google/begin", {})[1]["error"]["code"], "client")
+        self.assertEqual(self.call("POST", "begin", {"service": "analytics"})[1]["error"]["code"], "client")
         folder = Path(self.folder.name)
         (folder / "client_secret_1.json").write_text(CLIENT, encoding="utf-8")
         with mock.patch.dict(os.environ, {"TERRA_DASHBOARD_DOWNLOADS": str(folder)}):
             self.assertEqual(self.call("POST", "google/look", {"since": (time.time() + 60) * 1000})[1], {"found": False})
             self.assertEqual(self.call("POST", "google/look", {"since": (time.time() - 60) * 1000})[1], {"found": True, "project": "my-project"})
-        self.assertEqual(self.sign_in("google"), "/#/settings?section=google&signed=ok")
-        self.assertEqual(self.settle("google"), ["analytics"])  # two sites, so the owner says which
+        self.assertEqual(self.sign_in("analytics"), "/#/settings?section=analytics&signed=ok")
+
+    def test_each_service_of_google_is_linked_with_its_own_email(self):
+        self.with_a_file()
+        self.assertFalse(any(item["connected"] for item in self.services().values()))
+        for service, result in (("google", "done"), ("search", "done"), ("merchant", "done"), ("analytics", "ask")):
+            self.assertEqual(self.sign_in(service), f"/#/settings?section={service}&signed=ok")
+            self.assertEqual(self.settle(service), result, service)
+        self.assertEqual({name: item["email"] for name, item in self.services().items()},
+                         {name: f"{name}@example.com" for name in ("google", "analytics", "search", "merchant")})
         self.assertEqual(self.used("google"), {GOOGLE_ACCOUNT: 1})
-        google = self.call("GET", "settings")[1]["google"]
-        self.assertEqual((google["property"], google["merchant"]["id"]), (None, "555"))
+        chosen = {name: (item["chosen"] or {}).get("id") for name, item in self.services().items()}
+        # Of three sites, the whole domain of the store needs no question. Two Analytics sites do.
+        self.assertEqual(chosen, {"google": None, "analytics": None, "search": SITE, "merchant": "555"})
         self.assertEqual(len(self.call("GET", "google/options?service=analytics")[1]["options"]), 2)
         self.call("POST", "google/choose", {"service": "analytics", "choice": {"id": "333", "name": "الموقع"}})
+        self.sign_in("analytics")
+        self.assertEqual(self.settle("analytics"), "done")  # the answer is remembered
+        self.assertEqual(self.services()["analytics"]["chosen"]["id"], "333")
+        self.assertEqual(self.call("POST", "disconnect", {"service": "analytics"})[0], 200)
+        self.assertEqual([name for name, item in self.services().items() if item["connected"]], ["google", "search", "merchant"])
+
+    def test_what_was_chosen_goes_with_the_email_that_opened_it(self):
+        self.with_a_file()
+        self.sign_in("analytics")
+        self.call("POST", "google/choose", {"service": "analytics", "choice": {"id": "444", "name": "قديم"}})
+        self.world.people["analytics"] = "second@example.com"
+        self.world.opens["analytics"]["second@example.com"] = {"777": "أ", "888": "ب"}
+        self.sign_in("analytics", other=True)
+        self.assertEqual(self.settle("analytics"), "ask")
+        self.assertIsNone(self.services()["analytics"]["chosen"])
+        self.world.opens["analytics"]["second@example.com"] = {"777": "أ"}
+        self.assertEqual(self.settle("analytics"), "done")
+        self.assertEqual(self.services()["analytics"]["chosen"]["id"], "777")
+
+    def test_an_email_that_opens_nothing_in_the_service(self):
+        self.with_a_file()
+        self.world.people.update(dict.fromkeys(self.world.people, "stranger@example.com"))
+        for service, code in (("google", "email"), ("analytics", "empty"), ("search", "empty"), ("merchant", "empty")):
+            self.sign_in(service)
+            with self.assertLogs("terra.server", "WARNING"):
+                self.assertEqual(self.settle(service), "failed")
+            self.assertEqual(self.call("GET", "settings")[1]["sources"][service]["problem"]["code"], code)
+
+    def test_the_ad_account_of_an_earlier_email(self):
+        """Its numbers stay, the owner says whose they are, and it is not asked for again."""
+        def options():
+            return {item["id"]: (item["closed"], item["on"], item["known"])
+                    for item in self.call("GET", "accounts?platform=google")[1]["options"]}
+
+        new = "5556667777"
+        self.with_a_file()
         self.sign_in("google")
-        self.assertEqual(self.settle("google"), [])  # the answer is remembered
-        self.assertEqual(self.call("GET", "settings")[1]["google"]["property"]["id"], "333")
+        self.assertEqual(self.settle("google"), "done")
+        self.spend("google", "21000000001", "2026-12-01", 100, account=GOOGLE_ACCOUNT)
+        self.world.people["google"] = "second@example.com"
+        self.world.opens["google"]["second@example.com"] = {new: "حساب الإيميل التاني"}
+        self.sign_in("google", other=True)
+        self.assertEqual(self.settle("google"), "ask")
+        self.assertEqual(profit.accounts_read("google"), [])  # nothing is read before the answer
+        self.assertEqual(options(), {new: (False, True, False), GOOGLE_ACCOUNT: (True, True, False)})
+        answer = [{**item, "on": not item["closed"]} for item in self.call("GET", "accounts?platform=google")[1]["options"]]
+        self.assertEqual(self.call("POST", "accounts", {"platform": "google", "accounts": answer})[0], 200)
+        self.assertEqual(self.used("google"), {GOOGLE_ACCOUNT: 0, new: 1})
+        self.assertEqual([item["id"] for item in profit.accounts_read("google")], [new])
+        self.sign_in("google")
+        self.assertEqual(self.settle("google"), "done")
+        self.assertEqual(options(), {new: (False, True, True), GOOGLE_ACCOUNT: (True, False, True)})
+        self.world.people["google"] = "google@example.com"  # back to the first one: it has one account, so it is meant
+        self.sign_in("google", other=True)
+        self.assertEqual(self.settle("google"), "done")
+        self.assertEqual([item["id"] for item in profit.accounts_read("google")], [GOOGLE_ACCOUNT])
+
+    def test_a_request_for_no_known_service(self):
+        for path in ("begin", "settle", "disconnect"):
+            for service in ("drive", "", None, "google_client"):
+                self.assertEqual(self.call("POST", path, {"service": service})[1]["error"]["code"], "bad_request", (path, service))
+        self.with_a_file()
+        self.sign_in("search")
+        for wrong in ("", "javascript:1", "sc-domain:", "sc-domain:a b", "https://x.example/?q", "../x", None, "12345678901234567890123456"):
+            answer = self.call("POST", "google/choose", {"service": "search", "choice": {"id": wrong}})[1]
+            self.assertEqual(answer["error"]["code"], "bad_request", wrong)
 
     def test_a_failed_sign_in_is_explained_until_the_next_try(self):
         def failure():
@@ -220,11 +298,16 @@ class SignInTest(Served):
         self.assertIsNone(failure())
 
     def test_the_address_the_browser_returns_to_belongs_to_one_service(self):
-        back = agree(self.call("POST", "tiktok/begin", {})[1]["url"])
-        with self.assertLogs("terra.server", "WARNING"):
-            headers = self.ask("GET", f"/?{urllib.parse.urlencode(back)}")[1]
-        self.assertEqual(headers["Location"], "/#/settings?section=google&signed=failed")
-        self.assertFalse(tiktok_auth.connected() or google_auth.connected())
+        self.with_a_file()
+        for service, address, told in (("tiktok", "/", "google"), ("search", "/tiktok", "tiktok")):
+            back = agree(self.call("POST", "begin", {"service": service})[1]["url"])
+            with self.assertLogs("terra.server", "WARNING"):
+                headers = self.ask("GET", f"{address}?{urllib.parse.urlencode(back)}")[1]
+            self.assertEqual(headers["Location"], f"/#/settings?section={told}&signed=failed")
+        self.assertFalse(tiktok_auth.connected() or any(map(google_auth.connected, google_auth.SCOPES)))
+        with self.assertLogs("terra.server", "WARNING"):  # the answer to a request that is gone still names its service
+            headers = self.ask("GET", "/?state=analytics.gone&code=x")[1]
+        self.assertEqual(headers["Location"], "/#/settings?section=analytics&signed=failed")
         self.assertEqual(self.ask("GET", "/tiktok")[0], 404)
 
     def test_leaving_a_service_forgets_its_key_and_its_problem(self):

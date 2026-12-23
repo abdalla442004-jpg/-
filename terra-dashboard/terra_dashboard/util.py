@@ -178,7 +178,7 @@ def products(count: int) -> str:
 
 
 def campaigns(count: int) -> str:
-    return counted(count, "حملة واحدة", "حملتين", "حملات", "حملة")
+    return counted(count, "حملة واحدة", "حملتين", "حملات", "حملة") if count else "مفيش حملات"
 
 
 def ratio(top: float | None, bottom: float | None) -> float | None:

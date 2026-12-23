@@ -21,7 +21,7 @@ KINDS = {"page": "landingPage", "device": "deviceCategory", "country": "country"
 def properties() -> list[dict]:
     found, token = [], None
     while True:
-        answer = google_auth.call("GET", f"{ADMIN}/accountSummaries", params={"pageSize": 200, "pageToken": token})
+        answer = google_auth.call("analytics", "GET", f"{ADMIN}/accountSummaries", params={"pageSize": 200, "pageToken": token})
         for account in answer.get("accountSummaries", []):
             for item in account.get("propertySummaries", []):
                 found.append({
@@ -36,7 +36,7 @@ def properties() -> list[dict]:
 def report(property_id: str, start: str, end: str, dimensions: tuple, metrics: tuple) -> list[dict]:
     found = []
     while True:
-        answer = google_auth.call("POST", f"{DATA}/properties/{property_id}:runReport", body={
+        answer = google_auth.call("analytics", "POST", f"{DATA}/properties/{property_id}:runReport", body={
             "dateRanges": [{"startDate": start, "endDate": end}],
             "dimensions": [{"name": name} for name in dimensions],
             "metrics": [{"name": name} for name in metrics],
@@ -63,26 +63,26 @@ def sync(progress=lambda text, share=None: None) -> str:
         raise ApiError("اختار موقعك من Google Analytics في الربط والإعدادات.", code="choose")
     property_id = chosen["id"]
     end = util.today()
-    done = db.setting("ga_history") == property_id
-    weekly = db.setting("ga_weekly")
-    if not done:
+    passed, weekly = db.days_since_read("ga_history", property_id), db.setting("ga_weekly")
+    if passed is None:
+        db.set_setting("ga_history", None)  # until this property is read completely, no other one is either
         days = HISTORY_DAYS
     elif not weekly or (end - util.to_date(weekly)).days >= 7:
-        days = WEEKLY_DAYS
+        days = WEEKLY_DAYS + passed
     else:
-        days = REFRESH_DAYS
+        days = REFRESH_DAYS + passed
     pieces = list(util.chunks(end - timedelta(days=days), end, CHUNK))
     orders = 0
     for index, (start, last) in enumerate(pieces):
         progress("بنقرا الزيارات", index / len(pieces))
-        orders += _read(property_id, start, last)
-    db.set_setting("ga_history", property_id)
+        orders += _read(property_id, start, last, clean=passed is None and not index)
+    db.was_read("ga_history", property_id, end)
     if days >= WEEKLY_DAYS:
         db.set_setting("ga_weekly", end.isoformat())
     return f"عرفنا مصدر {util.orders(orders)}"
 
 
-def _read(property_id: str, start: str, end: str) -> int:
+def _read(property_id: str, start: str, end: str, clean: bool = False) -> int:
     visits = report(property_id, start, end, ("date", *WHERE),
                     ("sessions", "totalUsers", "addToCarts", "checkouts", "ecommercePurchases", "purchaseRevenue"))
     pages = {
@@ -122,6 +122,9 @@ def _read(property_id: str, start: str, end: str) -> int:
         if current is None or row["date"] < current["date"]:
             links[number] = row
     with db.writing() as connection:
+        if clean:  # the visits and orders of another property
+            for table in ("visits", "visit_pages", "order_sources"):
+                connection.execute(f"DELETE FROM {table}")
         connection.execute("DELETE FROM visits WHERE day BETWEEN ? AND ?", (start, end))
         connection.execute("DELETE FROM visit_pages WHERE day BETWEEN ? AND ?", (start, end))
         db.upsert(connection, "visits", ("day", "source", "medium", "campaign", "campaign_id"), _unique(merged))

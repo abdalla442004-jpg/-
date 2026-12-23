@@ -101,7 +101,7 @@ def begin(redirect: str) -> str:
 
 
 def finish(state: str, code: str = "", error: str = "") -> None:
-    waiting = signin.back("tiktok", state)
+    waiting = signin.back(state, "tiktok")
     if waiting is None:
         raise ApiError("طلب الدخول ده قديم. اضغط «سجّل دخول بتيك توك» تاني.", code="state")
     if error or not code:

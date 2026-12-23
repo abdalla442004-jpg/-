@@ -12,7 +12,7 @@ const pick = { show: 'all', text: '' };
 export async function draw({ query, period, go, reload }) {
   const data = await get('merchant', period);
   if (!data.ready && !data.products.length) {
-    return empty('ميرشنت لسه مش مربوط', 'بعد الربط هتشوف أنهي منتجات ظاهرة في تسوّق جوجل وأنهي مرفوض وليه.', button('اربط ميرشنت', { kind: 'primary', onClick: () => go('settings', { section: 'google' }) }));
+    return empty('ميرشنت لسه مش مربوط', 'بعد الربط هتشوف أنهي منتجات ظاهرة في تسوّق جوجل وأنهي مرفوض وليه.', button('اربط ميرشنت', { kind: 'primary', onClick: () => go('settings', { section: 'merchant' }) }));
   }
   if (query.filter === 'refused') Object.assign(pick, { show: 'NOT_ELIGIBLE_OR_DISAPPROVED', text: '' });
   const { products, counts, reasons } = data;

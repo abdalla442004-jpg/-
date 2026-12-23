@@ -15,7 +15,7 @@ ORDER = {"critical": 0, "serious": 1, "warning": 2, "good": 3}
 TAG = "utm_source=tiktok&utm_medium=cpc&utm_campaign=__CAMPAIGN_NAME__&utm_id=__CAMPAIGN_ID__"
 
 
-SECTIONS = {"analytics": "google", "merchant": "google"}  # the part of the settings that holds a service
+GOOGLE = ("google", "analytics", "search", "merchant")  # apart in their sign-ins, together in the settings
 SMALL = 5.0  # a campaign that lost less than this many riyals is not news
 
 
@@ -58,12 +58,13 @@ def build(summary: dict, ads: dict, products: list[dict], problems: dict[str, di
 
 def _connections(summary: dict, problems: dict[str, dict]) -> list[dict]:
     stopped: dict[tuple, dict[str, str]] = {}
-    for source, item in problems.items():  # one ended sign-in stops all the services behind it
-        stopped.setdefault((SECTIONS.get(source, source), item["code"], item["message"]), {})[source] = item["name"]
+    for source, item in problems.items():  # what stopped Google's services together is said once
+        part = "google" if source in GOOGLE else source
+        stopped.setdefault((part, item["code"], item["message"]), {})[source] = item["name"]
     found = [
         _note(f"sync:{'+'.join(names)}", "serious", f"{' و'.join(names.values())}: التحديث واقف", message, "settings",
-              "سجّل دخول" if code == "reconnect" else "افتح الربط", section=section)
-        for (section, code, message), names in stopped.items()
+              "سجّل دخول" if code == "reconnect" else "افتح الربط", section=part if len(names) > 1 else next(iter(names)))
+        for (part, code, message), names in stopped.items()
     ]
     for item in summary["gaps"]["ads_behind"]:
         found.append(_note(

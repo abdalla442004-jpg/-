@@ -22,7 +22,7 @@ _lock = threading.Lock()
 
 def leave(service: str, **kept) -> dict:
     """Remembers a sign-in that is about to start. Returns what its address must carry."""
-    state, proof = secrets.token_urlsafe(24), secrets.token_urlsafe(64)
+    state, proof = f"{service}.{secrets.token_urlsafe(24)}", secrets.token_urlsafe(64)
     with _lock:
         for old in [key for key, item in _waiting.items() if time.time() - item["at"] > LIFETIME]:
             del _waiting[old]
@@ -32,11 +32,17 @@ def leave(service: str, **kept) -> dict:
     return {"state": state, "code_challenge": challenge, "code_challenge_method": "S256"}
 
 
-def back(service: str, state: str) -> dict | None:
-    """The sign-in an answer belongs to. Each one is taken once, and not for long."""
+def whose(state: str) -> str:
+    """The service an answer says it is for, which is known even when it comes too late."""
+    return state.partition(".")[0]
+
+
+def back(state: str, *services: str) -> dict | None:
+    """The sign-in an answer belongs to, if it is for one of these services. Each
+    one is taken once, and not for long."""
     with _lock:
         item = _waiting.pop(state, None)
-    if item is None or item["service"] != service or time.time() - item["at"] > LIFETIME:
+    if item is None or item["service"] not in services or time.time() - item["at"] > LIFETIME:
         return None
     return item
 

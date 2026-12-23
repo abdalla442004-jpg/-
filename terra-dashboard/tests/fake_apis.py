@@ -17,7 +17,7 @@ from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from terra_dashboard import util
-from terra_dashboard.connectors import fx, ga4, google_ads, google_auth, merchant, store, tiktok_auth
+from terra_dashboard.connectors import fx, ga4, google_ads, google_auth, merchant, search_console, store, tiktok_auth
 
 STORE_KEY = "terra_live_test_0123456789abcdef"
 PRODUCTS = [
@@ -45,6 +45,14 @@ CAMPAIGNS = [
     ("google", "21000000002", "Performance Max | SA", 120, 0.05, "PERFORMANCE_MAX", True, 0),
 ]
 TIKTOK_ACCOUNT, GOOGLE_ACCOUNT, MANAGER = "7580000000000000001", "1112223333", "9998887777"
+SITE = "sc-domain:terra-stores.com"
+SEARCHES = [
+    # what was typed (empty when Google hides it), page, times shown a day, share that clicked, place
+    ("تيرا ستور", "/", 42, 0.46, 1.2), ("terra store", "/", 18, 0.38, 1.6), ("اشتراك شاهد", "/products/shahid-vip", 130, 0.021, 9.4),
+    ("شاهد vip شهر", "/products/shahid-vip", 64, 0.034, 7.8), ("اشتراك osn", "/products/osn", 38, 0.016, 12.5),
+    ("ديزني بلس شهر", "/products/disney-plus", 21, 0.012, 17.3), ("نور بلاي", "/products/noor-play", 9, 0.05, 5.1),
+    ("كانفا برو", "/products/canva-pro", 26, 0.002, 31.0), ("", "/", 34, 0.03, 14.0), ("", "/products/shahid-vip", 25, 0.02, 22.0),
+]
 
 
 class World:
@@ -70,6 +78,19 @@ class World:
         }
         self.calls = []
         self.fail = {}
+        # Whom the owner picks on Google's page for each service, and what that person can open there.
+        self.people = {service: f"{service}@example.com" for service in google_auth.SCOPES}
+        self.opens = {
+            "google": {"google@example.com": {GOOGLE_ACCOUNT: "إعلانات جوجل"}},
+            "analytics": {"analytics@example.com": {"333": "الموقع", "444": "قديم"}},
+            "search": {"search@example.com": {
+                "https://old-shop.example/": "siteOwner", "https://terra-stores.com/": "siteOwner", SITE: "SITE_FULL_USER",
+                "https://not-mine.example/": "siteUnverifiedUser"}},
+            "merchant": {"merchant@example.com": {"555": "متجري"}},
+        }
+        self.google = {"codes": {}, "refresh": {}, "access": {}, "turn": 0}
+        self.testing, self.ticked = True, True  # the project is unpublished, and the owner ticks what is asked
+        self.searches = self._searches(random.Random(seed + 1), days)
         self.advertisers = {TIKTOK_ACCOUNT: "حساب الإعلانات"}
         self.tiktok = {"clients": {}, "codes": {}, "access": "", "refresh": "", "turn": 0, "session": 0}
         self.hold = 0  # seconds TikTok keeps a finished reply open
@@ -136,6 +157,18 @@ class World:
             self.visits.append({"day": iso, "where": where, "sessions": int(rng.gauss(sessions, 9)),
                                 "purchases": sessions // 12, "revenue": sessions * 0.9})
 
+    def _searches(self, rng, days):
+        """What Google's search has finished counting: nothing yet of the last two days."""
+        found = []
+        for back in range(days, 2, -1):
+            for typed, page, shown, share, place in SEARCHES:
+                times = max(1, round(rng.gauss(shown, shown * 0.2)))
+                found.append({
+                    "day": (self.today - timedelta(days=back)).isoformat(), "query": typed, "page": f"https://terra-stores.com{page}",
+                    "impressions": times, "clicks": sum(rng.random() < share for _ in range(times)),
+                    "position": round(max(1, rng.gauss(place, place * 0.1)), 2)})
+        return found
+
     @staticmethod
     def _source(campaign, rng):
         for platform, key, name, *_ in CAMPAIGNS:
@@ -160,6 +193,28 @@ def agree(address: str) -> dict:
 
 def _compact(day):
     return day.replace("-", "")
+
+
+def _part(data):
+    return base64.urlsafe_b64encode(data).decode().rstrip("=")
+
+
+def _proof(verifier):
+    """What a sign-in page was shown, made from the word that was kept back."""
+    return _part(hashlib.sha256(verifier.encode()).digest())
+
+
+def _id_token(email):
+    person = {"sub": hashlib.sha256(email.encode()).hexdigest()[:21], "email": email, "email_verified": True}
+    return ".".join(_part(json.dumps(item).encode()) for item in ({"alg": "RS256"}, person, "signed"))
+
+
+NO_KEY = 401, {"error": {"code": 401, "message": "Request had invalid authentication credentials.", "status": "UNAUTHENTICATED"}}
+
+
+def _denied(words="The caller does not have permission", **code):
+    details = {"details": [{"errors": [{"errorCode": code}]}]} if code else {}
+    return 403, {"error": {"code": 403, "message": words, "status": "PERMISSION_DENIED", **details}}
 
 
 class FakeServices:
@@ -220,11 +275,12 @@ class FakeServices:
         self.saved = []
 
     def __enter__(self):
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True).start()  # it stops as soon as asked
         for module, name, value in (
             (store, "DEFAULT_BASE", f"{self.base}/store"), (store, "GAP", 0),
             (google_auth, "AUTH_URL", f"{self.base}/google/auth"), (google_auth, "TOKEN_URL", f"{self.base}/google/token"), (google_auth, "REVOKE_URL", f"{self.base}/google/revoke"),
             (google_ads, "BASE", f"{self.base}/ads"), (ga4, "DATA", f"{self.base}/ga"), (ga4, "ADMIN", f"{self.base}/gaadmin"),
+            (search_console, "BASE", f"{self.base}/search"),
             (merchant, "BASE", f"{self.base}/merchant"), (tiktok_auth, "SERVER", f"{self.base}/tiktok/mcp"),
             (fx, "LATEST", (f"{self.base}/fx/latest",)), (fx, "PAST", (f"{self.base}/fx/{{day}}",)), (fx, "OTHER", f"{self.base}/fx/none"),
         ):
@@ -263,53 +319,75 @@ class FakeServices:
         return 404, {"error": {"code": "not_found", "message": "غير موجود"}}
 
     def _google(self, method, path, query, body, headers):
-        if path == "auth":  # the page: the owner agrees at once
-            return 302, None, {"Location": f"{query['redirect_uri']}?{urllib.parse.urlencode({'state': query['state'], 'code': 'good-code'})}"}
-        if path == "revoke":
-            return 200, {}
-        if body.get("grant_type") == "authorization_code":
-            if body.get("code") != "good-code" or not body.get("code_verifier"):
+        held = self.world.google
+        held["turn"] += 1
+        if path == "auth":  # the page: the owner picks an email and agrees at once
+            service = next(name for name, scope in google_auth.SCOPES.items() if query["scope"] == f"openid email {scope}")
+            assert query["access_type"] == "offline" and "consent" in query["prompt"]
+            code = f"code-{held['turn']}"
+            held["codes"][code] = {**query, "service": service, "person": query.get("login_hint") or self.world.people[service]}
+            return 302, None, {"Location": f"{query['redirect_uri']}?{urllib.parse.urlencode({'state': query['state'], 'code': code})}"}
+        if path == "revoke":  # it ends everything this person opened for the project
+            person = held["refresh"].get(body["token"], {}).get("person")
+            for kind in ("refresh", "access"):
+                held[kind] = {key: item for key, item in held[kind].items() if item["person"] != person}
+            return (200, {}) if person else (400, {"error": "invalid_token"})
+        answer = {"access_token": f"google-access-{held['turn']}", "expires_in": 3599}
+        if body["grant_type"] == "authorization_code":
+            asked = held["codes"].pop(body["code"], None)
+            if not asked or asked["code_challenge"] != _proof(body["code_verifier"]) or asked["redirect_uri"] != body["redirect_uri"]:
                 return 400, {"error": "invalid_grant", "error_description": "Malformed auth code."}
-            return 200, {"access_token": "access-1", "refresh_token": "refresh-1", "expires_in": 3599,
-                         "scope": " ".join(google_auth.SCOPES.values())}
-        if body.get("refresh_token") != "refresh-1":
-            return 400, {"error": "invalid_grant", "error_description": "Token has been expired or revoked."}
-        return 200, {"access_token": "access-2", "expires_in": 3599}
+            given = {"person": asked["person"], "service": asked["service"] if self.world.ticked else ""}
+            answer.update(
+                refresh_token=f"google-refresh-{held['turn']}", id_token=_id_token(given["person"]),
+                scope=f"openid https://www.googleapis.com/auth/userinfo.email {google_auth.SCOPES.get(given['service'], '')}",
+                **({"refresh_token_expires_in": 604799} if self.world.testing else {}))
+            held["refresh"][answer["refresh_token"]] = given
+        else:
+            given = held["refresh"].get(body["refresh_token"])
+            if not given:
+                return 400, {"error": "invalid_grant", "error_description": "Token has been expired or revoked."}
+        held["access"][answer["access_token"]] = given
+        return 200, answer
 
-    @staticmethod
-    def _signed_in(headers):
-        return headers.get("Authorization") in ("Bearer access-1", "Bearer access-2")
+    def _opens(self, headers, service):
+        """What the person behind a call can open, or None when the call has no good key for this service."""
+        given = self.world.google["access"].get(headers.get("Authorization", "").removeprefix("Bearer "))
+        return self.world.opens[service].get(given["person"], {}) if given and given["service"] == service else None
 
     def _ads(self, method, path, query, body, headers):
-        if not self._signed_in(headers):
-            return 401, {"error": {"code": 401, "message": "Request had invalid authentication credentials.", "status": "UNAUTHENTICATED"}}
+        mine = self._opens(headers, "google")
+        if mine is None:
+            return NO_KEY
         version, _, rest = path.partition("/")
         if version != "v26":
             return 404, {"error": {"code": 404, "message": "Requested entity was not found.", "status": "NOT_FOUND"}}
+        if not mine:
+            return 401, {"error": {**NO_KEY[1]["error"], "details": [{"errors": [
+                {"errorCode": {"authenticationError": "NOT_ADS_USER"}, "message": "User in the cookie is not a valid Ads user."}]}]}}
         if rest == "customers:listAccessibleCustomers":
             return 200, {"resourceNames": [f"customers/{MANAGER}"]}
         customer = re.match(r"customers/(\d+)/", rest).group(1)
+        if customer != MANAGER and (customer not in mine or headers.get("login-customer-id") != MANAGER):
+            return _denied(authorizationError="USER_PERMISSION_DENIED")
         if rest.endswith("googleAds:search"):
-            return self._ads_search(customer, body["query"], headers)
-        if customer != GOOGLE_ACCOUNT or headers.get("login-customer-id") != MANAGER:
-            return 403, {"error": {"code": 403, "message": "The caller does not have permission", "status": "PERMISSION_DENIED",
-                                   "details": [{"errors": [{"errorCode": {"authorizationError": "USER_PERMISSION_DENIED"}}]}]}}
+            return self._ads_search(customer, body["query"], mine)
         return self._ads_change(rest, body)
 
-    def _ads_search(self, customer, query, headers):
+    def _ads_search(self, customer, query, accounts):
         if " FROM customer " in query:
             return 200, {"results": [{"customer": {"id": customer, "descriptiveName": "مدير", "currencyCode": "EGP",
                                                    "manager": customer == MANAGER, "status": "ENABLED"}}]}
         if " FROM customer_client " in query:
-            return 200, {"results": [{"customerClient": {"id": GOOGLE_ACCOUNT, "descriptiveName": "إعلانات جوجل", "currencyCode": "EGP",
-                                                         "manager": False, "status": "ENABLED"}}]}
+            return 200, {"results": [{"customerClient": {"id": key, "descriptiveName": name, "currencyCode": "EGP",
+                                                         "manager": False, "status": "ENABLED"}} for key, name in accounts.items()]}
         if " FROM conversion_action " in query:
             return 200, {"results": [{"conversionAction": {"name": "صفحة", "category": "PAGE_VIEW", "primaryForGoal": True}}]}
-        mine = [item for item in CAMPAIGNS if item[0] == "google"]
+        mine = [item for item in CAMPAIGNS if item[0] == "google" and customer == GOOGLE_ACCOUNT]
         dates = re.search(r"BETWEEN '([\d-]+)' AND '([\d-]+)'", query)
         if dates:
             spent = [(campaign, day, item) for (platform, campaign, day), item in self.world.ads.items()
-                     if platform == "google" and dates.group(1) <= day <= dates.group(2) and item["spend"]]
+                     if mine and platform == "google" and dates.group(1) <= day <= dates.group(2) and item["spend"]]
             if "segments.conversion_action_category" in query:
                 if re.search(r"metrics\.(cost_micros|clicks|impressions)", query):
                     return 400, {"error": {"code": 400, "message": "Request contains an invalid argument.", "status": "INVALID_ARGUMENT", "details": [
@@ -352,11 +430,18 @@ class FakeServices:
         return 200, {} if body["validateOnly"] else {"results": [{"resourceName": update["resourceName"]}]}
 
     def _gaadmin(self, method, path, query, body, headers):
+        mine = self._opens(headers, "analytics")
+        if mine is None:
+            return NO_KEY
         return 200, {"accountSummaries": [{"displayName": "متجري", "propertySummaries": [
-            {"property": "properties/333", "displayName": "الموقع"}, {"property": "properties/444", "displayName": "قديم"}]}]}
+            {"property": f"properties/{key}", "displayName": name} for key, name in mine.items()]}]} if mine else {}
 
     def _ga(self, method, path, query, body, headers):
-        assert self._signed_in(headers) and path == "properties/333:runReport"
+        mine = self._opens(headers, "analytics")
+        if mine is None:
+            return NO_KEY
+        if path.removeprefix("properties/").removesuffix(":runReport") not in mine:
+            return _denied("User does not have sufficient permissions for this property.")
         dimensions = [item["name"] for item in body["dimensions"]]
         metrics = [item["name"] for item in body["metrics"]]
         first, last = body["dateRanges"][0]["startDate"], body["dateRanges"][0]["endDate"]
@@ -383,10 +468,37 @@ class FakeServices:
                      for names, values in rows[offset:offset + limit]], "rowCount": len(rows),
         }
 
+    def _search(self, method, path, query, body, headers):
+        mine = self._opens(headers, "search")
+        if mine is None:
+            return NO_KEY
+        if path == "sites":
+            return 200, {"siteEntry": [{"siteUrl": key, "permissionLevel": level} for key, level in mine.items()]} if mine else {}
+        site = urllib.parse.unquote(re.fullmatch(r"sites/([^/]+)/searchAnalytics/query", path).group(1))
+        if site not in mine or "nverified" in mine[site]:
+            return _denied(f"User does not have sufficient permission for site '{site}'.")
+        assert (body["dimensions"][0], body["dataState"], body["type"]) == ("date", "final", "web") and body["rowLimit"] <= 25000
+        names, found = body["dimensions"][1:], {}
+        for item in self.world.searches if site == SITE else ():
+            if body["startDate"] <= item["day"] <= body["endDate"] and all(item[name] for name in names):
+                entry = found.setdefault((item["day"], *(item[name] for name in names)), [0, 0, 0.0])
+                entry[0] += item["clicks"]
+                entry[1] += item["impressions"]
+                entry[2] += item["position"] * item["impressions"]
+        rows = [{"keys": list(keys), "clicks": clicks, "impressions": shown, "ctr": clicks / shown, "position": places / shown}
+                for keys, (clicks, shown, places) in sorted(found.items(), key=lambda pair: -pair[1][0])]
+        rows = rows[body["startRow"]:body["startRow"] + body["rowLimit"]]
+        return 200, {"responseAggregationType": "byProperty", **({"rows": rows} if rows else {})}
+
     def _merchant(self, method, path, query, body, headers):
-        assert self._signed_in(headers)
+        mine = self._opens(headers, "merchant")
+        if mine is None:
+            return NO_KEY
         if path == "accounts/v1/accounts":
-            return 200, {"accounts": [{"name": "accounts/555", "accountId": "555", "accountName": "متجري"}]}
+            return 200, {"accounts": [
+                {"name": f"accounts/{key}", "accountId": key, "accountName": name} for key, name in mine.items()]} if mine else {}
+        if path.split("/")[3] not in mine:
+            return _denied()
         if path.endswith(":registerGcp"):
             self.world.fail.pop("/merchant/reports", None)
             return 200, {}
@@ -448,8 +560,7 @@ class FakeServices:
         if path == "mcp/oauth/token":
             if body["grant_type"] == "authorization_code":
                 asked = held["codes"].pop(body["code"], None)
-                proof = base64.urlsafe_b64encode(hashlib.sha256(body["code_verifier"].encode()).digest()).decode().rstrip("=")
-                fine = asked and asked["code_challenge"] == proof and asked["redirect_uri"] == body["redirect_uri"]
+                fine = asked and asked["code_challenge"] == _proof(body["code_verifier"]) and asked["redirect_uri"] == body["redirect_uri"]
             else:
                 fine = held["refresh"] and body["refresh_token"] == held["refresh"]
             if not fine:

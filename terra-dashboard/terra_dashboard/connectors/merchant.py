@@ -16,7 +16,8 @@ HISTORY_DAYS, REFRESH_DAYS = 90, 7
 def accounts() -> list[dict]:
     found, token = [], None
     while True:
-        answer = google_auth.call("GET", f"{BASE}/accounts/v1/accounts", params={"pageSize": 250, "pageToken": token})
+        answer = google_auth.call(
+            "merchant", "GET", f"{BASE}/accounts/v1/accounts", params={"pageSize": 250, "pageToken": token})
         for item in answer.get("accounts", []):
             found.append({
                 "id": str(item.get("accountId") or item.get("name", "").split("/")[-1]),
@@ -30,7 +31,7 @@ def accounts() -> list[dict]:
 def register(account_id: str, email: str) -> None:
     """Google asks for this once: it links the owner's project to the store."""
     google_auth.call(
-        "POST", f"{BASE}/accounts/v1/accounts/{account_id}/developerRegistration:registerGcp",
+        "merchant", "POST", f"{BASE}/accounts/v1/accounts/{account_id}/developerRegistration:registerGcp",
         body={"developerEmail": email}, retries=0,
     )
 
@@ -41,7 +42,7 @@ def _search(account_id: str, query: str) -> list[dict]:
         body = {"query": " ".join(query.split()), "pageSize": 1000}
         if token:
             body["pageToken"] = token
-        answer = google_auth.call("POST", f"{BASE}/reports/v1/accounts/{account_id}/reports:search", body=body)
+        answer = google_auth.call("merchant", "POST", f"{BASE}/reports/v1/accounts/{account_id}/reports:search", body=body)
         found += answer.get("results", [])
         token = answer.get("nextPageToken")
         if not token:
@@ -77,8 +78,8 @@ def sync(progress=lambda text, share=None: None) -> str:
       FROM product_view
     """)]
     end = util.today()
-    done = db.setting("merchant_history") == account_id
-    start = end - timedelta(days=REFRESH_DAYS if done else HISTORY_DAYS)
+    passed = db.days_since_read("merchant_history", account_id)
+    start = end - timedelta(days=HISTORY_DAYS if passed is None else REFRESH_DAYS + passed)
     daily: dict[tuple, dict] = {}
     for row in _search(account_id, f"""
       SELECT date, offer_id, title, clicks, impressions FROM product_performance_view
@@ -93,11 +94,14 @@ def sync(progress=lambda text, share=None: None) -> str:
         entry["clicks"] += float(view.get("clicks") or 0)
         entry["impressions"] += float(view.get("impressions") or 0)
     issues = google_auth.call(
-        "GET", f"{BASE}/accounts/v1/accounts/{account_id}/issues", params={"pageSize": 100, "languageCode": "ar"}
+        "merchant", "GET", f"{BASE}/accounts/v1/accounts/{account_id}/issues",
+        params={"pageSize": 100, "languageCode": "ar"},
     ).get("accountIssues", [])
     with db.writing() as connection:
         connection.execute("DELETE FROM merchant_products")
         db.upsert(connection, "merchant_products", ("id",), products)
+        if passed is None:  # the numbers of another account
+            connection.execute("DELETE FROM merchant_daily")
         connection.execute("DELETE FROM merchant_daily WHERE day BETWEEN ? AND ?", (start.isoformat(), end.isoformat()))
         db.upsert(connection, "merchant_daily", ("day", "offer_id"), list(daily.values()))
         connection.execute("DELETE FROM merchant_issues")
@@ -108,5 +112,5 @@ def sync(progress=lambda text, share=None: None) -> str:
                 (item.get("title", ""), item.get("detail", ""), item.get("severity", ""),
                  link if link.startswith("https://") else ""),
             )
-    db.set_setting("merchant_history", account_id)
+    db.was_read("merchant_history", account_id, end)
     return f"{util.products(len(products))} في ميرشنت"

@@ -81,7 +81,7 @@ function coverageLine(data, go) {
   const { basis, coverage } = data;
   if (!basis) {
     return notice('', 'عمود المتجر محتاج Google Analytics، هو اللي بيعرف كل طلب جه من أنهي حملة. لحد ما يتربط، الأرقام هنا من المنصات نفسها.',
-      button('اربط أنلتكس', { small: true, onClick: () => go('settings', { section: 'google' }) }));
+      button('اربط أنلتكس', { small: true, onClick: () => go('settings', { section: 'analytics' }) }));
   }
   const share = percentText(coverage.share);
   return h('p', { class: 'against' }, basis === 'analytics'
@@ -139,7 +139,7 @@ function campaignsTable(rows, data, period, reload) {
   });
 }
 
-const canChange = (row, data) => data.can_change[row.platform] && row.id && row.account_id && !row.id.startsWith('name:') && ['on', 'off'].includes(row.state);
+const canChange = (row, data) => data.can_change[row.platform]?.includes(row.account_id) && row.id && !row.id.startsWith('name:') && ['on', 'off'].includes(row.state);
 
 function controls(row, data, period, reload) {
   if (!canChange(row, data)) return h('span', { class: 'none', title: row.kind === 'unnamed' ? null : 'التحكم محتاج ربط مباشر مع المنصة' }, '—');

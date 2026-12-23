@@ -16,7 +16,8 @@ from datetime import timedelta
 from .. import db, net, util, vault
 from ..net import ApiError
 
-DEFAULT_BASE = "https://terra-stores.com/api/v1"
+SITE = "terra-stores.com"
+DEFAULT_BASE = f"https://{SITE}/api/v1"
 PAGE = 100
 GAP = 0.55  # seconds between calls: under the store's 120 a minute
 RECENT_DAYS, DAILY_DAYS, WEEKLY_DAYS = 3, 35, 100

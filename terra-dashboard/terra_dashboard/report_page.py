@@ -259,6 +259,7 @@ def build(month: str, start: str, end: str) -> str:
         _ads(now, ads, start, end),
         _products(now, products),
         _visitors(views.visitors(query)),
+        _search(views.search(query)),
         _merchant(views.merchant(query)),
         _method(now, ads, start, end),
     ]
@@ -510,6 +511,21 @@ def _visitors(data: dict) -> str:
                    table(["جايين منين", "زيارات", "طلبات", "نسبة الشراء", "المبيعات"], rows), note=note, fresh=True)
 
 
+def _search(data: dict) -> str:
+    now, earlier = data["now"], data["before"]["totals"] or {}
+    if not now["impressions"]:
+        return ""
+    items = [
+        ("دخلوا من البحث", number(now["clicks"], 0), change(now["clicks"], earlier.get("clicks"))),
+        ("مرات الظهور", number(now["impressions"], 0), change(now["impressions"], earlier.get("impressions"))),
+        ("نسبة اللي داسوا", percent(now["rate"], 1), ""), ("متوسط الترتيب", number(now["position"], 1), ""),
+    ]
+    rows = [("", [f'<bdi>{escape(item["label"])}</bdi>', number(item["clicks"], 0), number(item["impressions"], 0),
+                  number(item["position"], 1)]) for item in data["queries"][:10]]
+    return section("بحث جوجل", tiles(items), table(["الناس كتبت إيه", "دخلوا", "ظهور", "الترتيب"], rows) if rows else "",
+                   note=f"زيارات مجانية من بحث جوجل، لحد {util.day_name(data['last'])}. جوجل بيخفي الكلمات النادرة.")
+
+
 def _merchant(data: dict) -> str:
     if not data["products"]:
         return ""
@@ -616,7 +632,7 @@ h2 { font-size: 13pt; line-height: 1.5; break-after: avoid; } h3 { font-size: 10
 .fees { background: #f2a600; } .cost { background: #00b894; } i.ads { background: #f47230; } .fixed { background: #6a4ce2; } i.win { background: #008a17; } i.sales { background: #257de0; }
 .key { display: flex; flex-wrap: wrap; gap: 4px 22px; margin-top: 8px; font-size: 9.5pt; } .key i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-inline-end: 5px; }
 .key small { display: block; }
-.tiles { display: grid; grid-template-columns: repeat(6, 1fr); margin-top: 16px; border: 1px solid #c4cdc5; border-radius: 8px; break-inside: avoid; }
+.tiles { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; margin-top: 16px; border: 1px solid #c4cdc5; border-radius: 8px; break-inside: avoid; }
 .tiles div { padding: 8px 10px; border-inline-start: 1px solid #e2e7e1; } .tiles div:first-child { border: 0; }
 .tiles span, .tiles em { display: block; font-size: 8.5pt; font-style: normal; color: #5b665f; } .tiles strong { display: block; font-size: 12.5pt; line-height: 1.5; white-space: nowrap; }
 .tiles strong small { font-family: Plex; font-size: 8.5pt; } .tiles em .delta, .funnel .delta { font-size: 8.5pt; } .delta.good { color: #006c10; } .delta.bad { color: #b3211f; }

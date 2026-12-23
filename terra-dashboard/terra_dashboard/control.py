@@ -23,12 +23,18 @@ _waiting: dict[str, dict] = {}
 _lock = threading.Lock()
 
 
+def accounts(platform: str) -> list[dict]:
+    """The accounts whose campaigns can be changed from here."""
+    ready = tiktok_auth.connected() if platform == "tiktok" else platform == "google" and google_auth.connected("google")
+    return profit.accounts_read(platform) if ready else []
+
+
 def _account(platform: str, account_id: str) -> dict:
-    ready = tiktok_auth.connected() if platform == "tiktok" else platform == "google" and google_auth.connected()
-    account = db.row("SELECT * FROM ad_accounts WHERE platform=? AND id=? AND enabled=1", platform, account_id)
-    if not ready or account is None:
+    account = next((item for item in accounts(platform) if item["id"] == account_id), None)
+    if account is None:
         name = PLATFORMS.get(platform, "المنصة")
-        raise ApiError(f"التحكم محتاج ربط مباشر مع {name}. الأرقام اللي من ملف للعرض بس.", code="not_connected")
+        raise ApiError(f"التحكم محتاج ربط مباشر مع {name}. الأرقام اللي من ملف أو من دخول قديم للعرض بس.",
+                       code="not_connected")
     return account
 
 

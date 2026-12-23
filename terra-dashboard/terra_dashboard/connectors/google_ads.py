@@ -10,7 +10,7 @@ from datetime import timedelta
 
 from .. import db, util
 from ..net import ApiError
-from ..profit import ads_known
+from ..profit import accounts_read, ads_known
 from . import google_auth
 
 log = logging.getLogger("terra.google")
@@ -26,12 +26,11 @@ ACCESS = {
     "DEVELOPER_TOKEN_NOT_APPROVED", "DEVELOPER_TOKEN_PROHIBITED", "DEVELOPER_TOKEN_PARAMETER_MISSING",
 }
 WORDS = {
-    "NOT_ADS_USER": "الإيميل اللي دخلت بيه مالوش حساب جوجل ادز. ادخل بالإيميل اللي بتفتح بيه الإعلانات.",
-    "CUSTOMER_NOT_ENABLED": "حساب جوجل ادز ده مقفول أو لسه متفعّلش.",
-    "USER_PERMISSION_DENIED": "الإيميل اللي دخلت بيه مالوش صلاحية على حساب الإعلانات ده.",
-    "ACTION_NOT_PERMITTED": "صلاحيتك على حساب جوجل ادز مشاهدة بس. لازم تكون Standard أو Admin.",
-    "BUDGET_BELOW_PER_DAY_MINIMUM": "الميزانية أقل من الحد الأدنى عند جوجل.",
-    "MONEY_AMOUNT_TOO_LARGE": "الميزانية أكبر من المسموح عند جوجل.",
+    "NOT_ADS_USER": ("email", "الإيميل اللي دخلت بيه مالوش حساب جوجل ادز. ادخل بالإيميل اللي بتفتح بيه الإعلانات."),
+    "CUSTOMER_NOT_ENABLED": ("closed", "حساب جوجل ادز ده مقفول أو لسه متفعّلش."),
+    "ACTION_NOT_PERMITTED": ("view_only", "صلاحيتك على حساب جوجل ادز مشاهدة بس. لازم تكون Standard أو Admin."),
+    "BUDGET_BELOW_PER_DAY_MINIMUM": ("amount", "الميزانية أقل من الحد الأدنى عند جوجل."),
+    "MONEY_AMOUNT_TOO_LARGE": ("amount", "الميزانية أكبر من المسموح عند جوجل."),
 }
 
 
@@ -44,7 +43,7 @@ def _call(method: str, path: str, *, body=None, login: str = "", retries: int = 
     for candidate in range(version, LAST_VERSION + 1):
         try:
             answer = google_auth.call(
-                method, f"{BASE}/v{candidate}/{path}", body=body, headers=headers, retries=retries
+                "google", method, f"{BASE}/v{candidate}/{path}", body=body, headers=headers, retries=retries
             )
         except ApiError as error:
             if not _retired(error):
@@ -69,9 +68,9 @@ def _explain(error: ApiError) -> ApiError:
         error.message = "جوجل ادز لسه ما وافقش على مشروعك. اطلب تصريح الإعلانات من «خطوات التجهيز»."
         error.code = "access"
         return error
-    for code, message in WORDS.items():
-        if code in error.detail:
-            error.message, error.code = message, code.lower()
+    for word, (code, message) in WORDS.items():
+        if word in error.detail:
+            error.message, error.code = message, code
             break
     return error
 
@@ -114,7 +113,7 @@ def accounts() -> list[dict]:
                 child = row["customerClient"]
                 found.setdefault(str(child["id"]), _account(child, customer))
         except ApiError as error:
-            if error.code in ("reconnect", "disabled", "access", "scope", "offline"):
+            if error.code in ("reconnect", "client", "disabled", "access", "scope", "quota", "offline"):
                 raise
             problem = problem or error
     if not found and problem:
@@ -153,17 +152,17 @@ def read_campaign(row: dict, account: str) -> dict:
 
 
 def sync(progress=lambda text, share=None: None) -> str:
-    accounts_used = db.rows("SELECT * FROM ad_accounts WHERE platform=? AND enabled=1", PLATFORM)
+    accounts_used = accounts_read(PLATFORM)
     if not accounts_used:
         raise ApiError("اختار حساب جوجل ادز من الربط والإعدادات.", code="choose")
     since = end = util.today()
-    total = 0
+    total, goals = 0, []
     for account in accounts_used:
         customer, login = account["id"], account["login_id"]
         progress(f"بنقرا حملات {account['name']}")
         campaigns = [read_campaign(row, customer) for row in search(customer, CAMPAIGNS, login)]
-        done = db.setting(f"gads_history:{customer}")
-        start = end - timedelta(days=REFRESH_DAYS if done else HISTORY_DAYS)
+        passed = db.days_since_read(f"gads_history:{customer}", customer)
+        start = end - timedelta(days=HISTORY_DAYS if passed is None else REFRESH_DAYS + passed)
         rows = search(customer, f"""
           SELECT segments.date, campaign.id, metrics.cost_micros, metrics.impressions, metrics.clicks,
             metrics.conversions, metrics.conversions_value
@@ -184,9 +183,11 @@ def sync(progress=lambda text, share=None: None) -> str:
                 item["purchases"], item["value"] = bought.get((item["campaign_id"], item["day"]), (0.0, 0.0))
         save_daily(PLATFORM, customer, start.isoformat(), end.isoformat(), campaigns, daily)
         since = min(since, start)
-        db.set_setting(f"gads_history:{customer}", True)
+        db.was_read(f"gads_history:{customer}", customer, end)
         total += len(campaigns)
-        _read_goals(customer, login)
+        goals.append(_goals(customer, login))
+    if None not in goals:
+        db.set_setting("gads_goals", {name: sum(item[name] for item in goals) for name in goals[0]})
     ads_known(PLATFORM, since.isoformat(), end.isoformat())
     return util.campaigns(total)
 
@@ -227,7 +228,7 @@ def save_daily(platform: str, account: str, start: str, end: str, campaigns: lis
         db.upsert(connection, "ad_daily", ("platform", "account_id", "campaign_id", "day"), daily)
 
 
-def _read_goals(customer: str, login: str) -> None:
+def _goals(customer: str, login: str) -> dict | None:
     """Whether Google Ads is told about purchases at all. Without that, zero
     purchases says nothing about the ads."""
     try:
@@ -236,13 +237,13 @@ def _read_goals(customer: str, login: str) -> None:
           FROM conversion_action WHERE conversion_action.status = 'ENABLED'
         """, login)
     except ApiError:
-        return
+        return None
     goals = [row["conversionAction"] for row in rows]
     purchase = [goal for goal in goals if goal.get("category") == "PURCHASE"]
-    db.set_setting("gads_goals", {
+    return {
         "count": len(goals), "purchase": len(purchase),
         "primary": sum(bool(goal.get("primaryForGoal")) for goal in purchase),
-    })
+    }
 
 
 # ------------------------------------------------------------ changes

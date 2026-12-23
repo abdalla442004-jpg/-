@@ -150,7 +150,7 @@ export function copyTag(text) {
 function checklist(steps, go, reload) {
   const done = steps.filter((step) => step.done).length;
   const next = steps.find((step) => !step.done);
-  const open = (step) => go(step.page, step.key === 'costs' ? { filter: 'missing' } : step.page === 'settings' ? { section: { ads: 'tiktok', analytics: 'google' }[step.key] || step.key } : {});
+  const open = (step) => go(step.page, step.key === 'costs' ? { filter: 'missing' } : step.page === 'settings' ? { section: { ads: 'tiktok' }[step.key] || step.key } : {});
   return h('section', { class: 'block setup' },
     h('div', { class: 'block-head' }, h('div', null, h('h2', null, done ? 'خطوات تخلّي الرقم مظبوط' : 'ابدأ من هنا'), h('p', { class: 'note' }, done ? `خلّصت ${done} من ${steps.length}` : 'ابدأ بالمتجر، والباقي كمّله براحتك. كل خطوة بتخلّي رقم الربح أدق.')),
       button('اخفيها', { kind: 'ghost', small: true, onClick: (event) => busy(event.currentTarget, async () => { await post('settings', { setup_hidden: true }); app.state.setup_hidden = true; await reload(); }) })),

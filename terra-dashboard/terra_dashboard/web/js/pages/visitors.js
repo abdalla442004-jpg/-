@@ -13,7 +13,7 @@ const COUNTRIES = {
 export async function draw({ period, go }) {
   const data = await get('visitors', period);
   if (!data.ready && !data.funnel.sessions) {
-    return empty('أرقام الزوّار محتاجة Google Analytics', 'بعد الربط هتشوف كل زيارة جت منين، ووصلت لحد فين، واشترت ولا لأ.', button('اربط أنلتكس', { kind: 'primary', onClick: () => go('settings', { section: 'google' }) }));
+    return empty('أرقام الزوّار محتاجة Google Analytics', 'بعد الربط هتشوف كل زيارة جت منين، ووصلت لحد فين، واشترت ولا لأ.', button('اربط أنلتكس', { kind: 'primary', onClick: () => go('settings', { section: 'analytics' }) }));
   }
   if (!data.funnel.sessions) return empty('مفيش زيارات في الفترة دي', 'جرّب فترة أطول، أو حدّث الأرقام من تحت.');
   const store = data.basis === 'store';
