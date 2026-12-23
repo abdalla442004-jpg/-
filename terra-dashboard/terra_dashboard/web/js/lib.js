@@ -85,6 +85,7 @@ export const keep = (name, value) => { try { localStorage.setItem(`terra:${name}
 export const app = {
   state: null,
   stale: false,
+  here: new Set(),  // waiting changes the page itself already shows
   period: { preset: '30', ...kept('period', {}) },
   currency: kept('currency', 'SAR'),
   theme: kept('theme', ''),

@@ -376,3 +376,38 @@ h3 { font-size: 14.5px; font-weight: 600; }
 .fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; margin-top: 4px; }
 .sample { font-size: 13px; } .sample td, .sample th { white-space: nowrap; } .sample .cut { max-width: 220px; }
 @media (max-width: 640px) { .block-head { flex-wrap: wrap; } .segmented { max-width: 100%; overflow-x: auto; } .form-row, .form-row.three { grid-template-columns: minmax(0, 1fr); } .funnel li { grid-template-columns: 110px minmax(0, 1fr) 90px; } }
+
+/* What an assistant prepared */
+#asks:not(:empty) { margin-bottom: 18px; }
+.asks { border: 1.5px solid var(--line-strong); }
+.ask { border: 1px solid var(--line); border-radius: var(--small); padding: 13px 15px; display: grid; gap: 9px; background: var(--surface); }
+.ask > * { min-width: 0; }
+.ask-head { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 4px 18px; } .ask-head > div { min-width: 0; overflow-wrap: anywhere; } .ask-head > div > small { display: block; }
+.ask-who, .with-icon { display: inline-flex; align-items: center; gap: 6px; }
+.ask-lines { background: var(--sunk); border-radius: 7px; padding: 4px 13px; } .ask-lines li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 18px; padding: 6px 0; } .ask-lines li + li { border-top: 1px solid var(--line); }
+.ask-name { overflow-wrap: anywhere; } .ask-value { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; } .ask-value > span, .ask-value .icon { color: var(--soft); }
+.ask-actions, .ask-end { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; } .ask-actions:empty { display: none; }
+
+/* The assistant */
+.btn.siwc { background: #000; border-color: #000; color: #fff; } .btn.siwc:hover { background: #222; }
+:root[data-theme="dark"] .btn.siwc { background: #fff; border-color: #fff; color: #000; } :root[data-theme="dark"] .btn.siwc:hover { background: #e6e6e6; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .btn.siwc { background: #fff; border-color: #fff; color: #000; } :root:not([data-theme="light"]) .btn.siwc:hover { background: #e6e6e6; } }
+.first { max-width: 720px; width: 100%; margin-inline: auto; padding: 30px 32px; display: grid; gap: 14px; justify-items: start; } .first > * + * { margin-top: 0; }
+.first h2 { font-size: 21px; } .first-mark { width: 50px; height: 50px; border-radius: 14px; background: var(--calm-wash); display: grid; place-items: center; }
+.first-accounts, .first > .notice { width: 100%; } .first-notes { display: grid; gap: 5px; color: var(--soft); font-size: 14px; } .first-notes li { padding-inline-start: 15px; position: relative; } .first-notes li::before { content: ""; position: absolute; inset-inline-start: 0; top: .75em; width: 5px; height: 5px; border-radius: 50%; background: var(--line-strong); }
+.chat { max-width: 840px; width: 100%; margin-inline: auto; display: grid; grid-template-rows: 1fr auto; min-height: calc(100vh - 140px); gap: 20px; }
+.hello { display: grid; gap: 10px; justify-items: center; align-content: center; text-align: center; padding: 30px 0; } .hello h2 { font-size: 21px; } .hello .chips { justify-content: center; margin-top: 10px; } .hello .chip { padding: 6px 15px; }
+.turns { display: grid; gap: 30px; align-content: start; } .turns:empty { display: none; }
+.turn { display: grid; gap: 12px; } .turn > * { min-width: 0; } .turn > div:empty { display: none; }
+.asked { justify-self: end; max-width: 85%; background: var(--calm-wash); border-radius: 16px 16px 16px 4px; padding: 9px 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.said { display: grid; gap: 10px; overflow-wrap: anywhere; line-height: 1.8; } .said ul, .said ol { display: grid; gap: 5px; padding-inline-start: 22px; } .said ul { list-style: disc; } .said ol { list-style: decimal; } .said li > ul, .said li > ol { margin-top: 5px; }
+.said h3 { font-size: 16px; } .said hr { border: 0; border-top: 1px solid var(--line); width: 100%; } .said pre { background: var(--sunk); padding: 10px 14px; border-radius: var(--small); overflow-x: auto; font: 13px/1.7 Consolas, monospace; }
+.said table { background: var(--surface); } .said th, .said td, .said th:first-child, .said td:first-child, .said th:last-child, .said td:last-child { padding: 7px 12px; text-align: start; } .said .scroller { border: 1px solid var(--line); border-radius: var(--small); }
+.said-cards { display: grid; gap: 10px; }
+.working { display: flex; align-items: center; gap: 9px; color: var(--soft); } .working .icon { animation: turn 1.3s linear infinite; }
+.used > summary { cursor: pointer; color: var(--soft); font-size: 13.5px; } .used .note { margin-top: 3px; }
+.chat-foot { position: sticky; bottom: 0; background: var(--page); padding-bottom: 14px; display: grid; gap: 6px; margin-bottom: -60px; } .chat-foot::before { content: ""; position: absolute; inset-inline: 0; top: -22px; height: 22px; background: linear-gradient(transparent, var(--page)); pointer-events: none; }
+.chat-new { text-align: end; }
+.composer { background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius); box-shadow: var(--shadow); padding: 10px 12px; display: grid; gap: 8px; } .composer:focus-within { border-color: var(--ink); } .composer > div:empty { display: none; }
+.composer-text { display: flex; align-items: end; gap: 10px; } .composer-text textarea { flex: 1; border: 0; background: none; resize: none; outline: none; padding: 7px 4px; max-height: 222px; } .composer-text .btn { padding: 9px 11px; } .composer-text .btn.primary .icon { transform: scaleX(-1); }
+.composer-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; } .composer-foot select { padding: 3px 9px; font-size: 13.5px; } .plan { display: inline-flex; align-items: center; gap: 5px; }

@@ -1,14 +1,16 @@
 // The frame around the pages: menu, period, currency, and staying up to date.
 import { h, icon, app, get, post, keep, period, agoText, UNITS } from './lib.js';
 import { button, busy, periodPicker, segmented, empty } from './ui.js';
+import { waitingBlock } from './changes.js';
 
 const PAGES = {
-  home: ['house', 'الرئيسية', true], ads: ['megaphone', 'الإعلانات', true],
+  home: ['house', 'الرئيسية', true], assistant: ['sparkles', 'المساعد', false], ads: ['megaphone', 'الإعلانات', true],
   single: ['clapperboard', 'كل إعلان لوحده', true], products: ['package', 'المنتجات', true],
   expenses: ['receipt', 'المصروفات', false], visitors: ['footprints', 'الزوّار', true], search: ['search', 'بحث جوجل', true],
   reports: ['file-text', 'التقارير', false], settings: ['plug', 'الربط والإعدادات', false],
 };
 const view = h('div', { id: 'view' });
+const asks = h('div', { id: 'asks' });
 const heading = h('h1');
 const filters = h('div', { class: 'filters' });
 const status = h('div', { class: 'side-status' });
@@ -17,6 +19,7 @@ let current = { page: 'home', query: {} };
 let drawn = 0;
 let seen = '';
 let typed = false;  // something half written in a form on the page
+let asked = '';  // the waiting changes on display
 
 export function go(page, query = {}) {
   const text = new URLSearchParams(query).toString();
@@ -35,7 +38,7 @@ async function show({ quiet = false } = {}) {
   const turn = ++drawn;
   const [, name, dated] = PAGES[current.page];
   heading.textContent = name;
-  document.title = `${name} | لوحة تيرا ستور`;
+  if (current.page !== 'assistant') app.here = new Set();
   if (app.stale) {
     app.stale = false;
     try { app.state = await get('state'); } catch { /* the page itself will say what is wrong */ }
@@ -44,11 +47,12 @@ async function show({ quiet = false } = {}) {
     pollSoon();
   }
   drawMenu();
+  drawAsks();
   drawFilters(dated);
   if (!quiet) view.classList.add('loading');
   try {
     const page = await import(`./pages/${current.page}.js`);
-    const content = await page.draw({ query: current.query, period: period(), reload: show, go });
+    const content = await page.draw({ query: current.query, period: period(), reload: show, go, refresh: poll });
     if (turn !== drawn) return;
     const scroll = quiet || view.dataset.page === current.page ? window.scrollY : 0;
     view.replaceChildren(...[content].flat().filter(Boolean));
@@ -63,6 +67,20 @@ async function show({ quiet = false } = {}) {
     if (turn === drawn) view.classList.remove('loading');
   }
 }
+
+// What an assistant prepared waits here on every page, except for the cards
+// that are already under their answer.
+function drawAsks(again) {
+  const items = app.state.waiting.filter((item) => !app.here.has(item.id));
+  const count = app.state.waiting.length;
+  document.title = `${count ? `(${count}) ` : ''}${PAGES[current.page][1]} | لوحة تيرا ستور`;
+  const mark = JSON.stringify(items);
+  if (mark === asked && !again) return;
+  asked = mark;
+  asks.replaceChildren(...[waitingBlock(items, answered, () => drawAsks(true))].filter(Boolean));
+}
+
+const answered = () => (typed ? poll() : show({ quiet: true }));
 
 function drawMenu() {
   const waiting = app.state.setup.filter((step) => !step.done).length;
@@ -114,6 +132,7 @@ export async function poll() {
     const mark = JSON.stringify(Object.values(app.state.sources).map((source) => [source.last_good, source.problem?.at]));
     drawStatus();
     drawMenu();
+    drawAsks();
     const writing = typed || document.querySelector('dialog[open]') || view.contains(document.activeElement?.closest('input, select, textarea'));
     if (!seen) seen = mark;
     if (mark !== seen && !writing) {
@@ -153,7 +172,7 @@ async function start() {
     h('aside', { class: 'side' },
       h('a', { class: 'brand', href: '#/home' }, h('img', { src: '/icon.svg', alt: '', width: 34, height: 34 }), h('span', null, h('strong', null, 'لوحة تيرا'), h('small', null, 'تيرا ستور'))),
       menu, h('div', { class: 'side-foot' }, status, themeButton())),
-    h('main', null, h('header', { class: 'top' }, heading, filters), view));
+    h('main', null, h('header', { class: 'top' }, heading, filters), asks, view));
   root.className = 'app';
   view.addEventListener('input', (event) => { if (event.target.closest('form, .entry')) typed = true; });
   window.addEventListener('hashchange', () => show());

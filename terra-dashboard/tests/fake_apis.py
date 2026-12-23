@@ -1,4 +1,4 @@
-"""Stand-ins for the store, Google and TikTok, so everything can be tried without
+"""Stand-ins for the store, Google, TikTok and ChatGPT, so everything can be tried without
 a real key. The replies have the shape of the real services; the shop, its
 products and its numbers are invented.
 """
@@ -17,7 +17,7 @@ from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from terra_dashboard import util
-from terra_dashboard.connectors import fx, ga4, google_ads, google_auth, search_console, store, tiktok_auth
+from terra_dashboard.connectors import chatgpt, fx, ga4, google_ads, google_auth, search_console, store, tiktok_auth
 
 STORE_KEY = "terra_live_test_0123456789abcdef"
 PRODUCTS = [
@@ -102,6 +102,11 @@ class World:
         self.advertisers = {TIKTOK_ACCOUNT: "حساب الإعلانات"}
         self.tiktok = {"clients": {}, "codes": {}, "access": "", "refresh": "", "turn": 0, "session": 0}
         self.hold = 0  # seconds TikTok keeps a finished reply open
+        # ChatGPT: who sits at its sign-in page, and what its models answer. `writes` gets the request and gives the
+        # items of the answer, and `ends` replaces the end of the stream.
+        self.gpt = {"owner": "owner@example.com", "allows": True, "clients": {}, "codes": {}, "access": {}, "refresh": {}, "turn": 0,
+                    "models": [("demo-large", "Demo Large", "list"), ("demo-hidden", "Demo Hidden", "hide"), ("demo-small", "Demo Small", "list")],
+                    "writes": thinking, "ends": None, "pace": 0, "asked": []}
         for back in range(days, -1, -1):
             self._day(self.today - timedelta(days=back), per_day * (1 + 0.35 * (days - back) / days))
         self.orders.reverse()
@@ -213,6 +218,74 @@ def agree(address: str) -> dict:
     return dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(back).query))
 
 
+# ------------------------------------------------------------ a pretend model
+
+
+def says(text, phase="final_answer"):
+    return {"type": "message", "id": f"msg_{abs(hash(text))}", "role": "assistant", "status": "completed", "phase": phase,
+            "content": [{"type": "output_text", "text": text, "annotations": []}]}
+
+
+def uses(number, name, **arguments):
+    return {"type": "function_call", "id": f"fc_{number}", "call_id": f"call_{number}", "namespace": "terra", "name": name,
+            "arguments": json.dumps(arguments, ensure_ascii=False), "status": "completed"}
+
+
+def thinking(body):
+    """Works as a real one would: it opens the dashboard, and writes from what that said."""
+    last = max(index for index, item in enumerate(body["input"]) if item.get("role") == "user")
+    question, after = body["input"][last]["content"], body["input"][last + 1:]
+    told = [json.loads(item["output"]) for item in after if item["type"] == "function_call_output"]
+    number = len(body["input"])
+    thought = {"type": "reasoning", "id": f"rs_{number}", "summary": [], "encrypted_content": f"sealed-{number}"}
+    if "إيقاف" in question or "وقّف" in question:
+        if not told:
+            return [thought, says("بشوف الحملات الأول.", "commentary"), uses(number, "list_campaigns", switch="on")]
+        if len(told) == 1:
+            worst = min(told[0]["campaigns"], key=lambda item: item.get("profit_or_loss", 0))
+            return [thought, uses(number, "change_campaign", campaign_id=worst["campaign_id"], action="turn_off",
+                                  reason="صرفت من غير ما تجيب طلبات تغطي مصروفها.")]
+        worst = min(told[0]["campaigns"], key=lambda item: item.get("profit_or_loss", 0))
+        return [thought, says(f"جهّزت لك إيقاف **{worst['name']}**: صرفت {worst['spend']:,.0f} ريال في آخر 30 يوم، وخسرت {-worst['profit_or_loss']:,.0f}.\n\n"
+                              "لسه مفيش حاجة اتنفّذت. راجع الكارت اللي تحت واضغط «تأكيد».")]
+    if not told:
+        return [thought, uses(number, "get_overview", period="last_30_days")]
+    totals, worst = told[0]["totals"], told[0].get("worst_campaigns", [])
+    word = "كسبنا" if totals["profit"] >= 0 else "خسرنا"
+    lines = "\n".join(f"| {item['name']} | {-item['profit_or_loss']:,.0f} ريال |" for item in worst)
+    return [thought, says(f"{word} **{abs(totals['profit']):,.0f} ريال** في آخر 30 يوم.\n\n- المبيعات: {totals['sales']:,.0f} ريال من {totals['orders']:,} طلب.\n"
+                          f"- الإعلانات: {totals['ads']:,.0f} ريال.\n\nأكتر حملات خسرت:\n\n| الحملة | الخسارة |\n|---|---|\n{lines}\n\n"
+                          "تحب أجهّز لك إيقاف الأخيرة؟")]
+
+
+# An RSA key for signing the pretend tokens. It is worked out from a fixed seed, and signs nothing real.
+
+_KEY = {}
+
+
+def _rsa():
+    if not _KEY:
+        rng, small = random.Random(4), [number for number in range(3, 2000, 2) if all(number % part for part in range(3, int(number ** 0.5) + 1, 2))]
+
+        def prime():
+            while True:
+                number = rng.getrandbits(1024) | (3 << 1022) | 1
+                if all(number % part for part in small) and pow(2, number - 1, number) == 1:
+                    return number
+
+        first, second = prime(), prime()
+        _KEY.update(n=first * second, d=pow(65537, -1, (first - 1) * (second - 1)))
+    return _KEY
+
+
+def signed(claims, name="test-key", method="RS256"):
+    """An ID token as OpenAI signs them."""
+    text = ".".join(_part(json.dumps(item).encode()) for item in ({"alg": method, "kid": name, "typ": "JWT"}, claims))
+    known = bytes.fromhex("3031300d060960864801650304020105000420") + hashlib.sha256(text.encode()).digest()
+    padded = b"\x00\x01" + b"\xff" * (256 - 3 - len(known)) + b"\x00" + known
+    return f"{text}.{_part(pow(int.from_bytes(padded, 'big'), _rsa()['d'], _rsa()['n']).to_bytes(256, 'big'))}"
+
+
 def _compact(day):
     return day.replace("-", "")
 
@@ -280,9 +353,14 @@ class FakeServices:
                 self.send_header("Transfer-Encoding", "chunked")
                 self.end_headers()
                 for message in messages:
+                    time.sleep(owner.world.gpt["pace"])
                     data = f"event: message\ndata: {json.dumps(message, ensure_ascii=False)}\n\n".encode()
-                    self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
-                    self.wfile.flush()
+                    try:
+                        self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
+                        self.wfile.flush()
+                    except OSError:  # nobody reads any more
+                        self.close_connection = True
+                        return
                 time.sleep(owner.world.hold)
                 try:
                     self.wfile.write(b"0\r\n\r\n")
@@ -304,6 +382,8 @@ class FakeServices:
             (google_ads, "BASE", f"{self.base}/ads"), (ga4, "DATA", f"{self.base}/ga"), (ga4, "ADMIN", f"{self.base}/gaadmin"),
             (search_console, "BASE", f"{self.base}/search"),
             (tiktok_auth, "SERVER", f"{self.base}/tiktok/mcp"),
+            (chatgpt, "AGREE", f"{self.base}/chatgpt/authorize"), (chatgpt, "TOKEN", f"{self.base}/chatgpt/token"),
+            (chatgpt, "REVOKE", f"{self.base}/chatgpt/revoke"), (chatgpt, "SIGNERS", f"{self.base}/chatgpt/keys"), (chatgpt, "API", f"{self.base}/chatgpt/v1"),
             (fx, "LATEST", (f"{self.base}/fx/latest",)), (fx, "PAST", (f"{self.base}/fx/{{day}}",)), (fx, "OTHER", f"{self.base}/fx/none"),
         ):
             self.saved.append((module, name, getattr(module, name)))
@@ -520,6 +600,74 @@ class FakeServices:
         if day.endswith("-13"):
             return 404, {}
         return 200, {"date": day, "sar": {"egp": 14.0 + int(day[-2:]) / 100, "usd": 0.26666667}}
+
+    # What OpenAI refuses in a question that a ChatGPT plan pays for.
+    REFUSED = {"background", "conversation", "max_output_tokens", "max_tool_calls", "metadata", "moderation", "multi_agent", "prompt",
+               "prompt_cache_retention", "safety_identifier", "temperature", "top_logprobs", "top_p", "truncation", "user", "previous_response_id"}
+
+    def _chatgpt(self, method, path, query, body, headers):
+        """OpenAI's sign-in for programs on the owner's computer, and its models on a ChatGPT plan."""
+        held, issuer, plan = self.world.gpt, "https://auth.openai.com", "chatgpt.tokens.use.direct"
+        if path == "authorize":  # the page: the owner agrees at once
+            known, new = query["client_id"] in held["clients"], query["client_id"] == "dynamic_agent_client"
+            assert (known and "agent_name_hint" not in query) or (new and query["agent_name_hint"]), query
+            assert query["ext_agent_host_id"].startswith("urn:uuid:") and query["resource"] == "https://api.openai.com/v1" and query["nonce"]
+            assert query["code_challenge_method"] == "S256" and re.fullmatch(r"http://127\.0\.0\.1:\d+/chatgpt", query["redirect_uri"])
+            if not held["owner"]:
+                back = {"state": query["state"], "error": "access_denied"}
+            else:
+                client = query["client_id"] if known else f"oaiapp_test{len(held['clients']) + 1}"
+                held["clients"][client] = held["owner"]
+                code = f"code-{len(held['codes']) + 1}"
+                held["codes"][code] = {**query, "client": client, "owner": held["owner"]}
+                back = {"code": code, "scope": query["scope"], "state": query["state"], "iss": issuer, "client_id": client}
+            return 302, None, {"Location": f"{query['redirect_uri']}?{urllib.parse.urlencode(back)}"}
+        if path == "keys":
+            number = _rsa()["n"]
+            return 200, {"keys": [{"kty": "RSA", "alg": "RS256", "use": "sig", "kid": "test-key", "e": "AQAB", "n": _part(number.to_bytes(256, "big"))}]}
+        if path == "revoke":
+            assert body["token_type_hint"] == "refresh_token"
+            client = held["refresh"].pop(body["token"], None)
+            held["access"] = {key: owner for key, owner in held["access"].items() if owner != client}
+            return 200, None
+        if path == "token":
+            assert body["resource"] == "https://api.openai.com/v1"
+            more = {}
+            if body["grant_type"] == "authorization_code":
+                asked = held["codes"].pop(body["code"], None)
+                if not asked or asked["client"] != body["client_id"] or asked["code_challenge"] != _proof(body["code_verifier"]) or asked["redirect_uri"] != body["redirect_uri"]:
+                    return 400, {"error": "invalid_grant"}
+                now = int(time.time())
+                more["id_token"] = signed({"iss": issuer, "aud": body["client_id"], "iat": now, "exp": now + 3600, "nonce": asked["nonce"],
+                                           "sub": f"user-{asked['owner']}", "email": asked["owner"], "name": asked["owner"].split("@")[0].title()})
+            elif held["refresh"].pop(body["refresh_token"], None) != body["client_id"]:
+                return 400, {"error": {"code": "refresh_token_reused", "message": "This refresh token was used."}}
+            held["turn"] += 1
+            access, refresh = f"gpt-access-{held['turn']}", f"gpt-refresh-{held['turn']}"
+            held["access"][access] = held["refresh"][refresh] = body["client_id"]
+            scope = "openid profile email offline_access resource.invoke" + (f" {plan}" if held["allows"] else "")
+            return 200, {"access_token": access, "refresh_token": refresh, "token_type": "Bearer", "expires_in": 3600, "scope": scope, **more}
+        if held["access"].get(headers.get("Authorization", "").removeprefix("Bearer ")) is None:
+            return 401, {"detail": "Unauthorized"}
+        if path == "v1/models":
+            return 200, {"models": [{"slug": slug, "display_name": name, "visibility": seen} for slug, name, seen in held["models"]]}
+        assert path == "v1/responses" and body["store"] is False and body["stream"] is True and not self.REFUSED & set(body), body.keys()
+        assert isinstance(body["input"], list) and all(item.get("role") != "system" for item in body["input"])
+        assert [item["type"] for item in body["tools"]] == ["namespace"] and body["model"] in [slug for slug, *_ in held["models"]]
+        waiting = {item["call_id"] for item in body["input"] if item.get("type") == "function_call"}
+        assert waiting == {item["call_id"] for item in body["input"] if item.get("type") == "function_call_output"}, "a call without its answer"
+        held["asked"].append(body)
+        items, messages = held["writes"](body), [{"type": "response.created", "response": {"id": "resp", "status": "in_progress"}}]
+        for index, item in enumerate(items):
+            messages.append({"type": "response.output_item.added", "output_index": index, "item": {**item, "content": []}})
+            if item["type"] == "message":
+                messages += [{"type": "response.output_text.delta", "output_index": index, "delta": part}
+                             for part in re.findall(r"(?:\S+\s*){1,3}", item["content"][0]["text"])]
+            messages.append({"type": "response.output_item.done", "output_index": index, "item": item})
+        messages.append({"type": "response.completed", "response": {"id": "resp", "status": "completed", "output": items}})
+        if held["ends"]:
+            messages[-1:] = held["ends"]
+        return 200, messages, {"Content-Type": "text/event-stream; charset=utf-8", "x-request-id": "req_test"}
 
     def _tiktok(self, method, path, query, body, headers):
         """TikTok's server for programs: a sign-in, then tools whose replies are

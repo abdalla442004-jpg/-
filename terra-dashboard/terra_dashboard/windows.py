@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import subprocess
 import sys
 import threading
 import uuid
@@ -80,6 +81,36 @@ def _write_shortcut(to: Path, arguments: str) -> None:
         release(link)
         if started:
             ole32.CoUninitialize()
+
+
+def _has_program(kind: str) -> bool:
+    """Whether some program on this computer opens files of this kind."""
+    import ctypes
+
+    ask = ctypes.WinDLL("shlwapi").AssocQueryStringW
+    ask.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_uint32)]
+    ask.restype = ctypes.c_long
+    known_only, program, packaged = 0x400, 2, 21
+    for what in (program, packaged):
+        size, found = ctypes.c_uint32(1024), ctypes.create_unicode_buffer(1024)
+        if ask(known_only, what, kind, None, found, ctypes.byref(size)) == 0 and found.value and "openwith" not in found.value.lower():
+            return True
+    return False
+
+
+def open_or_show(file: Path) -> str:
+    """Opens a file with the program made for it ("app"). Without one, shows it in its folder ("folder")."""
+    if not paths.is_windows():
+        return ""
+    try:
+        if _has_program(file.suffix):
+            os.startfile(file)  # noqa: S606 - a file this program has just made
+            return "app"
+        subprocess.Popen(f'explorer /select,"{file}"')  # Explorer reads only this form
+        return "folder"
+    except OSError:
+        log.warning("%s could not be opened", file.name, exc_info=True)
+        return ""
 
 
 def starts_with_windows() -> bool | None:

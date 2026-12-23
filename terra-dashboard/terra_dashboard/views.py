@@ -417,7 +417,8 @@ def settings() -> dict:
 # ------------------------------------------------------------ saving
 
 
-def save_cost(body: dict) -> None:
+def check_cost(body: dict) -> dict:
+    """The cost of a product as it would be kept, or what is wrong with it."""
     product = str(body.get("product_id", ""))
     amount, customers = util.num(body.get("amount")), util.num(body.get("customers"), 1)
     currency = str(body.get("currency", ""))
@@ -435,13 +436,21 @@ def save_cost(body: dict) -> None:
         since = util.to_date(since).isoformat()
     except ValueError:
         raise BadRequest("التاريخ مش مظبوط.", code="date") from None
+    return {"product_id": product, "valid_from": since, "amount": amount, "currency": currency, "customers": customers}
+
+
+def save_costs(bodies: list[dict]) -> None:
+    """Keeps the costs of several products, all of them or none."""
+    checked = [(check_cost(body), body.get("replace_all")) for body in bodies]
     with db.writing() as connection:
-        if body.get("replace_all"):
-            connection.execute("DELETE FROM product_costs WHERE product_id=?", (product,))
-        db.upsert(connection, "product_costs", ("product_id", "valid_from"), [{
-            "product_id": product, "valid_from": since, "amount": amount, "currency": currency, "customers": customers,
-            "created_at": util.now_iso(),
-        }])
+        for cost, alone in checked:
+            if alone:
+                connection.execute("DELETE FROM product_costs WHERE product_id=?", (cost["product_id"],))
+            db.upsert(connection, "product_costs", ("product_id", "valid_from"), [{**cost, "created_at": util.now_iso()}])
+
+
+def save_cost(body: dict) -> None:
+    save_costs([body])
 
 
 def drop_cost(body: dict) -> None:
@@ -449,7 +458,8 @@ def drop_cost(body: dict) -> None:
         connection.execute("DELETE FROM product_costs WHERE id=?", (int(body.get("id") or 0),))
 
 
-def save_expense(body: dict) -> None:
+def check_expense(body: dict) -> dict:
+    """An expense as it would be kept, or what is wrong with it."""
     name, kind = str(body.get("name", "")).strip()[:80], str(body.get("category", "")).strip()[:40] or "أخرى"
     amount, currency = util.num(body.get("amount")), str(body.get("currency", ""))
     start, end = str(body.get("start_month", "")), str(body.get("end_month") or "")
@@ -464,7 +474,12 @@ def save_expense(body: dict) -> None:
             raise BadRequest("اختار الشهر.", code="month")
     if end and end < start:
         raise BadRequest("شهر النهاية قبل شهر البداية.", code="month")
-    held = (name, kind, amount, currency, start, end or None, str(body.get("note", "")).strip()[:200])
+    return {"name": name, "category": kind, "amount": amount, "currency": currency, "start_month": start,
+            "end_month": end or None, "note": str(body.get("note", "")).strip()[:200]}
+
+
+def save_expense(body: dict) -> None:
+    held = tuple(check_expense(body).values())
     with db.writing() as connection:
         if body.get("id"):
             connection.execute(
@@ -482,9 +497,11 @@ def drop_expense(body: dict) -> None:
         connection.execute("DELETE FROM expenses WHERE id=?", (int(body.get("id") or 0),))
 
 
-def save_settings(body: dict) -> None:
+def check_settings(body: dict) -> dict:
+    """The settings as they would be kept, by name, or what is wrong with them."""
+    found = {}
     if "fees" in body:
-        db.set_setting("fees", _fees(body["fees"]))
+        found["fees"] = _fees(body["fees"])
     if "fx_manual" in body:
         manual = {}
         for code, value in (body["fx_manual"] or {}).items():
@@ -493,17 +510,21 @@ def save_settings(body: dict) -> None:
                 if not 0.0001 < number < 100_000:
                     raise BadRequest("سعر الصرف مش مظبوط.", code="fx")
                 manual[code] = number
-        db.set_setting("fx_manual", manual or None)
+        found["fx_manual"] = manual or None
     if "sync_minutes" in body:
-        db.set_setting("sync_minutes", int(min(max(util.num(body["sync_minutes"], 30), 10), 720)))
+        found["sync_minutes"] = int(min(max(util.num(body["sync_minutes"], 30), 10), 720))
+    return {**found, **{name: bool(body[name]) for name in ("report_auto", "setup_hidden", "no_expenses") if name in body}}
+
+
+def save_settings(body: dict) -> None:
+    checked = check_settings(body)
     if "startup" in body:
         try:
             windows.start_with_windows(bool(body["startup"]))
         except OSError as error:
             raise ApiError("ويندوز رفض التغيير. جرّب تاني.", code="startup", detail=str(error)) from None
-    for name in ("report_auto", "setup_hidden", "no_expenses"):
-        if name in body:
-            db.set_setting(name, bool(body[name]))
+    for name, value in checked.items():
+        db.set_setting(name, value)
 
 
 def _fees(content: dict) -> dict | None:

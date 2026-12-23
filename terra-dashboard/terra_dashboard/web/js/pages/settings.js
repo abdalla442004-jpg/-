@@ -2,6 +2,7 @@
 import { h, icon, get, post, app, kept, keep, dayText, agoText, digits, percentText, save, UNITS } from '../lib.js';
 import { button, busy, tag, notice, field, input, amountInput, select, toast, confirmBox, dialog, table, PLATFORM } from '../ui.js';
 import { importDialog } from '../import.js';
+import { enter, accounts } from '../chatgpt.js';
 
 const APIS = ['googleads', 'analyticsdata', 'analyticsadmin', 'searchconsole'].map((name) => `${name}.googleapis.com`).join(',');
 // Google's services: what each one is for, and what is chosen in it. Each has a
@@ -35,6 +36,7 @@ export async function draw({ query, reload, go }) {
     section('store', 'المتجر', status(data, ['store']), storeSection(data, again)),
     section('tiktok', 'تيك توك ادز', status(data, ['tiktok']), tiktokSection(data, again)),
     section('google', 'جوجل: كل خدمة بإيميلها', status(data, Object.keys(data.google.services)), googleSection(data, again)),
+    section('ai', 'الذكاء الصناعي', aiState(data), aiSection(data, again, go)),
     section('fees', 'عمولة الدفع', feesState(data), feesSection(data, again)),
     section('import', 'استيراد أرقام من ملف', null, importSection(data, again)),
     section('fx', 'سعر الصرف', fxState(data), fxSection(data, again)),
@@ -313,6 +315,52 @@ async function pickAccounts(where, again) {
     options.some((item) => item.closed) ? [h('h3', null, 'مش مفتوحة بالدخول ده'), h('p', { class: 'soft' }, 'أرقامها القديمة محفوظة هنا ومش هتتحدّث. لو حساب منهم مش بتاع المتجر، شيل العلامة وصرفه مش هيتحسب.'), list(true)] : null,
     h('div', { class: 'dialog-actions' }, button('احفظ', { kind: 'primary', type: 'submit' }))), { onClose: closed });
   });
+}
+
+// ------------------------------------------------------------ assistants
+
+function aiState({ chatgpt, claude }) {
+  const linked = [chatgpt.plan ? 'ChatGPT' : '', claude.linked ? 'Claude' : ''].filter(Boolean);
+  return linked.length ? tag(`مربوط: ${linked.join(' و')}`, 'good', 'check') : tag('مش مربوط', 'faint');
+}
+
+function aiSection({ chatgpt, claude }, again, go) {
+  const signed = chatgpt.accounts.length > 0;
+  return [
+    h('p', null, 'بيقرا أرقام اللوحة ويجهّز التغييرات، وكل تغيير بيستنى «تأكيد» منك هنا. ينفع تربط الاتنين مع بعض.'),
+    h('div', { class: 'service' },
+      h('div', { class: 'service-head' }, h('div', null, h('strong', { class: 'with-icon' }, icon('chatgpt', 17), 'ChatGPT'), h('small', null, 'جوه اللوحة، في صفحة «المساعد»، وتختار الموديل اللي عاوزه. محتاج اشتراك Plus أو Pro.')),
+        chatgpt.plan ? button('افتح المساعد', { small: true, onClick: () => go('assistant') }) : null),
+      chatgpt.failure ? notice('bad', chatgpt.failure) : null,
+      signed ? h('div', null, accounts(chatgpt, again)) : null,
+      h('div', null, signed ? enter('ادخل بحساب تاني', { small: true }) : enter())),
+    h('div', { class: 'service' },
+      h('div', { class: 'service-head' }, h('div', null, h('strong', { class: 'with-icon' }, icon('claude', 17), 'Claude'), h('small', null, 'من برنامج Claude اللي على جهازك، وبحسابك فيه. بيفتح اللوحة ويستخدمها بنفسه.')),
+        claude.linked ? h('small', null, claude.used ? `آخر مرة استخدمها ${agoText(claude.used)}` : 'لسه مستخدمهاش') : null),
+      h('div', { class: 'chips' },
+        button(claude.linked ? 'ثبّته تاني' : 'اربط Claude', { small: true, kind: claude.linked ? 'plain' : 'primary', onClick: (event) => busy(event.currentTarget, async () => { claudeSteps(await post('claude/link')); await again(); }) }),
+        claude.linked ? button('افصل', { small: true, kind: 'ghost', onClick: async () => {
+          if (!await confirmBox('تفصل Claude؟', 'مش هيقدر يقرا اللوحة ولا يجهّز فيها حاجة، لحد ما تربطه تاني.', 'افصل', { danger: true })) return;
+          await post('disconnect', { service: 'claude' });
+          toast('Claude اتفصل.');
+          again();
+        } }) : null)),
+    h('p', { class: 'note' }, 'Claude مش بيسمح لبرنامج تاني يدخل بحسابك، فعشان كده بيستخدم اللوحة من برنامجه، من غير مفاتيح ومن غير فلوس زيادة.'),
+  ];
+}
+
+// The Claude app asks the owner before it takes the extension. When Windows does
+// not know what opens the file, it is dragged in by hand.
+function claudeSteps({ file, folder, opened }) {
+  const byHand = steps(
+    ['افتح برنامج Claude على جهازك. لو مش عندك، ', h('a', { href: 'https://claude.com/download', target: '_blank', rel: 'noopener noreferrer' }, 'نزّله من هنا'), ' وادخل بحسابك.'],
+    ['من اسمك تحت افتح ', code('Settings'), ' وبعدها ', code('Extensions')],
+    ['اسحب ملف ', code(file), opened === 'folder' ? ' من الفولدر اللي فتحناه، ' : [' من ', code(folder)], 'وسيبه فوق الصفحة دي، واضغط ', code('Install')]);
+  dialog('ربط Claude', [
+    opened === 'app' ? [h('p', null, 'برنامج Claude فتح نافذة فيها «لوحة تيرا ستور». اضغط ', code('Install'), ' ووافق.'),
+      h('details', { class: 'sub' }, h('summary', null, 'مفتحتش؟'), byHand)] : byHand,
+    h('p', null, 'بعدها اسأله في محادثة جديدة: «كسبنا ولا خسرنا الشهر ده؟». أول مرة هيستأذنك قبل ما يفتح اللوحة.'),
+  ]);
 }
 
 // ------------------------------------------------------------ store

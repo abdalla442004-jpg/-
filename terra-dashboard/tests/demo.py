@@ -46,6 +46,7 @@ def write_costs(world) -> None:
 
 def main() -> None:
     world = World(days=int(os.environ.get("DEMO_DAYS", "120")))
+    world.gpt["pace"] = 0.04  # its answers are written word by word
     if os.environ.get("DEMO_COMPLETE"):
         # Every product has a cost, so the verdict is final.
         PRODUCTS[10] = (*PRODUCTS[10][:3], 9, "SAR", 1)

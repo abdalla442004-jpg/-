@@ -15,13 +15,17 @@ import mimetypes
 import re
 import secrets
 import socket
+import threading
 import time
 import urllib.parse
+import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, control, db, importer, paths, reports, sync, views
-from .connectors import ga4, google_ads, google_auth, search_console, signin, store, tiktok, tiktok_auth
+from . import __version__, assistant, control, db, importer, paths, reports, sync, tools, views, waiting
+from .connectors import (
+    chatgpt, claude, ga4, google_ads, google_auth, search_console, signin, store, tiktok, tiktok_auth,
+)
 from .net import ApiError
 from .profit import AD_SERVICES, accounts_read
 from .sync import keeper
@@ -29,6 +33,7 @@ from .sync import keeper
 log = logging.getLogger("terra.server")
 SIGNATURE = "terra-dashboard"
 MAX_BODY = 60 * 1024 * 1024
+UNSEEN = 130  # seconds without a word from the page after which none is open; a hidden one speaks once a minute
 TYPES = {
     ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
     ".svg": "image/svg+xml", ".woff2": "font/woff2", ".ico": "image/x-icon", ".png": "image/png",
@@ -38,6 +43,7 @@ POLICY = (
     "img-src 'self' data: https:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 )
 _page_key = secrets.token_urlsafe(32)
+_page_seen = 0.0
 
 
 def home_address() -> str:
@@ -58,11 +64,18 @@ def _begin(body: dict) -> dict:
     service = str(body.get("service"))
     if service == "tiktok":
         return {"url": tiktok_auth.begin(home_address() + "tiktok")}
+    if service == "chatgpt":
+        return {"url": chatgpt.begin(home_address() + "chatgpt", str(body.get("account") or ""), bool(body.get("consent")))}
     return {"url": google_auth.begin(service, home_address(), other=bool(body.get("other")))}
 
 
 def _disconnect(body: dict) -> dict:
     name = str(body.get("service"))
+    if name == "chatgpt":
+        return {"ok": True, "confirmed": chatgpt.disconnect(str(body.get("account") or ""))}
+    if name == "claude":
+        claude.cut()
+        return {"ok": True}
     if name in google_auth.SCOPES:
         google_auth.disconnect(name)
     elif name in ("store", "tiktok"):
@@ -205,6 +218,20 @@ def _settings(body: dict) -> dict:
     return {"ok": True}
 
 
+def _state(query: dict) -> dict:
+    global _page_seen
+    _page_seen = time.time()
+    return {**views.state(), "waiting": waiting.waiting()}
+
+
+def _show_page() -> None:
+    """Opens the dashboard's page if none is open, because a change waits there for the owner."""
+    global _page_seen
+    if time.time() - _page_seen > UNSEEN:
+        _page_seen = time.time()
+        threading.Thread(target=webbrowser.open, args=(home_address(),), name="browser", daemon=True).start()
+
+
 def _apply(body: dict) -> dict:
     return control.apply(str(body.get("token", "")))
 
@@ -218,7 +245,7 @@ def _then(action):
 
 
 READ = {
-    "state": lambda query: views.state(),
+    "state": _state,
     "overview": views.overview,
     "ads": views.ads,
     "campaign": views.campaign,
@@ -229,7 +256,9 @@ READ = {
     "single": views.single,
     "statement": lambda query: views.statement(views.util.month_of(views.util.today()), 6),
     "reports": lambda query: reports.available(),
-    "settings": lambda query: views.settings(),
+    "settings": lambda query: {**views.settings(), "chatgpt": chatgpt.about(), "claude": claude.about()},
+    "assistant": lambda query: assistant.page(),
+    "assistant/models": lambda query: assistant.models(),
     "changes": lambda query: {"changes": control.history(200)},
     "diagnostics": lambda query: {"text": sync.problem_report()},
     "google/options": _google_options,
@@ -253,12 +282,22 @@ WRITE = {
     "import/commit": _import_commit,
     "control/preview": control.preview,
     "control/apply": _apply,
+    "changes/confirm": lambda body: waiting.confirm(str(body.get("id"))),
+    "changes/cancel": lambda body: waiting.cancel(str(body.get("id"))),
+    "assistant/ask": _then(lambda body: assistant.ask(str(body.get("question") or ""))),
+    "assistant/stop": _then(lambda body: assistant.stop()),
+    "assistant/new": _then(lambda body: assistant.clear()),
+    "assistant/model": _then(lambda body: assistant.choose(str(body.get("model")))),
+    "assistant/welcomed": _then(lambda body: db.set_setting("assistant_welcomed", True)),
+    "chatgpt/use": _then(lambda body: chatgpt.use(str(body.get("account")))),
+    "chatgpt/forget": _then(lambda body: chatgpt.forget(str(body.get("account")))),
+    "claude/link": lambda body: claude.link(home_address()),
     "reports/make": lambda body: reports.make(str(body.get("month", ""))),
     "reports/folder": lambda body: {"opened": reports.open_folder()},
 }
 
 
-BACK = {"/": google_auth, "/tiktok": tiktok_auth}  # where each sign-in returns
+BACK = {"/": google_auth, "/tiktok": tiktok_auth, "/chatgpt": chatgpt}  # where each sign-in returns
 
 
 # ------------------------------------------------------------ serving
@@ -335,6 +374,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self._own_host():
             return self._refuse()
         split = urllib.parse.urlsplit(self.path)
+        if split.path.startswith("/bridge/"):
+            return self._bridge(split.path[8:])
         if not split.path.startswith("/api/"):
             return self._refuse(404)
         try:
@@ -378,20 +419,41 @@ class Handler(BaseHTTPRequestHandler):
             log.exception("%s failed", name)
             self._json(500, {"error": {"message": "حصلت مشكلة غير متوقعة. ابعت تقرير المشكلة من الإعدادات.", "code": "unexpected"}})
 
+    def _bridge(self, name: str) -> None:
+        """The Claude app's way in: it reads, and it prepares changes that wait on the
+        page. It carries its own word, and a browser is never let through here."""
+        foreign = any(self.headers.get(header) for header in ("Origin", "Sec-Fetch-Site", "Sec-Fetch-Mode"))
+        if foreign or name not in ("tools", "call") or not claude.allowed(self.headers.get("X-Terra-Link", "")):
+            return self._refuse()
+        try:
+            body = json.loads(self.rfile.read(min(max(int(self.headers.get("Content-Length") or 0), 0), 1_000_000)).decode("utf-8") or "{}")
+            asked, arguments = str(body.get("name")), body.get("arguments")
+        except (ValueError, AttributeError):
+            return self._refuse(400)
+        claude.used()
+        if name == "tools":
+            return self._json(200, {"tools": tools.listed(), "instructions": tools.guide()})
+        ok, text = tools.run(asked, arguments, "claude")
+        if ok and tools.prepares(asked):
+            _show_page()
+        self._json(200, {"ok": ok, "text": text})
+
     def _signed_in(self, auth, query: dict) -> None:
         """The service sends the browser back here after the owner agrees. `same`
         says the email was linked already, in another place than the one asked for."""
         result, asked = "ok", signin.whose(query.get("state", ""))
-        service = "tiktok" if auth is tiktok_auth else asked if asked in google_auth.SCOPES else "google"
+        service = {tiktok_auth: "tiktok", chatgpt: "chatgpt"}.get(auth) or (asked if asked in google_auth.SCOPES else "google")
+        more = (query.get("client_id", ""), query.get("iss", "")) if auth is chatgpt else ()
         try:
-            kept = auth.finish(query.get("state", ""), query.get("code", ""), query.get("error", ""))
+            kept = auth.finish(query.get("state", ""), query.get("code", ""), query.get("error", ""), *more)
             if kept != service:
                 service, result = kept, "same"
         except ApiError as error:
             log.warning("%s sign-in: %s (%s)", service, error.message, error.detail)
             signin.failed(service, error.message)
             result = "failed"
-        self._send(302, b"", "text/plain", {"Location": f"/#/settings?section={service}&signed={result}"})
+        place = "assistant?" if auth is chatgpt else f"settings?section={service}&"
+        self._send(302, b"", "text/plain", {"Location": f"/#/{place}signed={result}"})
 
     def _page(self) -> None:
         text = (paths.WEB_DIR / "index.html").read_text(encoding="utf-8")
