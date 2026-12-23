@@ -257,6 +257,11 @@ CREATE TABLE searches (
   position REAL NOT NULL DEFAULT 0,
   PRIMARY KEY (kind, day, label)
 ) WITHOUT ROWID;
+""", """
+-- Which sign-in opens an ad account, now that Google Ads can have several.
+ALTER TABLE ad_accounts ADD COLUMN sign_in TEXT NOT NULL DEFAULT '';
+UPDATE ad_accounts SET sign_in=platform WHERE access<>'';
+UPDATE settings SET key='gads_goals:google' WHERE key='gads_goals';
 """)
 
 

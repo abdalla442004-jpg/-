@@ -24,7 +24,7 @@ def connect_everything() -> None:
     store.connect(STORE_KEY)
     google_auth.save_client(json.dumps({"installed": {
         "client_id": "1-demo.apps.googleusercontent.com", "client_secret": "demo-secret", "project_id": "terra-demo"}}))
-    for service in google_auth.SCOPES:
+    for service in ("google", "analytics", "search", "merchant"):
         google_auth.finish(**agree(google_auth.begin(service, server.home_address())))
     tiktok_auth.finish(**agree(tiktok_auth.begin(server.home_address() + "tiktok")))
     views.choose_accounts("tiktok", [{**item, "on": True} for item in tiktok.accounts()])

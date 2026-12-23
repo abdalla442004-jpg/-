@@ -363,7 +363,8 @@ h3 { font-size: 14.5px; font-weight: 600; }
 .guide-bar button::before { content: ""; height: 5px; border-radius: 3px; background: var(--line-strong); } .guide-bar .done::before { background: var(--win); } .guide-bar [aria-current]::before { background: var(--ink); }
 .inline-form { display: flex; flex-wrap: wrap; gap: 8px; } .inline-form input { flex: 1 1 280px; }
 .service { border: 1px solid var(--line); border-radius: var(--small); padding: 12px 14px; display: grid; gap: 9px; } .service > .btn { justify-self: start; }
-.service + .service { margin-top: 10px; }
+.service + .service, .more-ads, .more-ads + .service { margin-top: 10px; }
+.more-ads { display: grid; gap: 7px; justify-items: start; padding-inline: 2px; }
 .service-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; } .service-head small { display: block; overflow-wrap: anywhere; }
 .sub > summary { cursor: pointer; font-weight: 500; color: var(--link); padding: 4px 0; } .sub > * + * { margin-top: 10px; }
 .check { display: flex; gap: 10px; align-items: center; }

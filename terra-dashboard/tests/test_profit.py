@@ -103,7 +103,7 @@ class ProfitTest(DashboardTest):
         self.assertTrue(profit.summary(before, DAY)["complete"])
         profit.ads_known("google", DAY, DAY)
         result = profit.summary(before, DAY)
-        self.assertEqual(result["gaps"]["ads_before"], [{"platform": "google", "name": "جوجل", "from": DAY}])
+        self.assertEqual(result["gaps"]["ads_before"], [{"platform": "google", "service": "google", "name": "جوجل", "from": DAY}])
         self.assertEqual((result["verdict"], result["complete"]), ("so_far", False))
         self.assertTrue(profit.summary(DAY, DAY)["complete"])
         # Days before the first order of the store need no ads.

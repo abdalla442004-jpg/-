@@ -10,11 +10,12 @@ import platform as machine
 import re
 import threading
 import time
+from functools import partial
 
 from . import __version__, db, util, vault
 from .connectors import fx, ga4, google_ads, google_auth, merchant, search_console, store, tiktok, tiktok_auth
 from .net import ApiError
-from .profit import PLATFORMS, accounts_read
+from .profit import AD_SERVICES, accounts_read
 
 log = logging.getLogger("terra.sync")
 EVERY_MINUTES = 30
@@ -35,7 +36,8 @@ def _google(service: str, read, chosen) -> tuple:
 SOURCES = {
     "store": ("المتجر", store.sync, store.connected),
     "tiktok": ("تيك توك", tiktok.sync, lambda: tiktok_auth.connected() and bool(accounts_read("tiktok"))),
-    "google": _google("google", google_ads.sync, lambda: accounts_read("google")),
+    **{service: _google(service, partial(google_ads.sync, service=service), partial(accounts_read, service))
+       for service in google_auth.ADS},
     "analytics": _google("analytics", ga4.sync, lambda: db.setting("ga_property")),
     "search": _google("search", search_console.sync, lambda: db.setting("search_site")),
     "merchant": _google("merchant", merchant.sync, lambda: db.setting("merchant_account")),
@@ -127,7 +129,7 @@ class Keeper:
             with self.lock:
                 self.running.pop(source, None)
             try:
-                if source in PLATFORMS and fx.days_missing():
+                if source in AD_SERVICES and fx.days_missing():
                     self.refresh(["fx"])
                 self.after(source)
             except Exception:
@@ -187,6 +189,8 @@ def problem_report() -> str:
     lines.append(f"google ads version: {db.setting('gads_version', google_ads.FIRST_VERSION)}")
     lines.append("")
     for source, item in keeper.status().items():
+        if source in google_auth.ADS[1:] and not google_auth.connected(source):
+            continue
         problem = db.setting(f"problem:{source}") or {}
         lines.append(f"[{source}] ready={item['ready']} last_good={item['last_good']}")
         if problem:

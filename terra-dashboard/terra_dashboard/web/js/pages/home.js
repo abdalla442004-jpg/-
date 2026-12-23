@@ -84,8 +84,8 @@ function missingParts(gaps, go) {
     gaps.costs.length ? link(`تكلفة ${counted(gaps.costs.length, 'منتج واحد', 'منتجين', 'منتجات', 'منتج')}`, 'products', { filter: 'missing' }) : null,
     gaps.fees.length ? link(`عمولة ${gaps.fees.slice(0, 3).map((item) => item.name).join(' و')}`, 'settings', { section: 'fees' }) : null,
     gaps.ads_missing ? link('صرف الإعلانات', 'settings', { section: 'tiktok' }) : null,
-    ...gaps.ads_before.map((item) => link(`إعلانات ${item.name} قبل ${dayText(item.from)}`, 'settings', { section: item.platform })),
-    ...gaps.ads_behind.map((item) => link(`إعلانات ${item.name} بعد ${dayText(item.until)}`, 'settings', { section: item.platform })),
+    ...gaps.ads_before.map((item) => link(`إعلانات ${item.name} قبل ${dayText(item.from)}`, 'settings', { section: item.service })),
+    ...gaps.ads_behind.map((item) => link(`إعلانات ${item.name} بعد ${dayText(item.until)}`, 'settings', { section: item.service })),
     gaps.rates.length ? link('سعر الصرف', 'settings', { section: 'fx' }) : null,
     gaps.expenses ? link('المصروفات الشهرية', 'expenses') : null,
   ].filter(Boolean);

@@ -45,7 +45,8 @@ export async function draw({ query, period, reload, go }) {
 
 // Days whose spend is not in the dashboard are left out: they are unknown, not zero.
 function spendDays(item, { days, gaps }) {
-  const since = gaps.ads_before.find((gap) => gap.platform === item.platform)?.from, until = gaps.ads_behind.find((gap) => gap.platform === item.platform)?.until;
+  const mine = (list, day) => list.filter((gap) => gap.platform === item.platform).map((gap) => gap[day]).sort();
+  const since = mine(gaps.ads_before, 'from').pop(), [until] = mine(gaps.ads_behind, 'until');
   const known = days.filter((day) => (!since || day.day >= since) && (!until || day.day <= until));
   const note = [since ? `من ${dayText(since)}` : '', until ? `لحد ${dayText(until)}` : ''].filter(Boolean).join(' ');
   return lineDays(`صرف ${item.name} كل يوم`, known, [{ name: 'الصرف', color: '--ads', value: (day) => day[item.platform] }],
@@ -114,10 +115,13 @@ function campaignsBlock(data, period, reload) {
 
 function campaignsTable(rows, data, period, reload) {
   const store = Boolean(data.basis);
+  // Whose campaign it is, where a platform has more than one account.
+  const accounts = (where) => new Set(data.campaigns.filter((item) => item.platform === where && item.account_name).map((item) => item.account_id)).size;
+  const several = Object.fromEntries(Object.keys(PLATFORM).map((where) => [where, accounts(where) > 1]));
   const whose = data.basis === 'analytics' ? 'أنلتكس' : 'المتجر';
   const columns = [
     { key: 'name', label: 'الحملة', value: (row) => row.name, cell: (row) => h('div', { class: 'who' }, h('span', { class: 'cut', dir: 'auto', title: row.name }, row.name),
-      h('div', null, platform(row.platform), row.kind === 'unnamed' ? null : stateLabel(row.state))) },
+      h('div', null, platform(row.platform), several[row.platform] && row.account_name ? h('small', null, h('bdi', null, row.account_name)) : null, row.kind === 'unnamed' ? null : stateLabel(row.state))) },
     { key: 'spend', label: 'الصرف', align: 'num', value: (row) => row.spend, cell: (row) => money(row.spend, { bare: true, places: 0 }) },
     store ? { key: 'orders', group: whose, edge: true, label: 'طلبات', align: 'num', value: (row) => row.store?.orders, cell: (row) => count(row.store?.orders) } : null,
     store ? { key: 'sales', group: whose, label: 'مبيعات', align: 'num', value: (row) => row.store?.sales, cell: (row) => money(row.store?.sales, { bare: true, places: 0 }) } : null,

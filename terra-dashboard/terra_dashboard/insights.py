@@ -10,12 +10,11 @@ from __future__ import annotations
 import re
 
 from . import db, profit, util
+from .connectors import google_auth
 
 ORDER = {"critical": 0, "serious": 1, "warning": 2, "good": 3}
 TAG = "utm_source=tiktok&utm_medium=cpc&utm_campaign=__CAMPAIGN_NAME__&utm_id=__CAMPAIGN_ID__"
 
-
-GOOGLE = ("google", "analytics", "search", "merchant")  # apart in their sign-ins, together in the settings
 SMALL = 5.0  # a campaign that lost less than this many riyals is not news
 
 
@@ -59,7 +58,7 @@ def build(summary: dict, ads: dict, products: list[dict], problems: dict[str, di
 def _connections(summary: dict, problems: dict[str, dict]) -> list[dict]:
     stopped: dict[tuple, dict[str, str]] = {}
     for source, item in problems.items():  # what stopped Google's services together is said once
-        part = "google" if source in GOOGLE else source
+        part = "google" if source in google_auth.SCOPES else source
         stopped.setdefault((part, item["code"], item["message"]), {})[source] = item["name"]
     found = [
         _note(f"sync:{'+'.join(names)}", "serious", f"{' و'.join(names.values())}: التحديث واقف", message, "settings",
@@ -68,9 +67,9 @@ def _connections(summary: dict, problems: dict[str, dict]) -> list[dict]:
     ]
     for item in summary["gaps"]["ads_behind"]:
         found.append(_note(
-            f"behind:{item['platform']}", "serious", f"أرقام {item['name']} واقفة عند {util.day_name(item['until'])}",
+            f"behind:{item['service']}", "serious", f"أرقام {item['name']} واقفة عند {util.day_name(item['until'])}",
             "صرف الأيام اللي بعدها مش مخصوم، فالربح الظاهر أكبر من الحقيقي.", "settings", "حدّث الأرقام",
-            section=item["platform"],
+            section=item["service"],
         ))
     check = db.setting("store_check")
     if check and abs(check["theirs"] - check["ours"]) > max(5, 0.01 * check["theirs"]):
@@ -185,9 +184,10 @@ def _trend(summary: dict) -> list[dict]:
 
 def _tracking(ads: dict) -> list[dict]:
     found = []
-    goals = db.setting("gads_goals")
+    goals = [held for service in google_auth.ADS if google_auth.connected(service)
+             and (held := db.setting(f"gads_goals:{service}"))]
     for item in ads["platforms"]:
-        if item["platform"] == "google" and item["spend"] >= 1 and goals and not goals["purchase"]:
+        if item["platform"] == "google" and item["spend"] >= 1 and goals and not any(held["purchase"] for held in goals):
             found.append(_note(
                 "goals", "serious", "جوجل ادز مش بيسجّل المشتريات",
                 "مفيش هدف «شراء» متفعّل في الحساب، فجوجل بيصرف من غير ما يعرف مين اشترى. ركّب تتبّع الشراء الأول.",

@@ -100,7 +100,7 @@ def begin(redirect: str) -> str:
     })
 
 
-def finish(state: str, code: str = "", error: str = "") -> None:
+def finish(state: str, code: str = "", error: str = "") -> str:
     waiting = signin.back(state, "tiktok")
     if waiting is None:
         raise ApiError("طلب الدخول ده قديم. اضغط «سجّل دخول بتيك توك» تاني.", code="state")
@@ -116,6 +116,7 @@ def finish(state: str, code: str = "", error: str = "") -> None:
     with _lock:
         _talk.clear()
         _keep(waiting["client"], content)
+    return "tiktok"
 
 
 def _ask_key(client: dict, form: dict) -> tuple[int, dict]:

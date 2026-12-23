@@ -10,6 +10,7 @@ const GOOGLE = {
   google: ['الحملات والصرف والتحكم', 'حساب الإعلانات'], analytics: ['كل طلب جه من أنهي حملة', 'الموقع'],
   search: ['الناس بتكتب إيه في جوجل وبتلاقي المتجر', 'الموقع'], merchant: ['المنتجات الظاهرة والمرفوضة في تسوّق جوجل', 'الحساب'],
 };
+const kind = (key) => key.replace(/\d$/, '');  // the ads can have several sign-ins: google, google2…
 const link = (href, label, kind = '') => h('a', { class: `btn ${kind}`, href, target: '_blank', rel: 'noopener noreferrer' }, h('span', null, label), icon('external-link', 15));
 const code = (text) => h('bdi', { dir: 'ltr', class: 'code' }, text);
 const opened = new Set();
@@ -19,12 +20,12 @@ let redraw = () => {};
 export async function draw({ query, reload, go }) {
   if (query.signed) {
     history.replaceState(null, '', '#/settings');
-    if (query.signed === 'ok') settling = query.section;
+    if (query.signed !== 'failed') settling = query.section;
   }
   const data = await get('settings');
   const again = () => reload({ quiet: true });
   redraw = again;
-  const wanted = query.section in GOOGLE ? 'google' : query.section;
+  const wanted = query.section && kind(query.section) in GOOGLE ? 'google' : query.section;
   const section = (key, title, state, ...content) => {
     const node = h('details', { class: 'block fold', id: `section-${key}`, open: wanted === key || (!wanted && opened.has(key)) }, h('summary', null, h('h2', null, title), state, icon('chevron-down', 18)), h('div', { class: 'fold-body' }, content));
     node.addEventListener('toggle', () => { if (node.open) opened.add(key); else opened.delete(key); });
@@ -33,7 +34,7 @@ export async function draw({ query, reload, go }) {
   const nodes = [
     section('store', 'المتجر', status(data, ['store']), storeSection(data, again)),
     section('tiktok', 'تيك توك ادز', status(data, ['tiktok']), tiktokSection(data, again)),
-    section('google', 'جوجل: كل خدمة بإيميلها', status(data, Object.keys(GOOGLE)), googleSection(data, again)),
+    section('google', 'جوجل: كل خدمة بإيميلها', status(data, Object.keys(data.google.services)), googleSection(data, again)),
     section('fees', 'عمولة الدفع', feesState(data), feesSection(data, again)),
     section('import', 'استيراد أرقام من ملف', null, importSection(data, again)),
     section('fx', 'سعر الصرف', fxState(data), fxSection(data, again)),
@@ -45,7 +46,7 @@ export async function draw({ query, reload, go }) {
     const place = wanted === query.section ? `section-${wanted}` : `service-${query.section}`;
     setTimeout(() => document.getElementById(place)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
   }
-  if (query.signed === 'ok') settle(query.section, again);
+  if (query.signed && query.signed !== 'failed') settle(query.section, again, query.signed === 'same');
   return nodes;
 }
 
@@ -71,16 +72,16 @@ const OTHER = ['email', 'empty'];  // problems that another email of Google's so
 function wayOut(data, key, source, again) {
   const reason = source.problem.code, step = { disabled: 1, access: 3, client: 4 }[reason];
   if (key === 'tiktok' && ['reconnect', 'permission', 'empty'].includes(reason)) return login(data, key, 'سجّل دخول', { small: true });
-  if (key in GOOGLE && ['reconnect', 'scope'].includes(reason)) return login(data, key, 'سجّل دخول', { small: true });
-  if (key in GOOGLE && OTHER.includes(reason)) return login(data, key, 'ادخل بإيميل تاني', { small: true }, true);
+  if (kind(key) in GOOGLE && ['reconnect', 'scope'].includes(reason)) return login(data, key, 'سجّل دخول', { small: true });
+  if (kind(key) in GOOGLE && OTHER.includes(reason)) return login(data, key, 'ادخل بإيميل تاني', { small: true }, true);
   const retry = button('جرّب تاني', { small: true, onClick: (event) => busy(event.currentTarget, () => (source.ready ? post('sync', { sources: [key] }).then(again) : settle(key, again))) });
-  if (key in GOOGLE && step) return [button('افتح الخطوة', { small: true, onClick: () => googleGuide(data, step) }), reason === 'client' ? null : retry];
+  if (kind(key) in GOOGLE && step) return [button('افتح الخطوة', { small: true, onClick: () => googleGuide(data, step) }), reason === 'client' ? null : retry];
   if (reason === 'unregistered') return button('سجّل المشروع', { small: true, onClick: () => registerProject(data.google.services.merchant.email, again) });
   return retry;
 }
 
-const cut = (service, label, again, small) => button('افصل', { kind: 'ghost', small, onClick: async () => {
-  if (await confirmBox(`تفصل ${label}؟`, 'المفتاح هيتمسح من الجهاز، والأرقام اللي اتقرت هتفضل موجودة.', 'افصل', { danger: true })) {
+const cut = (service, label, again, { small, text = '' } = {}) => button('افصل', { kind: 'ghost', small, onClick: async () => {
+  if (await confirmBox(`تفصل ${label}؟`, `المفتاح هيتمسح من الجهاز، والأرقام اللي اتقرت هتفضل موجودة. ${text}`, 'افصل', { danger: true })) {
     await post('disconnect', { service });
     toast(`${label} اتفصل.`);
     again();
@@ -95,18 +96,21 @@ const steps = (...items) => h('ol', { class: 'steps' }, items.filter(Boolean).ma
 // `other` is for an email that is not the one in use.
 function login(data, service, label, options = {}, other = false) {
   return button(label, { kind: 'primary', ...options, onClick: (event) => busy(event.currentTarget, async () => {
-    if (service in GOOGLE && !data.google.client) googleGuide(data);
+    if (kind(service) in GOOGLE && !data.google.client) googleGuide(data);
     else location.href = (await post('begin', { service, other })).url;
   }) });
 }
 
-const choose = (service, again) => (service in PLATFORM ? pickAccounts : pickOne)(service, again);
+const choose = (service, again) => (kind(service) in PLATFORM ? pickAccounts : pickOne)(service, again);
 
-// Back from a sign-in: what leaves no choice is chosen by the server.
-async function settle(service, again) {
+// Back from a sign-in: what leaves no choice is chosen by the server. `same` is
+// one more email for the ads that turned out to be linked already: whoever has
+// two accounts under one email ticks the second one there.
+async function settle(service, again, same = false) {
   let result = '';
   try {
     ({ result } = await post('settle', { service }));
+    if (same && result !== 'failed') { result = 'ask'; toast('الإيميل ده مربوط أصلًا. لو حسابك التاني تحته، علّم عليه هنا.'); }
     if (result === 'done') toast('اتربط. بنحمّل الأرقام، ممكن تاخد دقايق أول مرة.');
   } catch (error) { toast(error.message, 'bad'); }
   settling = null;
@@ -114,7 +118,7 @@ async function settle(service, again) {
   try { if (result === 'ask') await choose(service, again); } catch (error) { toast(error.message, 'bad'); }
 }
 
-const accountNames = (data, where) => data.accounts.filter((item) => item.platform === where && item.enabled && item.access === 'open').map((item) => item.name).join('، ');
+const accountNames = (data, where) => data.accounts.filter((item) => item.sign_in === where && item.enabled && item.access === 'open').map((item) => item.name).join('، ');
 const looking = () => h('p', { class: 'soft' }, 'دخلت. بنشوف حساباتك…');
 // What is chosen in a service, with the way to change it.
 const chosenLine = (what, chosen, key, again) => h('div', { class: 'service-head' }, h('div', null, `${what}: `, h('strong', null, chosen || 'لسه مخترتش')),
@@ -148,12 +152,14 @@ const cloud = (data, path) => {
 const owner = () => h('p', { class: 'note' }, 'لو الصفحة قالت إن مالكش صلاحية، غيّر الإيميل من صورتك اللي فوق في الركن، واختار اللي عملت بيه المشروع.');
 
 function googleSection(data, again) {
-  const { client, services } = data.google;
+  const { client, services, another } = data.google;
+  const ads = Object.keys(services).filter((key) => kind(key) === 'google'), rest = Object.keys(services).filter((key) => !ads.includes(key));
+  const cards = (keys) => keys.map((key) => googleService(data, key, services[key], again));
   const linked = Object.values(services).filter((held) => held.connected), short = linked.some((held) => held.until);
   return [
     h('p', null, 'كل خدمة ليها دخول لوحدها. ادخل لكل واحدة بالإيميل اللي بتفتحها بيه، حتى لو كل واحدة بإيميل.'),
     client ? null : notice('', 'أول مرة بس، جوجل بيطلب مشروع مجاني باسمك قبل ما يفتح الأرقام. مشروع واحد يكفي الخدمات كلها.', button('ابدأ التجهيز', { kind: 'primary', small: true, onClick: () => googleGuide(data) })),
-    h('div', null, Object.entries(services).map(([key, held]) => googleService(data, key, held, again))),
+    h('div', null, cards(ads), another ? moreAds(data, another, short) : null, cards(rest)),
     client ? [
       h('p', { class: 'note' }, 'لو ظهر تحذير إن جوجل مراجعش التطبيق، ده طبيعي لأنه مشروعك إنت: اضغط ', code('Continue'), '، أو ', code('Advanced'), ' وبعدها اللينك اللي تحتها. ولو كتب ', code('Access blocked'), '، يبقى الإيميل ده محتاج يتضاف في ',
         h('a', { href: cloud(data, 'auth/audience'), target: '_blank', rel: 'noopener noreferrer' }, h('bdi', { dir: 'ltr' }, 'Test users')), '.'),
@@ -163,10 +169,22 @@ function googleSection(data, again) {
   ];
 }
 
+// One more email that opens the ads. The others stay linked, and all are counted.
+function moreAds(data, { service, failure }, testing) {
+  const first = service === 'google';
+  return h('div', { class: 'more-ads', id: first ? null : `service-${service}` },
+    failure ? notice('bad', failure) : null,
+    login(data, service, 'ضيف حساب جوجل ادز تاني', { kind: 'plain', name: 'plus' }, true),
+    h('p', { class: 'note' }, first ? 'لو عندك حسابين على إيميلين، اربط الأول وبعده التاني. الاتنين بيفضلوا مربوطين، وصرفهم بيتحسب مع بعض.'
+      : 'للحساب اللي على إيميل تاني. اللي مربوط بيفضل زي ما هو، وصرف الكل بيتحسب مع بعض.',
+      testing ? [' قبلها ضيف الإيميل الجديد في ', h('a', { href: cloud(data, 'auth/audience'), target: '_blank', rel: 'noopener noreferrer' }, h('bdi', { dir: 'ltr' }, 'Test users')), '، وإلا جوجل هيكتب ', code('Access blocked'), '.'] : null));
+}
+
 function googleService(data, key, held, again) {
-  const [text, what] = GOOGLE[key], { name, problem } = data.sources[key];
-  const chosen = key === 'google' ? accountNames(data, key) : held.chosen?.name;
+  const [text, what] = GOOGLE[kind(key)], { name, problem } = data.sources[key];
+  const chosen = kind(key) === 'google' ? accountNames(data, key) : held.chosen?.name;
   const until = problem?.code === 'reconnect' ? null : held.until;
+  const beside = kind(key) === 'google' && Object.entries(data.google.services).some(([other, item]) => other !== key && kind(other) === 'google' && item.connected);
   const who = [held.email ? h('bdi', { dir: 'ltr' }, held.email) : '', until ? `${held.email ? ' · ' : ''}الدخول لحد ${dayText(until, { weekday: true })}` : ''];
   return h('div', { class: 'service', id: `service-${key}` },
     h('div', { class: 'service-head' }, h('div', null, h('strong', null, name), h('small', null, held.connected && (held.email || until) ? who : text)), status(data, [key])),
@@ -174,7 +192,8 @@ function googleService(data, key, held, again) {
     settling === key ? looking() : held.connected ? [
       chosenLine(what, chosen, key, again),
       health(data, key, again),
-      h('div', { class: 'chips' }, OTHER.includes(problem?.code) ? null : login(data, key, 'غيّر الإيميل', { kind: 'plain', small: true }, true), cut(key, name, again, true)),
+      h('div', { class: 'chips' }, OTHER.includes(problem?.code) ? null : login(data, key, 'غيّر الإيميل', { kind: 'plain', small: true }, true),
+        cut(key, name, again, { small: true, text: beside ? 'وصرف الحساب ده بعد كده مش هيتخصم من الربح.' : '' })),
     ] : login(data, key, 'سجّل دخول', { small: true }));
 }
 
@@ -183,7 +202,7 @@ const GUIDE = [
     [['projectcreate', 'افتح صفحة المشروع']]],
   ['فعّل الخدمات', ['اختار المشروع اللي عملته، واضغط ', code('Next'), ' وبعدها ', code('Enable'), '. لو فيه خدمة متفعّلة قبل كده مش هيحصل لها حاجة.'],
     [[`flows/enableapi?apiid=${APIS}`, 'افتح صفحة التفعيل']]],
-  ['الإيميلات المسموح لها', ['في الصفحة الأولى، لو لقيت ', code('Get started'), ' اضغطها، واكتب اسم وإيميلك، واختار ', code('External'), '. وفي التانية، تحت ', code('Test users'), '، اضغط ', code('Add users'), ' واكتب كل إيميل هتسجّل بيه دخول: إيميل الإعلانات، وإيميل أنلتكس، وإيميل سيرش كونسول، وإيميل ميرشنت.'],
+  ['الإيميلات المسموح لها', ['في الصفحة الأولى، لو لقيت ', code('Get started'), ' اضغطها، واكتب اسم وإيميلك، واختار ', code('External'), '. وفي التانية، تحت ', code('Test users'), '، اضغط ', code('Add users'), ' واكتب كل إيميل هتسجّل بيه دخول: إيميلات الإعلانات، وإيميل أنلتكس، وإيميل سيرش كونسول، وإيميل ميرشنت.'],
     [['auth/overview', 'الصفحة الأولى'], ['auth/audience', 'الصفحة التانية']]],
   ['تصريح الإعلانات', ['لو المستوى المكتوب ', code('Explorer'), ' يبقى تمام، عدّي الخطوة دي. حده 2,880 عملية في اليوم، واللوحة بتستخدم حوالي 200 لكل حساب إعلانات. ولو لسه مفيش مستوى: اضغط ', code('Manage'), '، وفي Overview افتح ', code('Upgrade access level'), ' واضغط ', code('Apply for access'), '.'],
     [['apis/library/googleads.googleapis.com', 'افتح Google Ads API']]],
@@ -276,21 +295,22 @@ async function pickOne(name, again) {
 }
 
 async function pickAccounts(where, again) {
-  const { options } = await get('accounts', { platform: where });
+  const { options, elsewhere } = await get('accounts', { service: where });
   if (options.every((item) => item.closed)) { toast('الحساب اللي دخلت بيه مفيهوش حسابات إعلانات.', 'bad'); return; }
   const boxes = options.map((item) => h('input', { type: 'checkbox', checked: item.on || options.length === 1, value: item.id }));
   const list = (closed) => h('ul', { class: 'options' }, options.map((item, index) => (item.closed !== closed ? null : h('li', null, h('label', null, boxes[index], h('span', null, h('strong', null, item.name), h('small', null, `${UNITS[item.currency] || item.currency} · `, code(item.id))))))));
   await new Promise((closed) => {
-    const box = dialog(`حسابات ${PLATFORM[where]}`, h('form', { class: 'form', onSubmit: (event) => {
+    const box = dialog(`حسابات ${PLATFORM[kind(where)]}`, h('form', { class: 'form', onSubmit: (event) => {
       event.preventDefault();
       busy(event.submitter, async () => {
-        await post('accounts', { platform: where, accounts: options.map((item, index) => ({ ...item, on: boxes[index].checked })) });
+        await post('accounts', { service: where, accounts: options.map((item, index) => ({ ...item, on: boxes[index].checked })) });
         box.close();
         toast('اتحفظ. بنحمّل الأرقام، ممكن تاخد دقايق أول مرة.');
         again();
       });
     } }, h('p', { class: 'soft' }, 'علّم على حسابات تيرا بس. صرف أي حساب معلّم عليه بيتخصم من ربح المتجر.'),
     list(false),
+    elsewhere.length ? h('p', { class: 'note' }, 'مربوط بالفعل من إيميل تاني: ', h('bdi', null, elsewhere.join('، '))) : null,
     options.some((item) => item.closed) ? [h('h3', null, 'مش مفتوحة بالدخول ده'), h('p', { class: 'soft' }, 'أرقامها القديمة محفوظة هنا ومش هتتحدّث. لو حساب منهم مش بتاع المتجر، شيل العلامة وصرفه مش هيتحسب.'), list(true)] : null,
     h('div', { class: 'dialog-actions' }, button('احفظ', { kind: 'primary', type: 'submit' }))), { onClose: closed });
   });

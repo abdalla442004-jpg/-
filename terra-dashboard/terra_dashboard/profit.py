@@ -14,10 +14,12 @@ from collections import defaultdict
 from datetime import timedelta
 
 from . import db, util
+from .connectors import google_auth
 from .money import Costs, Expenses, Fees, Rates, ad_extra, method_name
 
 PAID = ("completed", "paid")
 PLATFORMS = {"tiktok": "تيك توك", "google": "جوجل"}
+AD_SERVICES = {"tiktok": "tiktok", **dict.fromkeys(google_auth.ADS, "google")}  # each sign-in, and whose ads it opens
 PAID_MEDIUMS = {
     "cpc", "ppc", "cpm", "cpv", "paid", "paidsocial", "paid social", "paid_social", "paid-social",
     "paidsearch", "paid search", "paid_search", "ads", "ad", "display", "social_paid", "paid_video",
@@ -220,33 +222,45 @@ def _ad_ratios(entry: dict) -> dict:
     }
 
 
-def accounts_read(platform: str) -> list[dict]:
-    """The ad accounts to keep up to date: ticked, and open to the sign-in in use."""
-    return db.rows("SELECT * FROM ad_accounts WHERE platform=? AND enabled=1 AND access='open'", platform)
+def accounts_read(service: str) -> list[dict]:
+    """The ad accounts one sign-in keeps up to date: ticked, and open to it."""
+    return db.rows("SELECT * FROM ad_accounts WHERE sign_in=? AND enabled=1 AND access='open'", service)
 
 
-def ads_known(platform: str, first: str, last: str) -> None:
+def ads_known(service: str, first: str, last: str) -> None:
     """Remembers which days of spend are in the dashboard. Outside them nothing
     spent and nothing known look the same, and the profit has to say which."""
-    since, until = db.setting(f"ads_from:{platform}"), db.setting(f"ads_until:{platform}")
-    db.set_setting(f"ads_from:{platform}", min(since or first, first))
-    db.set_setting(f"ads_until:{platform}", max(until or last, last))
+    since, until = db.setting(f"ads_from:{service}"), db.setting(f"ads_until:{service}")
+    db.set_setting(f"ads_from:{service}", min(since or first, first))
+    db.set_setting(f"ads_until:{service}", max(until or last, last))
+
+
+def ads_spans() -> dict[str, tuple[str, str]]:
+    """The first and last day of spend that each ads sign-in brought, leaving out
+    those the owner took out: nothing more is expected from an email of Google's
+    that was unlinked beside another one, nor where every account is unticked."""
+    linked = [service for service in google_auth.ADS if google_auth.connected(service)]
+    found = {}
+    for service in ("tiktok", *(linked or google_auth.ADS[:1])):
+        until = db.setting(f"ads_until:{service}")
+        if until and db.value("SELECT max(enabled) FROM ad_accounts WHERE sign_in=?", service) != 0:
+            found[service] = db.setting(f"ads_from:{service}") or "", until
+    return found
 
 
 def ads_gaps(start: str, end: str) -> dict:
     """The days of a period whose ad spend is not in the dashboard."""
     first_needed = max(start, db.value("SELECT min(day) FROM orders") or start)  # no store, no ads to miss
     last_needed = min(end, util.today().isoformat())
-    found = {"ads_missing": True, "ads_before": [], "ads_behind": []}
-    for platform, name in PLATFORMS.items():
-        since, until = db.setting(f"ads_from:{platform}"), db.setting(f"ads_until:{platform}")
-        if not until:
-            continue
-        found["ads_missing"] = False
-        if since and first_needed < since and first_needed <= last_needed:
-            found["ads_before"].append({"platform": platform, "name": name, "from": since})
+    spans = ads_spans()
+    found = {"ads_missing": not spans, "ads_before": [], "ads_behind": []}
+    for service, (since, until) in spans.items():
+        whose = {"platform": AD_SERVICES[service], "service": service,
+                 "name": PLATFORMS.get(service) or google_auth.NAMES[service]}
+        if first_needed < since and first_needed <= last_needed:
+            found["ads_before"].append({**whose, "from": since})
         if until < last_needed:
-            found["ads_behind"].append({"platform": platform, "name": name, "until": until})
+            found["ads_behind"].append({**whose, "until": until})
     return found
 
 

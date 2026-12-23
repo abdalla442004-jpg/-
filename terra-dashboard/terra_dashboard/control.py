@@ -15,7 +15,7 @@ from datetime import timedelta
 from . import db, profit, util
 from .connectors import google_ads, google_auth, tiktok, tiktok_auth
 from .net import ApiError
-from .profit import PLATFORMS
+from .profit import AD_SERVICES, PLATFORMS
 
 LIFETIME = 600
 BIG_CHANGE = 0.5
@@ -24,9 +24,10 @@ _lock = threading.Lock()
 
 
 def accounts(platform: str) -> list[dict]:
-    """The accounts whose campaigns can be changed from here."""
-    ready = tiktok_auth.connected() if platform == "tiktok" else platform == "google" and google_auth.connected("google")
-    return profit.accounts_read(platform) if ready else []
+    """The accounts whose campaigns can be changed from here, whichever sign-in opens them."""
+    ready = [service for service, whose in AD_SERVICES.items() if whose == platform
+             and (tiktok_auth.connected() if service == "tiktok" else google_auth.connected(service))]
+    return [account for service in ready for account in profit.accounts_read(service)]
 
 
 def _account(platform: str, account_id: str) -> dict:

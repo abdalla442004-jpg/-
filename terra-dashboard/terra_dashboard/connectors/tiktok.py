@@ -63,6 +63,7 @@ def accounts() -> list[dict]:
             result.append({
                 "platform": PLATFORM, "id": str(item["advertiser_id"]), "name": item.get("name") or "حساب تيك توك",
                 "currency": item.get("currency", ""), "status": item.get("status", ""), "login_id": "",
+                "sign_in": PLATFORM,
             })
     return sorted(result, key=lambda item: ids.index(item["id"]))
 

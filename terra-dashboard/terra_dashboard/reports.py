@@ -17,7 +17,7 @@ from pathlib import Path
 
 from . import db, paths, report_page, util
 from .net import ApiError
-from .profit import PLATFORMS
+from .profit import ads_spans
 
 log = logging.getLogger("terra.reports")
 NAME = "تقرير تيرا ستور {month}.pdf"
@@ -211,7 +211,7 @@ def after_refresh(source: str) -> None:
     good = db.value("SELECT max(finished_at) FROM sync_log WHERE source='store' AND ok=1")
     if not good or util.riyadh_day(good) <= end:
         return
-    if any((db.setting(f"ads_until:{platform}") or end) < end for platform in PLATFORMS):
+    if any(until < end for _, until in ads_spans().values()):
         return
     db.set_setting(f"report:{month}", {**held, "tried": today.isoformat()})
     try:

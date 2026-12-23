@@ -6,7 +6,8 @@ of an account only to a registered project, so the owner makes a free one once.
 
 Each service has a sign-in of its own after that. The owner may open the ads
 with one email and Analytics with another, and a sign-in that ends or is cut
-off leaves the others as they are.
+off leaves the others as they are. The ads can be open with several emails at
+once: each one after the first is a service of its own here.
 """
 
 from __future__ import annotations
@@ -25,13 +26,17 @@ from . import signin
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 REVOKE_URL = "https://oauth2.googleapis.com/revoke"
+ADS = ("google", "google2", "google3", "google4", "google5")
 SCOPES = {
-    "google": "https://www.googleapis.com/auth/adwords",
+    **dict.fromkeys(ADS, "https://www.googleapis.com/auth/adwords"),
     "analytics": "https://www.googleapis.com/auth/analytics.readonly",
     "search": "https://www.googleapis.com/auth/webmasters.readonly",
     "merchant": "https://www.googleapis.com/auth/content",
 }
-NAMES = {"google": "جوجل ادز", "analytics": "أنلتكس", "search": "سيرش كونسول", "merchant": "ميرشنت"}
+NAMES = {
+    "google": "جوجل ادز", **{service: f"جوجل ادز {service[-1]}" for service in ADS[1:]},
+    "analytics": "أنلتكس", "search": "سيرش كونسول", "merchant": "ميرشنت",
+}
 APIS = {
     "googleads.googleapis.com": "Google Ads API",
     "analyticsdata.googleapis.com": "Google Analytics Data API",
@@ -50,6 +55,11 @@ def client() -> dict | None:
 
 def connected(service: str) -> bool:
     return bool((vault.get(service) or {}).get("refresh_token"))
+
+
+def another() -> str | None:
+    """Where one more email that opens the ads would go: the first free place."""
+    return next((service for service in ADS if not connected(service)), None)
 
 
 def about(service: str) -> dict:
@@ -109,8 +119,9 @@ def begin(service: str, redirect: str, other: bool = False) -> str:
     })
 
 
-def finish(state: str, code: str = "", error: str = "") -> None:
-    """Completes the sign-in of the one service it was started for."""
+def finish(state: str, code: str = "", error: str = "") -> str:
+    """Completes the sign-in of the one service it was started for. Returns where
+    it is kept, which is another place when this email opens the ads already."""
     waiting = signin.back(state, *SCOPES)
     if waiting is None:
         raise ApiError("طلب الدخول ده قديم. اضغط «سجّل دخول» تاني.", code="state")
@@ -125,17 +136,32 @@ def finish(state: str, code: str = "", error: str = "") -> None:
         raise ApiError("جوجل مكملش الدخول. جرّب تاني.", status=status, code=content.get("error", ""),
                        detail=content.get("error_description", ""))
     if SCOPES[service] not in content.get("scope", "").split():
-        raise ApiError(f"الموافقة على {NAMES[service]} ناقصة. سجّل دخول تاني، وعلّم على المربع اللي جوجل بيعرضه.",
+        raise ApiError(f"الموافقة على {_said(service)} ناقصة. سجّل دخول تاني، وعلّم على المربع اللي جوجل بيعرضه.",
                        code="scope")
+    owner = _person(content.get("id_token", ""))
+    service = _place(service, owner["person"])
     earlier, lasts = vault.get(service), content.get("refresh_token_expires_in")
     with _locks[service]:
         vault.put(service, {
             "refresh_token": content["refresh_token"], "until": time.time() + int(lasts) if lasts else None,
-            **_person(content.get("id_token", "")),
+            **owner,
         })
         _keep(service, content)
     db.set_setting(f"problem:{service}", None)
     _let_go(earlier)
+    return service
+
+
+def _place(service: str, person: str) -> str:
+    """One person has one place among the ads, or the same accounts would be read twice."""
+    if service not in ADS or not person:
+        return service
+    return next((held for held in ADS if (vault.get(held) or {}).get("person") == person), service)
+
+
+def _said(service: str) -> str:
+    """What a service is called in a sentence, whichever email opens it."""
+    return NAMES[ADS[0] if service in ADS else service]
 
 
 def _ask(form: dict, retries: int = 3) -> tuple[int, dict]:
@@ -172,7 +198,7 @@ def access_token(service: str, fresh: bool = False) -> str:
             return held
         saved = vault.get(service)
         if not saved or not client():
-            raise ApiError(f"{NAMES[service]} مش مربوط.", code="not_connected")
+            raise ApiError(f"{_said(service)} مش مربوط.", code="not_connected")
         status, content = _ask({"grant_type": "refresh_token", "refresh_token": saved["refresh_token"]})
         if status == 200 and content.get("access_token"):
             return _keep(service, content)
@@ -231,7 +257,7 @@ def explain(service: str, url: str, status: int, content) -> ApiError:
     words, kind = str(error.get("message", "")), str(error.get("status", ""))
     text = json.dumps(error, ensure_ascii=False)
     host = urllib.parse.urlsplit(url).netloc
-    name, api = NAMES[service], APIS.get(host, host)
+    name, api = _said(service), APIS.get(host, host)
     codes = re.findall(r'"(?:reason|\w+Error)": "([A-Z_0-9]+)"', text)
     code = codes[0] if codes else kind
     detail = f"{words} [{', '.join(dict.fromkeys(codes))}]" if codes else words

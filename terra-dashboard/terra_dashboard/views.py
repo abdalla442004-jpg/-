@@ -12,7 +12,7 @@ from . import __version__, control, db, insights, profit, util, vault, windows
 from .connectors import google_auth, signin, store, tiktok_auth
 from .money import ALWAYS, CURRENCIES, PUBLISHED, PUBLISHED_ON, Fees, Rates, charge, method_kind, method_name
 from .net import ApiError
-from .profit import PLATFORMS
+from .profit import AD_SERVICES, PLATFORMS
 from .sync import keeper
 
 MAX_DAYS = 800
@@ -413,8 +413,23 @@ def _fees_page() -> dict:
     }
 
 
+def _google_page() -> dict:
+    """Google's services with the email and the choice of each. The ads show every
+    email that is linked, and where one more would go."""
+    app, more = google_auth.client(), google_auth.another()
+    chosen = {"analytics": "ga_property", "search": "search_site", "merchant": "merchant_account"}
+    return {
+        "client": {"project": app["project"]} if app else None, "site": store.SITE,
+        "services": {
+            name: {**google_auth.about(name), "failure": signin.failure(name),
+                   "chosen": db.setting(chosen[name]) if name in chosen else None}
+            for name in google_auth.SCOPES if name not in google_auth.ADS[1:] or google_auth.connected(name)
+        },
+        "another": {"service": more, "failure": signin.failure(more) if more != "google" else None} if more else None,
+    }
+
+
 def settings() -> dict:
-    google = google_auth.client()
     return {
         "fees": _fees_page(),
         "methods": paid_methods(),
@@ -425,14 +440,7 @@ def settings() -> dict:
         "protected": vault.protected(),
         "store": {"connected": store.connected(), "check": db.setting("store_check"),
                   "loading_from": db.setting("store_history_from")},
-        "google": {
-            "client": {"project": google["project"]} if google else None, "site": store.SITE,
-            "services": {
-                name: {**google_auth.about(name), "failure": signin.failure(name), "chosen": db.setting(chosen) if chosen else None}
-                for name, chosen in (("google", ""), ("analytics", "ga_property"), ("search", "search_site"),
-                                     ("merchant", "merchant_account"))
-            },
-        },
+        "google": _google_page(),
         "tiktok": {"connected": tiktok_auth.connected(), "failure": signin.failure("tiktok")},
         "accounts": db.rows(
             "SELECT a.*, (SELECT count(*) FROM ad_daily d WHERE d.platform=a.platform AND d.account_id=a.id) AS days, "
@@ -557,12 +565,15 @@ def _fees(content: dict) -> dict | None:
     return saved if any(value not in (None, {}) for value in saved.values()) else None
 
 
-def choose_accounts(platform: str, accounts: list[dict]) -> None:
-    """Keeps the accounts the owner ticked, and leaves out the rest. The `closed`
-    ones are not open to this sign-in: only their saved numbers count, or do not."""
-    if platform not in PLATFORMS or not isinstance(accounts, list):
+def choose_accounts(service: str, accounts: list[dict]) -> None:
+    """Keeps the accounts of one sign-in that the owner ticked, and leaves out the
+    rest. The `closed` ones are not open to it: only their saved numbers count, or
+    do not. What the other sign-ins of the same platform read stays as it is."""
+    if service not in AD_SERVICES or not isinstance(accounts, list):
         raise BadRequest("طلب غير معروف.", code="bad_request")
-    ready = []
+    platform, ready = AD_SERVICES[service], []
+    apart = [other for other in AD_SERVICES if other != service and AD_SERVICES[other] == platform
+             and google_auth.connected(other)]
     for item in accounts:
         if item.get("closed"):
             continue
@@ -572,10 +583,12 @@ def choose_accounts(platform: str, accounts: list[dict]) -> None:
             "platform": platform, "id": str(item["id"]), "name": str(item.get("name", ""))[:120],
             "currency": str(item["currency"])[:3].upper(), "status": str(item.get("status", ""))[:40],
             "login_id": str(item.get("login_id", "")) if str(item.get("login_id", "")).isdigit() else "",
-            "enabled": int(bool(item.get("on", True))), "access": "open",
+            "enabled": int(bool(item.get("on", True))), "access": "open", "sign_in": service,
         })
     with db.writing() as connection:
-        connection.execute("UPDATE ad_accounts SET access='closed' WHERE platform=? AND id<>''", (platform,))
+        connection.execute(
+            "UPDATE ad_accounts SET access='closed' WHERE platform=? AND id<>'' "
+            f"AND sign_in NOT IN ({', '.join('?' for _ in apart)})", (platform, *apart))
         connection.executemany("UPDATE ad_accounts SET enabled=? WHERE platform=? AND id=?", [
             (int(bool(item.get("on"))), platform, str(item.get("id", ""))) for item in accounts if item.get("closed")])
         db.upsert(connection, "ad_accounts", ("platform", "id"), ready)

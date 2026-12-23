@@ -29,7 +29,7 @@ def quiet(text, share=None):
 
 def connect_google(*services, other=False):
     google_auth.save_client(CLIENT)
-    for service in services or google_auth.SCOPES:
+    for service in services or ("google", "analytics", "search", "merchant"):
         google_auth.finish(**agree(google_auth.begin(service, HOME, other)))
 
 
@@ -182,7 +182,7 @@ class GoogleTest(Connected):
     def test_each_service_is_opened_by_its_own_email(self):
         connect_google()
         self.assertEqual(self.linked(), ["google", "analytics", "search", "merchant"])
-        for service in google_auth.SCOPES:
+        for service in self.READERS:
             found = google_auth.about(service)
             self.assertEqual((found["connected"], found["email"]), (True, f"{service}@example.com"))
         self.assertEqual(self.told_google(), 0)
@@ -373,7 +373,7 @@ class GoogleTest(Connected):
         connect_google("google")
         choose(google_ads.accounts())
         google_ads.sync(quiet)
-        self.assertEqual(db.setting("gads_goals"), {"count": 2, "purchase": 0, "primary": 0})
+        self.assertEqual(db.setting("gads_goals:google"), {"count": 2, "purchase": 0, "primary": 0})
 
     def test_the_downloaded_file_is_found_alone(self):
         folder = Path(self.folder.name) / "downloads"
@@ -415,7 +415,7 @@ class GoogleTest(Connected):
         google_ads.sync(quiet)
         spent = sum(item["spend"] for (platform, _, _), item in self.world.ads.items() if platform == "google")
         self.assertAlmostEqual(db.value("SELECT sum(spend) FROM ad_daily WHERE platform='google'"), spent, places=1)
-        self.assertEqual(db.setting("gads_goals"), {"count": 1, "purchase": 0, "primary": 0})
+        self.assertEqual(db.setting("gads_goals:google"), {"count": 1, "purchase": 0, "primary": 0})
         self.assertEqual(db.value("SELECT budget FROM campaigns WHERE id='21000000001'"), 192)
 
     def test_only_purchases_are_counted_as_orders(self):
@@ -432,10 +432,10 @@ class GoogleTest(Connected):
         # When Google does not tell the goals apart, its own total is kept.
         ask = google_ads.search
 
-        def refuse(customer, query, login=""):
+        def refuse(account, query):
             if "conversion_action_category" in query:
                 raise ApiError("لا", status=400)
-            return ask(customer, query, login)
+            return ask(account, query)
         with mock.patch.object(google_ads, "search", refuse), self.assertLogs("terra.google", "WARNING"):
             google_ads.sync(quiet)
         self.assertEqual(db.row(saved, day), {"purchases": 43, "value": 120.0})
@@ -813,6 +813,133 @@ class TimerTest(DashboardTest):
         self.assertEqual(self.after(600), [])
 
 
+class SecondAdsTest(Connected):
+    """Google Ads opened with two emails at once: both are read, and each lives by itself."""
+
+    OTHER = "4445556666"
+    SPENDS = {GOOGLE_ACCOUNT: "21000000001", OTHER: "21000000002"}
+
+    def setUp(self):
+        super().setUp()
+        self.world.opens["google"]["google2@example.com"] = {self.OTHER: "حساب الإيميل التاني"}
+        self.world.whose["21000000002"] = self.OTHER
+        connect_google("google", "google2")
+        choose(google_ads.accounts() + google_ads.accounts("google2"))
+        self.keeper = sync.Keeper()
+
+    def refresh(self):
+        google_auth._tokens.clear()
+        self.keeper.refresh()
+        self.assertTrue(self.keeper.wait(60))
+
+    def saved(self):
+        return {row["account_id"]: round(row["total"], 1) for row in db.rows(
+            "SELECT account_id, sum(spend) AS total FROM ad_daily WHERE platform='google' GROUP BY account_id")}
+
+    def test_both_are_read_and_both_are_deducted(self):
+        self.refresh()
+        spent = {account: round(sum(item["spend"] for (_, campaign, _), item in self.world.ads.items() if campaign == only), 1)
+                 for account, only in self.SPENDS.items()}
+        self.assertEqual(self.saved(), spent)
+        self.assertTrue(all(spent.values()))
+        end = util.today().isoformat()
+        start = (util.today() - timedelta(days=29)).isoformat()
+        found = profit.campaigns(start, end)["campaigns"]
+        self.assertEqual({item["id"]: item["account_name"] for item in found},
+                         {"21000000001": "إعلانات جوجل", "21000000002": "حساب الإيميل التاني"})
+        self.assertEqual(profit.ads_gaps(start, end), {"ads_missing": False, "ads_before": [], "ads_behind": []})
+        self.assertEqual({source: item["name"] for source, item in self.keeper.status().items() if item["last_good"] and source != "fx"},
+                         {"google": "جوجل ادز", "google2": "جوجل ادز 2"})
+
+    def test_one_that_ended_is_named_and_the_other_goes_on(self):
+        self.refresh()
+        vault.put("google2", {**vault.get("google2"), "refresh_token": "ended"})
+        later = util.today() + timedelta(days=3)
+        with mock.patch.object(util, "today", return_value=later):
+            self.refresh()
+            gaps = profit.ads_gaps(later.isoformat(), later.isoformat())
+        status = self.keeper.status()
+        self.assertIsNone(status["google"]["problem"])
+        self.assertEqual(status["google2"]["problem"]["code"], "reconnect")
+        self.assertEqual([(item["service"], item["platform"], item["name"]) for item in gaps["ads_behind"]],
+                         [("google2", "google", "جوجل ادز 2")])
+        self.assertEqual(self.linked("google", "google2"), ["google"])
+
+    def linked(self, *services):
+        google_auth._tokens.clear()
+        found = []
+        for service in services:
+            try:
+                found += [service] if google_ads.accounts(service) else []
+            except ApiError as error:
+                self.assertIn(error.code, ("reconnect", "not_connected"))
+        return found
+
+    def test_leaving_one_leaves_the_other_and_no_gap(self):
+        self.refresh()
+        saved = self.saved()
+        later = util.today() + timedelta(days=5)
+        for gone, stays in (("google2", "google"), ("google", "google2")):
+            google_auth.disconnect(gone)
+            self.assertEqual(self.linked("google", "google2"), [stays])
+            db.set_setting(f"ads_until:{stays}", later.isoformat())
+            with mock.patch.object(util, "today", return_value=later):
+                self.assertEqual(profit.ads_gaps(later.isoformat(), later.isoformat())["ads_behind"], [])
+            connect_google(gone)
+        self.assertEqual(self.saved(), saved)  # what was read stays
+
+    def test_the_only_one_that_was_left_is_a_gap(self):
+        google_auth.disconnect("google2")
+        self.refresh()
+        google_auth.disconnect("google")
+        later = (util.today() + timedelta(days=5)).isoformat()
+        with mock.patch.object(util, "today", return_value=util.today() + timedelta(days=5)):
+            self.assertEqual([item["service"] for item in profit.ads_gaps(later, later)["ads_behind"]], ["google"])
+
+    def test_one_email_has_one_place(self):
+        self.world.people["google3"] = "google@example.com"
+        state = agree(google_auth.begin("google3", HOME, True))
+        self.assertEqual(google_auth.finish(**state), "google")
+        self.assertFalse(google_auth.connected("google3"))
+        self.assertEqual(self.linked("google", "google2"), ["google", "google2"])
+        # The same when the first is asked to become the second.
+        self.world.people["google"] = "google2@example.com"
+        self.assertEqual(google_auth.finish(**agree(google_auth.begin("google", HOME, True))), "google2")
+        self.assertEqual([google_auth.about(service)["email"] for service in ("google", "google2")],
+                         ["google@example.com", "google2@example.com"])
+        self.assertEqual(self.linked("google", "google2"), ["google", "google2"])
+        # The other services of the same person are places of their own.
+        self.world.people["analytics"] = "google@example.com"
+        self.assertEqual(google_auth.finish(**agree(google_auth.begin("analytics", HOME))), "analytics")
+
+    def test_there_is_a_place_for_one_more_until_all_are_taken(self):
+        self.assertEqual(google_auth.another(), "google3")
+        google_auth.disconnect("google")
+        self.assertEqual(google_auth.another(), "google")
+        connect_google(*google_auth.ADS)
+        self.assertIsNone(google_auth.another())
+
+    def test_a_campaign_is_changed_with_the_email_that_opens_it(self):
+        self.refresh()
+        request = {"platform": "google", "account_id": self.OTHER, "campaign_id": "21000000002", "action": "state", "value": "off"}
+        with mock.patch.object(control.time, "sleep"):
+            control.apply(control.preview(request)["token"])
+        self.assertEqual((self.world.state["21000000001"], self.world.state["21000000002"]), ("on", "off"))
+        google_auth.disconnect("google2")
+        with self.assertRaises(ApiError) as caught:
+            control.preview({**request, "value": "on"})
+        self.assertEqual(caught.exception.code, "not_connected")
+        self.assertTrue(control.preview({**request, "account_id": GOOGLE_ACCOUNT, "campaign_id": "21000000001"})["token"])
+
+    def test_goals_of_an_email_that_left_are_not_counted(self):
+        self.refresh()
+        db.set_setting("gads_goals:google2", {"count": 1, "purchase": 1, "primary": 1})
+        query = {"from": (util.today() - timedelta(days=6)).isoformat(), "to": util.today().isoformat()}
+        self.assertNotIn("goals", {item["key"].partition(":")[0] for item in views.overview(query)["notes"]})
+        google_auth.disconnect("google2")
+        self.assertIn("goals", {item["key"].partition(":")[0] for item in views.overview(query)["notes"]})
+
+
 class ControlTest(Connected):
     """Nothing changes without a confirmation, and only what was confirmed."""
 
@@ -1022,9 +1149,13 @@ class KeeperTest(Connected):
         db.set_setting("search_site", {"id": SITE, "name": "terra-stores.com"})
         db.set_setting("merchant_account", {"id": "555", "name": "متجري"})
         keeper = sync.Keeper()
-        self.assertEqual(sorted(keeper.refresh()), sorted(sync.SOURCES))
+        linked = [source for source in sync.SOURCES if source not in google_auth.ADS[1:]]
+        self.assertEqual(sorted(keeper.refresh()), sorted(linked))
         self.assertTrue(keeper.wait(60))
         for source, item in keeper.status().items():
+            if source not in linked:
+                self.assertEqual((item["ready"], item["last_good"]), (False, None))
+                continue
             self.assertIsNone(item["problem"], (source, item))
             self.assertTrue(item["last_good"], source)
         end = util.today()

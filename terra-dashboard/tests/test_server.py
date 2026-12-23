@@ -168,17 +168,17 @@ class SignInTest(Served):
         self.sign_in("tiktok")
         self.assertEqual(self.settle("tiktok"), "ask")
         self.assertEqual(self.used("tiktok"), {})
-        options = self.call("GET", "accounts?platform=tiktok")[1]["options"]
+        options = self.call("GET", "accounts?service=tiktok")[1]["options"]
         self.assertEqual({item["id"]: (item["on"], item["known"]) for item in options}, {first: (True, False), second: (True, False)})
         answer = [{**item, "on": item["id"] == first} for item in options]
-        self.assertEqual(self.call("POST", "accounts", {"platform": "tiktok", "accounts": answer})[0], 200)
+        self.assertEqual(self.call("POST", "accounts", {"service": "tiktok", "accounts": answer})[0], 200)
         self.sign_in("tiktok")
         self.assertEqual(self.settle("tiktok"), "done")
         self.assertEqual(self.used("tiktok"), {first: 1, second: 0})
         self.world.advertisers[third] = "حساب جديد"
         self.sign_in("tiktok")
         self.assertEqual(self.settle("tiktok"), "ask")
-        options = self.call("GET", "accounts?platform=tiktok")[1]["options"]
+        options = self.call("GET", "accounts?service=tiktok")[1]["options"]
         self.assertEqual({item["id"]: item["on"] for item in options}, {first: True, second: False, third: True})
 
     def test_a_sign_in_without_ad_accounts_says_so(self):
@@ -248,7 +248,7 @@ class SignInTest(Served):
         """Its numbers stay, the owner says whose they are, and it is not asked for again."""
         def options():
             return {item["id"]: (item["closed"], item["on"], item["known"])
-                    for item in self.call("GET", "accounts?platform=google")[1]["options"]}
+                    for item in self.call("GET", "accounts?service=google")[1]["options"]}
 
         new = "5556667777"
         self.with_a_file()
@@ -261,8 +261,8 @@ class SignInTest(Served):
         self.assertEqual(self.settle("google"), "ask")
         self.assertEqual(profit.accounts_read("google"), [])  # nothing is read before the answer
         self.assertEqual(options(), {new: (False, True, False), GOOGLE_ACCOUNT: (True, True, False)})
-        answer = [{**item, "on": not item["closed"]} for item in self.call("GET", "accounts?platform=google")[1]["options"]]
-        self.assertEqual(self.call("POST", "accounts", {"platform": "google", "accounts": answer})[0], 200)
+        answer = [{**item, "on": not item["closed"]} for item in self.call("GET", "accounts?service=google")[1]["options"]]
+        self.assertEqual(self.call("POST", "accounts", {"service": "google", "accounts": answer})[0], 200)
         self.assertEqual(self.used("google"), {GOOGLE_ACCOUNT: 0, new: 1})
         self.assertEqual([item["id"] for item in profit.accounts_read("google")], [new])
         self.sign_in("google")

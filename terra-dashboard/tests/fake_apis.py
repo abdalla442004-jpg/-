@@ -70,6 +70,7 @@ class World:
         self.ads = {}
         self.state = {item[1]: "on" if item[6] else "off" for item in CAMPAIGNS}
         self.budget = {item[1]: item[3] * 1.2 for item in CAMPAIGNS if item[0] == "google"}
+        self.whose = {item[1]: GOOGLE_ACCOUNT for item in CAMPAIGNS if item[0] == "google"}  # the account of each
         self.groups = {
             f"{item[1][:-1]}{number}": {
                 "campaign": item[1], "name": f"مجموعة {number} | {item[2]}", "state": "on" if item[6] else "off",
@@ -78,7 +79,8 @@ class World:
         }
         self.calls = []
         self.fail = {}
-        # Whom the owner picks on Google's page for each service, and what that person can open there.
+        # Whom the owner picks on Google's page for each service, and what that person can open there. The ads
+        # can be open with several emails, and what each one opens is under "google".
         self.people = {service: f"{service}@example.com" for service in google_auth.SCOPES}
         self.opens = {
             "google": {"google@example.com": {GOOGLE_ACCOUNT: "إعلانات جوجل"}},
@@ -325,7 +327,8 @@ class FakeServices:
             service = next(name for name, scope in google_auth.SCOPES.items() if query["scope"] == f"openid email {scope}")
             assert query["access_type"] == "offline" and "consent" in query["prompt"]
             code = f"code-{held['turn']}"
-            held["codes"][code] = {**query, "service": service, "person": query.get("login_hint") or self.world.people[service]}
+            picked = self.world.people[query["state"].partition(".")[0]]
+            held["codes"][code] = {**query, "service": service, "person": query.get("login_hint") or picked}
             return 302, None, {"Location": f"{query['redirect_uri']}?{urllib.parse.urlencode({'state': query['state'], 'code': code})}"}
         if path == "revoke":  # it ends everything this person opened for the project
             person = held["refresh"].get(body["token"], {}).get("person")
@@ -383,11 +386,11 @@ class FakeServices:
                                                          "manager": False, "status": "ENABLED"}} for key, name in accounts.items()]}
         if " FROM conversion_action " in query:
             return 200, {"results": [{"conversionAction": {"name": "صفحة", "category": "PAGE_VIEW", "primaryForGoal": True}}]}
-        mine = [item for item in CAMPAIGNS if item[0] == "google" and customer == GOOGLE_ACCOUNT]
+        mine = [item for item in CAMPAIGNS if item[0] == "google" and self.world.whose[item[1]] == customer]
         dates = re.search(r"BETWEEN '([\d-]+)' AND '([\d-]+)'", query)
         if dates:
             spent = [(campaign, day, item) for (platform, campaign, day), item in self.world.ads.items()
-                     if mine and platform == "google" and dates.group(1) <= day <= dates.group(2) and item["spend"]]
+                     if campaign in {item[1] for item in mine} and dates.group(1) <= day <= dates.group(2) and item["spend"]]
             if "segments.conversion_action_category" in query:
                 if re.search(r"metrics\.(cost_micros|clicks|impressions)", query):
                     return 400, {"error": {"code": 400, "message": "Request contains an invalid argument.", "status": "INVALID_ARGUMENT", "details": [

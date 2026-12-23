@@ -23,7 +23,7 @@ from pathlib import Path
 from . import __version__, control, db, importer, paths, reports, sync, views
 from .connectors import ga4, google_ads, google_auth, merchant, search_console, signin, store, tiktok, tiktok_auth
 from .net import ApiError
-from .profit import PLATFORMS, accounts_read
+from .profit import AD_SERVICES, accounts_read
 from .sync import keeper
 
 log = logging.getLogger("terra.server")
@@ -74,28 +74,32 @@ def _disconnect(body: dict) -> dict:
 
 
 def _accounts(query: dict) -> dict:
-    """The ad accounts this sign-in can open, and those with saved numbers that it
-    cannot (`closed`): they came from an earlier sign-in or a file. An account that
-    was never asked about is ticked, so its spending is not left out unnoticed."""
-    platform = query.get("platform")
-    readers = {"google": google_ads.accounts, "tiktok": tiktok.accounts}
-    if platform not in readers:
+    """The ad accounts one sign-in can open, and those with saved numbers that none
+    can (`closed`): they came from an earlier sign-in or a file. An account that was
+    never asked about is ticked, so its spending is not left out unnoticed. What
+    another email reads already is only named (`elsewhere`), never offered twice."""
+    service = query.get("service")
+    if service not in AD_SERVICES:
         raise ApiError("طلب غير معروف.", code="bad_request")
+    platform = AD_SERVICES[service]
+    found = tiktok.accounts() if service == "tiktok" else google_ads.accounts(service)
+    taken = {item["id"] for item in control.accounts(platform) if item["sign_in"] != service}
     held = {item["id"]: item for item in db.rows(
         "SELECT * FROM ad_accounts WHERE platform=? AND id<>'' ORDER BY name", platform)}
     options = [{**item, "on": bool(held.get(item["id"], {}).get("enabled", 1)), "known": item["id"] in held, "closed": False}
-               for item in readers[platform]()]
-    now = {item["id"] for item in options}
+               for item in found if item["id"] not in taken]
+    now = {item["id"] for item in options} | taken
     return {"options": options + [
         {**item, "on": bool(item["enabled"]), "known": item["access"] == "closed", "closed": True}
         for item in held.values() if item["id"] not in now
-        and db.row("SELECT 1 FROM ad_daily WHERE platform=? AND account_id=? LIMIT 1", platform, item["id"])]}
+        and db.row("SELECT 1 FROM ad_daily WHERE platform=? AND account_id=? LIMIT 1", platform, item["id"])],
+        "elsewhere": [item["name"] for item in found if item["id"] in taken]}
 
 
 def _accounts_choose(body: dict) -> dict:
-    platform = str(body.get("platform", ""))
-    views.choose_accounts(platform, body.get("accounts"))
-    keeper.refresh([platform, "fx"])
+    service = str(body.get("service", ""))
+    views.choose_accounts(service, body.get("accounts"))
+    keeper.refresh([service, "fx"])
     return {"ok": True}
 
 
@@ -135,7 +139,7 @@ def _settle(body: dict) -> dict:
         raise ApiError("طلب غير معروف.", code="bad_request")
     db.set_setting(f"problem:{service}", None)
     try:
-        settled = (_settle_accounts if service in PLATFORMS else _settle_one)(service)
+        settled = (_settle_accounts if service in AD_SERVICES else _settle_one)(service)
     except ApiError as error:
         log.warning("%s after the sign-in: %s (%s)", service, error.message, error.detail)
         db.save_problem(service, error.message, error.code, error.detail)
@@ -143,19 +147,23 @@ def _settle(body: dict) -> dict:
     return {"result": "done" if settled else "ask"}
 
 
-def _settle_accounts(platform: str) -> bool:
-    options = _accounts({"platform": platform})["options"]
+def _settle_accounts(service: str) -> bool:
+    found = _accounts({"service": service})
+    options = found["options"]
     mine = {item["id"] for item in options if not item["closed"]}
     with db.writing() as connection:  # what this sign-in cannot open is not read until the owner says so
         connection.executemany("UPDATE ad_accounts SET access='' WHERE platform=? AND id=?", [
-            (platform, item["id"]) for item in accounts_read(platform) if item["id"] not in mine])
+            (AD_SERVICES[service], item["id"]) for item in accounts_read(service) if item["id"] not in mine])
+    if not mine and found["elsewhere"]:
+        raise ApiError(f"حسابات الإيميل ده مربوطة بالفعل من إيميل تاني: {'، '.join(found['elsewhere'][:3])}. "
+                       "ادخل بالإيميل اللي بيفتح الحساب التاني.", code="empty")
     if not mine:
         raise ApiError("الحساب اللي دخلت بيه مفيهوش حسابات إعلانات. ادخل بالحساب اللي بتفتح بيه الإعلانات.", code="empty")
     if len(options) == 1:
         options[0]["on"] = True
     elif not all(item["known"] for item in options) or not any(item["on"] for item in options if not item["closed"]):
         return False
-    _accounts_choose({"platform": platform, "accounts": options})
+    _accounts_choose({"service": service, "accounts": options})
     return True
 
 
@@ -384,11 +392,14 @@ class Handler(BaseHTTPRequestHandler):
             self._json(500, {"error": {"message": "حصلت مشكلة غير متوقعة. ابعت تقرير المشكلة من الإعدادات.", "code": "unexpected"}})
 
     def _signed_in(self, auth, query: dict) -> None:
-        """The service sends the browser back here after the owner agrees."""
+        """The service sends the browser back here after the owner agrees. `same`
+        says the email was linked already, in another place than the one asked for."""
         result, asked = "ok", signin.whose(query.get("state", ""))
         service = "tiktok" if auth is tiktok_auth else asked if asked in google_auth.SCOPES else "google"
         try:
-            auth.finish(query.get("state", ""), query.get("code", ""), query.get("error", ""))
+            kept = auth.finish(query.get("state", ""), query.get("code", ""), query.get("error", ""))
+            if kept != service:
+                service, result = kept, "same"
         except ApiError as error:
             log.warning("%s sign-in: %s (%s)", service, error.message, error.detail)
             signin.failed(service, error.message)
